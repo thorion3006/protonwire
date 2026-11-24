@@ -8,8 +8,12 @@
 
 mod lease;
 pub mod nat_pmp;
+mod transport;
 
 pub use lease::{Action, LeaseFsm, LeaseState, Mapping};
+pub use transport::{
+    ExchangeError, GatewayStream, NAT_PMP_PORT, RetryPlan, UdpGateway, exchange, release,
+};
 
 /// The port-forwarding surface core programs against (Milestone 6).
 pub trait PortForwardingService: Send + Sync {

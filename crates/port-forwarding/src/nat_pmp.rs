@@ -46,6 +46,18 @@ pub fn encode_map_request(proposed_port: u16) -> [u8; 12] {
     packet
 }
 
+/// Encodes a RELEASE for `port`: the same public-port request shape
+/// with lifetime 0 (RFC 6886's unmapping convention).
+pub fn encode_release(port: u16) -> [u8; 12] {
+    let mut packet = [0u8; 12];
+    packet[0] = VERSION;
+    packet[1] = OPCODE_MAP_PUBLIC_PORT;
+    packet[4..6].copy_from_slice(&port.to_be_bytes());
+    // lifetime 0: the gateway drops the mapping.
+    packet[8..12].copy_from_slice(&0u32.to_be_bytes());
+    packet
+}
+
 /// Decodes a 16-byte gateway response. Refuses anything that is not a
 /// public-port MAPPING response (wrong version, wrong opcode, wrong
 /// length) — the transport feeds only real answers here, and a
@@ -126,6 +138,19 @@ mod tests {
                 gateway_epoch: 1_700_000_000,
             }
         );
+    }
+
+    /// The release request: the same shape as a mapping request but
+    /// lifetime 0 — the gateway drops the mapping.
+    #[test]
+    fn the_release_request_carries_a_zero_lifetime() {
+        let bytes = encode_release(61234);
+        assert_eq!(bytes.len(), 12);
+        assert_eq!(bytes[0], 0, "version");
+        assert_eq!(bytes[1], 2, "opcode: public-port map");
+        assert_eq!(&bytes[2..4], &[0, 0], "reserved");
+        assert_eq!(&bytes[4..6], 61234u16.to_be_bytes(), "the mapped port");
+        assert_eq!(&bytes[8..12], 0u32.to_be_bytes(), "lifetime 0 = release");
     }
 
     /// Refusals: wrong length, wrong version, wrong opcode — each is
