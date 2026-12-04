@@ -57,12 +57,35 @@ pub struct UdpGateway {
 impl UdpGateway {
     /// Binds a local socket of the gateway's family and connects it.
     pub fn connect(gateway: SocketAddr) -> io::Result<Self> {
+        Self::open(gateway, None)
+    }
+
+    /// As [`UdpGateway::connect`], with the socket PINNED to `device`
+    /// (`SO_BINDTODEVICE`; root suffices, and since Linux 5.7 pinning an
+    /// unbound socket needs no `CAP_NET_RAW` — a daemon whose bounding
+    /// set drops it needs a 5.7+ kernel): requests leave and
+    /// answers are accepted only through the tunnel interface — once
+    /// the tunnel is gone a send FAILS instead of following the host's
+    /// main table out of the uplink (the production path).
+    pub fn connect_on_device(gateway: SocketAddr, device: &str) -> io::Result<Self> {
+        Self::open(gateway, Some(device))
+    }
+
+    fn open(gateway: SocketAddr, device: Option<&str>) -> io::Result<Self> {
         let bind_addr: &str = if gateway.is_ipv4() {
             "0.0.0.0:0"
         } else {
             "[::]:0"
         };
         let socket = UdpSocket::bind(bind_addr)?;
+        if let Some(device) = device {
+            nix::sys::socket::setsockopt(
+                &socket,
+                nix::sys::socket::sockopt::BindToDevice,
+                &std::ffi::OsString::from(device),
+            )
+            .map_err(io::Error::from)?;
+        }
         socket.connect(gateway)?;
         Ok(Self { socket })
     }
@@ -649,5 +672,14 @@ mod tests {
             ),
             "got {err:?}"
         );
+    }
+
+    /// The device pin is never silently skipped: pinning to a device
+    /// that does not exist FAILS (ENODEV as root, EPERM without
+    /// CAP_NET_RAW) — no unpinned socket is handed back.
+    #[test]
+    fn a_device_pin_that_cannot_apply_fails_closed() {
+        let target: SocketAddr = "127.0.0.1:5351".parse().unwrap();
+        assert!(UdpGateway::connect_on_device(target, "pw-no-such-dev0").is_err());
     }
 }

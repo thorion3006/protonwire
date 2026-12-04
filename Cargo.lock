@@ -5318,6 +5318,7 @@ dependencies = [
  "protonwire-frontend-api",
  "protonwire-ipc",
  "protonwire-net",
+ "protonwire-pf",
  "protonwire-protocol",
  "protonwire-store",
  "rtnetlink",

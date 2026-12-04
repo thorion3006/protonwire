@@ -742,6 +742,7 @@ mod tests {
                 Request::Ping { nonce } => Ok(RequestResult::Pong { nonce }),
                 Request::GetState => Ok(RequestResult::State {
                     state: DaemonState {
+                        forwarded_port: None,
                         protocol_version: PROTOCOL_VERSION,
                         daemon_version: "test-daemon".into(),
                         vpn_state: VpnState::Disconnected,
@@ -1521,6 +1522,7 @@ mod tests {
                 Request::Ping { nonce } => Ok(RequestResult::Pong { nonce }),
                 Request::GetState => Ok(RequestResult::State {
                     state: DaemonState {
+                        forwarded_port: None,
                         protocol_version: PROTOCOL_VERSION,
                         daemon_version: "test-daemon".into(),
                         vpn_state: VpnState::Disconnected,
@@ -1735,6 +1737,7 @@ mod tests {
                         }
                         Ok(RequestResult::State {
                             state: DaemonState {
+                                forwarded_port: None,
                                 protocol_version: PROTOCOL_VERSION,
                                 daemon_version: "test-daemon".into(),
                                 vpn_state: VpnState::Disconnected,
@@ -1840,6 +1843,7 @@ mod tests {
                     Request::Ping { nonce } => Ok(RequestResult::Pong { nonce }),
                     Request::GetState => Ok(RequestResult::State {
                         state: DaemonState {
+                            forwarded_port: None,
                             protocol_version: PROTOCOL_VERSION,
                             daemon_version: "legacy-daemon".into(),
                             vpn_state: VpnState::Disconnected,
@@ -1956,6 +1960,7 @@ mod tests {
                         }));
                         Ok(RequestResult::State {
                             state: DaemonState {
+                                forwarded_port: None,
                                 protocol_version: PROTOCOL_VERSION,
                                 daemon_version: "lagging-daemon".into(),
                                 vpn_state: VpnState::Disconnected,

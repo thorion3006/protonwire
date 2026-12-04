@@ -25,10 +25,10 @@
 //!    entitled; the wire model carries no PF allowance field, so the
 //!    composition rides the same recorded paid-plan classification the
 //!    p2p/secure-core/tor allowances use), and the per-server
-//!    CAPABILITY source composes as the EMPTY SET — no per-server PF
-//!    source exists until M6's NAT-PMP lane supplies one, so a PF
-//!    request under entitlement eliminates every candidate with the
-//!    structured FR-22 report. Never fabricated. The SAME snapshot's
+//!    CAPABILITY source is the catalog's P2P feature bit (M6 3b:
+//!    Proton serves NAT-PMP on its P2P servers), so a PF request
+//!    under entitlement keeps only P2P candidates and an unsatisfiable
+//!    one refuses with the structured FR-22 report. The SAME snapshot's
 //!    recorded allowances (p2p/secure-core/tor = `Some(plan is
 //!    paid)`) gate the REQUEST: a request naming a capability the
 //!    plan lacks — by target, `--require`/`--prefer`, or an EXACT
@@ -996,11 +996,18 @@ impl SelectionEngine {
         })
     }
 
-    /// The empty per-server PF capability composition (FR-87's honest
-    /// TODAY): no per-server source exists until M6's NAT-PMP lane
-    /// supplies one.
-    fn port_forwarding_capable(&self) -> BTreeSet<String> {
-        BTreeSet::new()
+    /// The per-server PF capability composition (FR-87, M6 3b): Proton
+    /// grants NAT-PMP port forwarding on its P2P servers — the catalog's
+    /// P2P feature bit is the capability source. Derived from the SAME
+    /// catalog revision the selection runs against (never cached apart
+    /// from it), so a server that loses P2P loses PF in the same refresh.
+    fn port_forwarding_capable(catalog: &CatalogDocument) -> BTreeSet<String> {
+        catalog
+            .logical_servers
+            .iter()
+            .filter(|server| server.features.p2p())
+            .map(|server| server.id.clone())
+            .collect()
     }
 
     /// OS entropy for the random policy (the pure core fabricates no
@@ -1650,7 +1657,7 @@ impl SelectionEngine {
         let mut context = SelectionContext {
             account_tier,
             port_forwarding_entitled: pf_entitled,
-            port_forwarding_capable: pf_entitled.map(|_| self.port_forwarding_capable()),
+            port_forwarding_capable: pf_entitled.map(|_| Self::port_forwarding_capable(&catalog)),
             ..SelectionContext::default()
         };
 
@@ -2639,7 +2646,7 @@ fn selection_error_to_rpc(error: SelectionError) -> RpcError {
 /// the dedicated `SecureCoreUnavailable` code for an unsatisfiable
 /// routed Secure Core request (round 13, P2 — the taxonomy defines
 /// it, exit 17; the generic NoEligibleServer/exit 5 hid it), and the
-/// PF empty-capability composition's honest explanation when the
+/// PF capability explanation (PF means a P2P server) when the
 /// request carried the port-forwarding constraint (the bare FR-22
 /// report says "required-features" without saying WHY nothing
 /// passed). Both derive from the RESOLVED request — the authority
@@ -2681,10 +2688,8 @@ fn selection_error_to_rpc_explained(error: SelectionError, request: &SelectionRe
             let mut message = format!("no Secure Core route satisfies the request: {report}");
             if pf_requested {
                 message.push_str(
-                    "; the port-forwarding constraint eliminated every candidate because \
-                     no per-server port-forwarding capability source exists yet (M6's \
-                     NAT-PMP lane supplies it — the composition is honestly empty, never \
-                     fabricated)",
+                    "; the port-forwarding constraint eliminated every candidate — \
+                     port forwarding is offered only on P2P servers (FR-87)",
                 );
             }
             return RpcError {
@@ -2698,10 +2703,9 @@ fn selection_error_to_rpc_explained(error: SelectionError, request: &SelectionRe
                 RpcErrorCode::NoEligibleServer,
                 format!(
                     "no eligible server: {report}; the port-forwarding constraint \
-                     eliminated every candidate because no per-server \
-                     port-forwarding capability source exists yet (M6's NAT-PMP \
-                     lane supplies it — the composition is honestly empty, never \
-                     fabricated)"
+                     applies — port forwarding is offered only on P2P servers \
+                     (FR-87), so the target must include one that satisfies \
+                     the rest of the request"
                 ),
             );
             enriched.details = report_details(report);
@@ -3034,17 +3038,16 @@ pub(crate) mod tests {
         );
     }
 
-    /// FR-87 at the daemon: under an INSTALLED paid entitlement, the
-    /// honest empty capability composition eliminates every candidate
-    /// — the refusal explains the M6 source, and the structured FR-22
-    /// report rides `details`.
+    /// FR-87 at the daemon (M6 3b): under an INSTALLED paid entitlement,
+    /// the P2P-derived capability set keeps ONLY the P2P server — the
+    /// required-features stage eliminates the two non-P2P GB servers.
     #[test]
-    fn pf_request_under_a_paid_entitlement_finds_no_capable_server() {
+    fn pf_request_under_a_paid_entitlement_selects_the_p2p_server() {
         let engine = default_engine();
         engine
             .entitlement()
             .install(Arc::new(FakeEntitlements::paid()));
-        let error = engine
+        let result = engine
             .resolve(
                 &country("GB"),
                 &SelectionModifiers {
@@ -3052,28 +3055,51 @@ pub(crate) mod tests {
                     ..modifiers()
                 },
             )
-            .expect_err("the empty capability set must refuse");
+            .expect("the P2P server is port-forwarding capable");
+        assert_eq!(result.winner.name, "GB-P2P");
+        assert!(
+            result
+                .hard_filters
+                .stages
+                .iter()
+                .any(|stage| stage.stage == "required-features" && stage.eliminated == 2),
+            "the two non-P2P GB servers fail the PF stage: {:?}",
+            result.hard_filters.stages
+        );
+    }
+
+    /// FR-87's refusal: a target with no P2P server eliminates every
+    /// candidate at the PF stage — the refusal explains that port
+    /// forwarding needs a P2P server, and the FR-22 report rides
+    /// `details`.
+    #[test]
+    fn pf_request_without_a_p2p_server_explains_the_capability() {
+        let engine = default_engine();
+        engine
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::paid()));
+        let error = engine
+            .resolve(
+                &country("CH"),
+                &SelectionModifiers {
+                    required_features: vec![SelectionFeature::PortForwarding],
+                    ..modifiers()
+                },
+            )
+            .expect_err("no CH server is P2P");
         assert_eq!(error.code, RpcErrorCode::NoEligibleServer);
         assert!(
-            error
-                .message
-                .contains("no per-server port-forwarding capability source"),
-            "the honest explanation: {error}"
-        );
-        assert!(
-            error.message.contains("M6"),
-            "the milestone that supplies the source: {error}"
+            error.message.contains("port-forwarding") && error.message.contains("P2P"),
+            "the capability explanation: {error}"
         );
         let details = error.details.expect("the FR-22 report rides details");
-        let required = details["stages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|stage| stage["stage"] == "required-features")
-            .expect("the eliminating stage is named");
-        assert_eq!(
-            required["eliminated"], 3,
-            "every GB candidate failed the PF stage"
+        assert!(
+            details["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|stage| stage["stage"] == "required-features" && stage["eliminated"] != 0),
+            "the PF stage is named: {details}"
         );
     }
 

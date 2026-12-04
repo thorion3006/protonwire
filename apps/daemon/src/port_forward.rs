@@ -1,0 +1,896 @@
+//! M6 slice 3b: the per-connection port-forwarding worker (FR-90..94A).
+//!
+//! One [`PfCell`] per active connection. The engine pump calls
+//! [`PfCell::sync`] on every cadence with whether the ENGINE reports the
+//! session Connected with port forwarding APPLIED by the LocalAgent
+//! (FR-85's server-side enable): the cell starts the worker on the
+//! first such report and stops it (no release — the agent or tunnel is
+//! re-negotiating) when the report goes away. Teardown calls
+//! [`PfCell::close`] BEFORE the net session reverts: a user teardown
+//! releases the mapping while the tunnel still routes it; an engine
+//! death skips the release (the tunnel is already gone). A closed cell
+//! never starts again.
+//!
+//! The worker is a named std thread (the daemon's per-connection
+//! concurrency model — no async runtime here) driving the pure
+//! [`LeaseFsm`]: each owed `Map` send runs [`map_proton_pair`] over a
+//! gateway socket pinned to the TUN device, each [`PortEvent`] updates
+//! the FR-94A file, and every step reports status to the core (which
+//! emits the FR-93 event when the port itself changes). A blocking
+//! exchange (≤ ~3.5 s) delays a stop by at most that long.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use protonwire_core::state::DaemonCore;
+use protonwire_frontend_api::{ForwardedPortPhase, ForwardedPortState};
+use protonwire_pf::{
+    Event, GatewayStream, LeaseFsm, LeaseState, NAT_PMP_PORT, Owed, PortEvent, PortFileOwner,
+    PublishError, RetryPlan, UdpGateway, map_proton_pair, release_proton_pair,
+};
+use protonwire_protocol::engine::{EngineConnectionState, EngineVpnState};
+
+/// Proton's in-tunnel NAT-PMP gateway (the tunnel's server-side
+/// address — also its DNS resolver; Proton's port-forwarding guide
+/// points `natpmpc -g` at it).
+pub(crate) const GATEWAY: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1)), NAT_PMP_PORT);
+
+/// The idle wake when the FSM owes nothing (it always owes a deadline
+/// while running; this bounds a stop's latency if it ever does not).
+const IDLE_WAKE: Duration = Duration::from_secs(60);
+
+/// What the worker needs from the world — production talks to the
+/// gateway, the user's runtime dir and the core; tests double it.
+pub(crate) trait PfEnv: Send + Sync + 'static {
+    /// A fresh gateway stream (reopened after an I/O failure).
+    fn open_gateway(&self) -> io::Result<Box<dyn GatewayStream + Send>>;
+    /// FR-94A: publish the port to the owner's compatibility file.
+    fn publish(&self, port: u16) -> Result<(), PublishError>;
+    /// FR-94A: remove the owner's compatibility file.
+    fn unpublish(&self) -> Result<(), PublishError>;
+    /// FR-92/93: the current lease status (`None` = no lease).
+    fn report(&self, status: Option<ForwardedPortState>);
+}
+
+/// The production environment of one connection's worker.
+pub(crate) struct ProductionPfEnv {
+    /// The connection owner; `None` when the owner has no passwd entry
+    /// (the file publication is skipped — the API still carries it).
+    pub(crate) owner: Option<PortFileOwner>,
+    /// The TUN device the gateway socket is pinned to.
+    pub(crate) tun_ifname: String,
+    /// Status + FR-93 event sink.
+    pub(crate) core: Arc<DaemonCore>,
+}
+
+impl ProductionPfEnv {
+    /// Resolves the owner's primary group from passwd (the FR-94A file
+    /// belongs to the user's own uid:gid, not to whatever effective
+    /// group the requesting process ran under). Runs on the IPC thread
+    /// at connect: NSS lookups may block.
+    pub(crate) fn owner_for(uid: u32) -> Option<PortFileOwner> {
+        let uid = nix::unistd::Uid::from_raw(uid);
+        match nix::unistd::User::from_uid(uid) {
+            Ok(Some(user)) => Some(PortFileOwner::new(uid, user.gid)),
+            Ok(None) | Err(_) => {
+                tracing::warn!(
+                    uid = uid.as_raw(),
+                    "no passwd entry for the connection owner — the forwarded-port file \
+                     will not be published (the API still reports the port)"
+                );
+                None
+            }
+        }
+    }
+}
+
+impl PfEnv for ProductionPfEnv {
+    fn open_gateway(&self) -> io::Result<Box<dyn GatewayStream + Send>> {
+        Ok(Box::new(UdpGateway::connect_on_device(
+            GATEWAY,
+            &self.tun_ifname,
+        )?))
+    }
+
+    fn publish(&self, port: u16) -> Result<(), PublishError> {
+        match self.owner {
+            Some(owner) => protonwire_pf::publish_port(owner, port),
+            None => Ok(()),
+        }
+    }
+
+    fn unpublish(&self) -> Result<(), PublishError> {
+        match self.owner {
+            Some(owner) => protonwire_pf::unpublish_port(owner),
+            None => Ok(()),
+        }
+    }
+
+    fn report(&self, status: Option<ForwardedPortState>) {
+        self.core.set_forwarded_port(status);
+    }
+}
+
+/// Whether the engine reports a session the worker should run for:
+/// Connected, with the LocalAgent having APPLIED port forwarding.
+pub(crate) fn pf_desired(state: &EngineVpnState) -> bool {
+    matches!(
+        &state.connection,
+        EngineConnectionState::Connected { agent: Some(agent), .. }
+            if agent.applied.port_forwarding == Some(true)
+    )
+}
+
+/// How a worker stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// A user teardown: release the mapping (the tunnel still routes).
+    Release,
+    /// The tunnel or agent went away: no release.
+    TunnelDown,
+}
+
+struct Worker {
+    stop: mpsc::Sender<Stop>,
+    join: JoinHandle<()>,
+}
+
+impl Worker {
+    /// Signals and joins. Called under the CELL lock only (the worker
+    /// never takes it; it takes only the core lock, which no cell
+    /// caller holds) — never under the lane or slot locks.
+    fn finish(self, how: Stop) {
+        let _ = self.stop.send(how);
+        if self.join.join().is_err() {
+            tracing::error!("the port-forwarding worker panicked");
+        }
+    }
+}
+
+#[derive(Default)]
+struct CellInner {
+    worker: Option<Worker>,
+    closed: bool,
+}
+
+/// One connection's port-forwarding slot (see the module doc).
+pub(crate) struct PfCell {
+    /// `None`: port forwarding was not requested — the cell never starts.
+    env: Option<Arc<dyn PfEnv>>,
+    inner: Mutex<CellInner>,
+}
+
+impl PfCell {
+    /// A cell for one connection; `env` is `None` when the connection
+    /// did not request port forwarding.
+    pub(crate) fn new(env: Option<Arc<dyn PfEnv>>) -> Self {
+        Self {
+            env,
+            inner: Mutex::new(CellInner::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CellInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Starts the worker when `desired` and none runs; stops it (no
+    /// release) when not `desired`. A closed cell does nothing.
+    ///
+    /// The stop JOINS UNDER THE CELL LOCK (the 3b QA gate's P2): a
+    /// concurrent [`PfCell::close`] queues behind it, so close never
+    /// returns while a worker stopped here is still running (its
+    /// unpublish and status clear land before the net session reverts).
+    pub(crate) fn sync(&self, desired: bool) {
+        let Some(env) = &self.env else { return };
+        let mut inner = self.lock();
+        if inner.closed {
+            return;
+        }
+        match (desired, inner.worker.take()) {
+            (true, None) => inner.worker = spawn_worker(Arc::clone(env)),
+            (false, Some(worker)) => worker.finish(Stop::TunnelDown),
+            (_, running) => inner.worker = running,
+        }
+    }
+
+    /// Closes the cell for good: stops the worker — releasing the
+    /// mapping first when `release` (a user teardown, tunnel still up)
+    /// — and waits for it (unpublished, status cleared). Idempotent.
+    pub(crate) fn close(&self, release: bool) {
+        let mut inner = self.lock();
+        inner.closed = true;
+        if let Some(worker) = inner.worker.take() {
+            worker.finish(if release {
+                Stop::Release
+            } else {
+                Stop::TunnelDown
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> bool {
+        self.lock().worker.is_some()
+    }
+}
+
+fn spawn_worker(env: Arc<dyn PfEnv>) -> Option<Worker> {
+    let (stop, commands) = mpsc::channel();
+    match std::thread::Builder::new()
+        .name("protonwire-pf".into())
+        .spawn(move || run(env.as_ref(), &commands))
+    {
+        Ok(join) => Some(Worker { stop, join }),
+        Err(error) => {
+            tracing::error!(%error, "could not start the port-forwarding worker");
+            None
+        }
+    }
+}
+
+/// Converts a monotonic deadline to Unix seconds for the wire (computed
+/// at report time — a wall-clock jump shifts only the display).
+fn unix_seconds(at: Instant) -> u64 {
+    let now = Instant::now();
+    let wall = if at >= now {
+        SystemTime::now() + (at - now)
+    } else {
+        SystemTime::now() - (now - at)
+    };
+    wall.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The FSM as status shows it.
+fn status_of(fsm: &LeaseFsm) -> Option<ForwardedPortState> {
+    let info = fsm.lease_info();
+    let (phase, failures) = match fsm.state() {
+        LeaseState::Inactive => return None,
+        LeaseState::Requesting { failures } => (ForwardedPortPhase::Requesting, failures),
+        LeaseState::Active { .. } => (ForwardedPortPhase::Active, 0),
+        LeaseState::Expiring { misses, .. } => (ForwardedPortPhase::Expiring, misses),
+    };
+    Some(ForwardedPortState {
+        phase,
+        port: info.map(|i| i.port),
+        renew_at_unix: info.map(|i| unix_seconds(i.renew_at)),
+        expires_at_unix: info.map(|i| unix_seconds(i.expires_at)),
+        failures,
+    })
+}
+
+/// The worker's mutable world: the gateway socket (lazily reopened),
+/// the port the lease holds, and the port actually in the file.
+struct Session<'a> {
+    env: &'a dyn PfEnv,
+    gateway: Option<Box<dyn GatewayStream + Send>>,
+    /// The held port the FR-94A file should carry.
+    wanted: Option<u16>,
+    /// The port the file carries (`None`: no file of ours).
+    published: Option<u16>,
+}
+
+impl Session<'_> {
+    fn gateway(&mut self) -> io::Result<&mut (dyn GatewayStream + Send)> {
+        if self.gateway.is_none() {
+            self.gateway = Some(self.env.open_gateway()?);
+        }
+        Ok(self.gateway.as_deref_mut().expect("just opened"))
+    }
+
+    /// One owed map exchange → the FSM's answer event.
+    fn map(&mut self, suggested_external_port: u16) -> Event {
+        let outcome = self
+            .gateway()
+            .map_err(protonwire_pf::ExchangeError::from)
+            .and_then(|gateway| {
+                map_proton_pair(gateway, suggested_external_port, &RetryPlan::default())
+            });
+        match outcome {
+            Ok(mapping) => Event::Mapped(mapping),
+            Err(error) => {
+                tracing::warn!(%error, "the NAT-PMP mapping request failed");
+                if matches!(error, protonwire_pf::ExchangeError::Io { .. }) {
+                    self.gateway = None; // reopen on the next attempt
+                }
+                Event::Failed
+            }
+        }
+    }
+
+    /// Applies a port change to the FR-94A file.
+    fn apply(&mut self, change: Option<PortEvent>) {
+        match change {
+            Some(PortEvent::Assigned(port) | PortEvent::Changed { new: port, .. }) => {
+                self.wanted = Some(port);
+                self.reconcile();
+            }
+            Some(PortEvent::Lost) => {
+                self.wanted = None;
+                self.unpublish();
+            }
+            None => {}
+        }
+    }
+
+    /// Brings the file to the held port on a port change. A failure is
+    /// logged, never fatal (the API carries the port regardless); a
+    /// stale file for an OLD port is removed rather than left pointing
+    /// at a dead mapping.
+    fn reconcile(&mut self) {
+        let Some(port) = self.wanted else { return };
+        if self.published == Some(port) {
+            return;
+        }
+        self.write(port);
+    }
+
+    /// Rewrites the file on every successful same-port renewal (the 3b
+    /// gates' P2 + re-review P3): the cached `published` cannot see a
+    /// file the system removed — a publication that failed before the
+    /// owner's runtime dir existed, or a file logind wiped with the dir
+    /// on a logout/login cycle. The write is atomic (temp + rename), so
+    /// rewriting an intact file is harmless; the cost is one walk per
+    /// renewal (~30 s). A failure here is logged at debug and leaves
+    /// the file alone: it would be for the SAME port, and an owner who
+    /// is logged out would otherwise log a warning every renewal.
+    fn refresh(&mut self) {
+        let Some(port) = self.wanted else { return };
+        match self.env.publish(port) {
+            Ok(()) => self.published = Some(port),
+            Err(error) => {
+                tracing::debug!(%error, "the forwarded-port file was not refreshed");
+            }
+        }
+    }
+
+    fn write(&mut self, port: u16) {
+        match self.env.publish(port) {
+            Ok(()) => self.published = Some(port),
+            Err(error) => {
+                tracing::warn!(%error, "the forwarded-port file was not published");
+                self.unpublish();
+            }
+        }
+    }
+
+    fn unpublish(&mut self) {
+        if self.published.take().is_some()
+            && let Err(error) = self.env.unpublish()
+        {
+            tracing::warn!(%error, "the forwarded-port file was not removed");
+        }
+    }
+}
+
+/// The worker loop.
+fn run(env: &dyn PfEnv, commands: &mpsc::Receiver<Stop>) {
+    let mut fsm = LeaseFsm::default();
+    let mut session = Session {
+        env,
+        gateway: None,
+        wanted: None,
+        published: None,
+    };
+    let mut step = fsm.handle(Event::Start, Instant::now());
+    let stop = loop {
+        session.apply(step.port_event);
+        if let Some(Owed::Map {
+            suggested_external_port,
+        }) = step.send
+        {
+            // The grant's clock starts when the request reaches the
+            // gateway: anchor the lease at the SEND, not the answer.
+            let began = Instant::now();
+            let answer = session.map(suggested_external_port);
+            let renewed = matches!(answer, Event::Mapped(_));
+            step = fsm.handle(answer, began);
+            if renewed && step.port_event.is_none() {
+                session.refresh();
+            }
+            env.report(status_of(&fsm));
+            continue;
+        }
+        env.report(status_of(&fsm));
+        let wait = fsm.next_deadline().map_or(IDLE_WAKE, |due| {
+            due.saturating_duration_since(Instant::now())
+        });
+        match commands.recv_timeout(wait) {
+            Ok(how) => break how,
+            // The cell vanished without a word: treat as tunnel down.
+            Err(RecvTimeoutError::Disconnected) => break Stop::TunnelDown,
+            Err(RecvTimeoutError::Timeout) => step = fsm.handle(Event::Tick, Instant::now()),
+        }
+    };
+    let event = match stop {
+        Stop::Release => Event::Release,
+        Stop::TunnelDown => Event::TunnelDown,
+    };
+    let last = fsm.handle(event, Instant::now());
+    if last.send == Some(Owed::Release) {
+        match session.gateway() {
+            Ok(gateway) => {
+                if let Err(error) = release_proton_pair(gateway) {
+                    tracing::warn!(%error, "the NAT-PMP release could not be sent");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "no gateway socket for the NAT-PMP release"),
+        }
+    }
+    session.unpublish();
+    env.report(None);
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use protonwire_pf::nat_pmp::{MapRequest, Protocol};
+    use std::collections::VecDeque;
+    use std::sync::Condvar;
+
+    /// What the fake world saw, in order.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) enum Seen {
+        Sent(Vec<u8>),
+        Published(u16),
+        Unpublished,
+        /// `report(None)` — the status clear, ordered with the file ops.
+        Cleared,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct World {
+        pub(crate) seen: Vec<Seen>,
+        reports: Vec<Option<ForwardedPortState>>,
+        /// Answers the gateway gives, one per received request.
+        answers: VecDeque<Option<Vec<u8>>>,
+        publish_fails: bool,
+        /// Sends that fail with an I/O error before any succeeds.
+        send_failures: u32,
+        /// Gateway sockets opened.
+        opens: u32,
+        /// While set, `unpublish` parks (after recording itself).
+        hold_unpublish: bool,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct FakeEnv {
+        world: Mutex<World>,
+        changed: Condvar,
+    }
+
+    impl FakeEnv {
+        pub(crate) fn with_answers(answers: Vec<Option<Vec<u8>>>) -> Arc<Self> {
+            let env = Arc::new(Self::default());
+            env.world.lock().unwrap().answers = answers.into();
+            env
+        }
+
+        /// Waits until `pred` holds over the world (bounded).
+        pub(crate) fn wait_for(&self, pred: impl Fn(&World) -> bool) {
+            let guard = self.world.lock().unwrap();
+            let (_guard, timeout) = self
+                .changed
+                .wait_timeout_while(guard, Duration::from_secs(10), |w| !pred(w))
+                .unwrap();
+            assert!(!timeout.timed_out(), "condition not reached");
+        }
+
+        pub(crate) fn seen(&self) -> Vec<Seen> {
+            self.world.lock().unwrap().seen.clone()
+        }
+
+        fn last_report(&self) -> Option<Option<ForwardedPortState>> {
+            self.world.lock().unwrap().reports.last().cloned()
+        }
+    }
+
+    struct FakeGateway(Arc<FakeEnv>, Option<Vec<u8>>);
+
+    impl GatewayStream for FakeGateway {
+        fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+            let mut world = self.0.world.lock().unwrap();
+            if world.send_failures > 0 {
+                world.send_failures -= 1;
+                return Err(io::Error::other("network is unreachable"));
+            }
+            world.seen.push(Seen::Sent(bytes.to_vec()));
+            // Answer map requests from the queue; releases get none.
+            self.1 = if bytes[8..12] == [0, 0, 0, 0] {
+                None
+            } else {
+                world.answers.pop_front().flatten()
+            };
+            self.0.changed.notify_all();
+            Ok(())
+        }
+
+        /// A silent gateway BLOCKS until the deadline, like the real
+        /// socket — stop latency during an exchange is measured honestly.
+        fn recv_until(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+            match self.1.take() {
+                Some(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(bytes.len())
+                }
+                None => {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    Err(io::ErrorKind::TimedOut.into())
+                }
+            }
+        }
+    }
+
+    impl PfEnv for Arc<FakeEnv> {
+        fn open_gateway(&self) -> io::Result<Box<dyn GatewayStream + Send>> {
+            self.world.lock().unwrap().opens += 1;
+            Ok(Box::new(FakeGateway(Arc::clone(self), None)))
+        }
+
+        fn publish(&self, port: u16) -> Result<(), PublishError> {
+            let mut world = self.world.lock().unwrap();
+            if world.publish_fails {
+                return Err(PublishError::NoRuntimeDir);
+            }
+            world.seen.push(Seen::Published(port));
+            self.changed.notify_all();
+            Ok(())
+        }
+
+        fn unpublish(&self) -> Result<(), PublishError> {
+            let mut world = self.world.lock().unwrap();
+            world.seen.push(Seen::Unpublished);
+            self.changed.notify_all();
+            let _parked = self
+                .changed
+                .wait_while(world, |w| w.hold_unpublish)
+                .unwrap();
+            Ok(())
+        }
+
+        fn report(&self, status: Option<ForwardedPortState>) {
+            let mut world = self.world.lock().unwrap();
+            if status.is_none() {
+                world.seen.push(Seen::Cleared);
+            }
+            world.reports.push(status);
+            drop(world);
+            self.changed.notify_all();
+        }
+    }
+
+    /// A Proton success for `protocol` on port 41234, 60 s.
+    pub(crate) fn granted(protocol: Protocol) -> Option<Vec<u8>> {
+        granted_for(protocol, 41234, 60)
+    }
+
+    /// A Proton success for `protocol` on `port` for `lifetime` seconds.
+    fn granted_for(protocol: Protocol, port: u16, lifetime: u32) -> Option<Vec<u8>> {
+        let op = match protocol {
+            Protocol::Udp => 129,
+            Protocol::Tcp => 130,
+        };
+        let mut bytes = vec![0, op, 0, 0, 0, 0, 3, 232];
+        bytes.extend_from_slice(&protonwire_pf::nat_pmp::PROTON_INTERNAL_PORT.to_be_bytes());
+        bytes.extend_from_slice(&port.to_be_bytes());
+        bytes.extend_from_slice(&lifetime.to_be_bytes());
+        Some(bytes)
+    }
+
+    /// A short-lived (4 s → renewal at 2 s) UDP+TCP grant on `port`.
+    fn short_pair(port: u16) -> [Option<Vec<u8>>; 2] {
+        [
+            granted_for(Protocol::Udp, port, 4),
+            granted_for(Protocol::Tcp, port, 4),
+        ]
+    }
+
+    pub(crate) fn cell(env: &Arc<FakeEnv>) -> PfCell {
+        PfCell::new(Some(Arc::new(Arc::clone(env)) as Arc<dyn PfEnv>))
+    }
+
+    fn map_request(protocol: Protocol, suggested: u16) -> Seen {
+        Seen::Sent(MapRequest::proton(protocol, suggested).encode().to_vec())
+    }
+
+    pub(crate) fn release_request(protocol: Protocol) -> Seen {
+        Seen::Sent(
+            MapRequest::release(protocol, protonwire_pf::nat_pmp::PROTON_INTERNAL_PORT)
+                .encode()
+                .to_vec(),
+        )
+    }
+
+    /// FR-90/94A/92 + FR-85's release: Connected-with-PF starts the
+    /// worker, the UDP+TCP pair maps, the port is published and
+    /// reported Active; a user teardown releases BOTH mappings, then
+    /// unpublishes, then clears the status — in that order.
+    #[test]
+    fn a_user_teardown_releases_then_unpublishes_then_clears() {
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        let status = env.last_report().flatten().expect("a lease");
+        assert_eq!(status.phase, ForwardedPortPhase::Active);
+        assert_eq!(status.port, Some(41234));
+        assert!(status.expires_at_unix > status.renew_at_unix);
+
+        cell.close(true);
+        assert_eq!(
+            env.seen(),
+            vec![
+                map_request(Protocol::Udp, 0),
+                map_request(Protocol::Tcp, 41234),
+                Seen::Published(41234),
+                release_request(Protocol::Udp),
+                release_request(Protocol::Tcp),
+                Seen::Unpublished,
+                Seen::Cleared,
+            ]
+        );
+        assert_eq!(env.last_report(), Some(None), "status cleared last");
+        assert!(!cell.running());
+    }
+
+    /// Engine death / agent re-negotiation: NO release is sent (the
+    /// tunnel is gone), the file is still removed, status cleared.
+    #[test]
+    fn a_tunnel_down_stop_unpublishes_without_a_release() {
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        cell.sync(false);
+        assert!(!cell.running());
+        let seen = env.seen();
+        assert_eq!(
+            seen[seen.len() - 2..],
+            [Seen::Unpublished, Seen::Cleared],
+            "the file goes before the status clears"
+        );
+        assert!(!seen.contains(&release_request(Protocol::Udp)));
+        assert_eq!(env.last_report(), Some(None));
+
+        // Re-Connected with PF: a fresh worker maps again.
+        env.world.lock().unwrap().answers =
+            vec![granted(Protocol::Udp), granted(Protocol::Tcp)].into();
+        cell.sync(true);
+        env.wait_for(|w| {
+            w.seen
+                .iter()
+                .filter(|s| **s == Seen::Published(41234))
+                .count()
+                == 2
+        });
+        cell.close(false);
+    }
+
+    /// A closed cell never starts again (a teardown racing the pump's
+    /// next sync cannot resurrect the worker), and close is idempotent.
+    #[test]
+    fn a_closed_cell_never_restarts() {
+        let env = FakeEnv::with_answers(vec![]);
+        let cell = cell(&env);
+        cell.close(true);
+        cell.sync(true);
+        assert!(!cell.running());
+        cell.close(true);
+        assert!(env.seen().is_empty(), "nothing sent, nothing published");
+    }
+
+    /// A connection that did not request PF has no env: sync is inert.
+    #[test]
+    fn a_cell_without_port_forwarding_is_inert() {
+        let cell = PfCell::new(None);
+        cell.sync(true);
+        assert!(!cell.running());
+        cell.close(true);
+    }
+
+    /// A silent gateway: the status reports Requesting with failures,
+    /// nothing is published, and a stop during backoff exits promptly.
+    #[test]
+    fn a_silent_gateway_reports_requesting_and_publishes_nothing() {
+        let env = FakeEnv::with_answers(vec![None, None, None]);
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| {
+            w.reports
+                .iter()
+                .flatten()
+                .any(|s| s.phase == ForwardedPortPhase::Requesting && s.failures >= 1)
+        });
+        let started = Instant::now();
+        cell.close(true);
+        assert!(started.elapsed() < Duration::from_secs(5), "stop is prompt");
+        assert!(!env.seen().iter().any(|s| matches!(s, Seen::Published(_))));
+        assert!(
+            !env.seen().contains(&Seen::Unpublished),
+            "nothing was published, so nothing is removed"
+        );
+    }
+
+    /// A failed FILE publication is not fatal: the lease stays up and
+    /// the API status still carries the port.
+    #[test]
+    fn a_failed_file_publication_keeps_the_lease() {
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        env.world.lock().unwrap().publish_fails = true;
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.reports.iter().flatten().any(|s| s.port == Some(41234)));
+        cell.close(true);
+        assert!(!env.seen().contains(&Seen::Unpublished));
+    }
+
+    /// FR-92/94A: a renewal granting a DIFFERENT port re-publishes the
+    /// new port (the PortEvent::Changed arm) without an unpublish gap.
+    #[test]
+    fn a_renewal_to_a_new_port_republishes_it() {
+        let [udp, tcp] = short_pair(41234);
+        let [udp2, tcp2] = short_pair(50000);
+        let env = FakeEnv::with_answers(vec![udp, tcp, udp2, tcp2]);
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(50000)));
+        cell.close(false);
+        let files: Vec<_> = env
+            .seen()
+            .into_iter()
+            .filter(|s| !matches!(s, Seen::Sent(_)))
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                Seen::Published(41234),
+                Seen::Published(50000),
+                Seen::Unpublished,
+                Seen::Cleared
+            ]
+        );
+        // The renewal suggested the HELD port.
+        assert!(env.seen().contains(&map_request(Protocol::Udp, 41234)));
+    }
+
+    /// The 3b rust gate's P2: a publication that failed (no runtime dir
+    /// yet — the owner had not logged in) is retried at the next
+    /// successful renewal of the SAME port, not abandoned.
+    #[test]
+    fn a_failed_publication_is_retried_on_renewal() {
+        let [udp, tcp] = short_pair(41234);
+        let [udp2, tcp2] = short_pair(41234);
+        let env = FakeEnv::with_answers(vec![udp, tcp, udp2, tcp2]);
+        env.world.lock().unwrap().publish_fails = true;
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.reports.iter().flatten().any(|s| s.port == Some(41234)));
+        env.world.lock().unwrap().publish_fails = false;
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        cell.close(false);
+    }
+
+    /// The re-review's P3: a file published once and then wiped (logind
+    /// removes the runtime dir on logout) is REWRITTEN at the next
+    /// same-port renewal — the cached publication state is not trusted.
+    #[test]
+    fn a_same_port_renewal_rewrites_the_file() {
+        let [udp, tcp] = short_pair(41234);
+        let [udp2, tcp2] = short_pair(41234);
+        let env = FakeEnv::with_answers(vec![udp, tcp, udp2, tcp2]);
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| {
+            w.seen
+                .iter()
+                .filter(|s| **s == Seen::Published(41234))
+                .count()
+                == 2
+        });
+        cell.close(false);
+    }
+
+    /// A send I/O failure drops the socket: the retry REOPENS the
+    /// gateway and the lease then maps.
+    #[test]
+    fn an_io_failure_reopens_the_gateway() {
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        env.world.lock().unwrap().send_failures = 1;
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        assert_eq!(env.world.lock().unwrap().opens, 2, "reopened once");
+        cell.close(false);
+    }
+
+    /// A silent renewal: the held port is reported EXPIRING (port still
+    /// carried, misses counted) until the horizon, not dropped at once.
+    #[test]
+    fn a_missed_renewal_reports_expiring_with_the_port() {
+        let [udp, tcp] = short_pair(41234);
+        let env = FakeEnv::with_answers(vec![udp, tcp]);
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| {
+            w.reports.iter().flatten().any(|s| {
+                s.phase == ForwardedPortPhase::Expiring && s.port == Some(41234) && s.failures >= 1
+            })
+        });
+        cell.close(false);
+    }
+
+    /// The 3b QA gate's P2: a close racing a sync(false) stop waits for
+    /// that stop — when close returns, the worker has unpublished and
+    /// cleared (the net session may revert).
+    #[test]
+    fn close_waits_for_a_concurrent_tunnel_down_stop() {
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        let cell = Arc::new(cell(&env));
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        env.world.lock().unwrap().hold_unpublish = true;
+        let stopper = {
+            let cell = Arc::clone(&cell);
+            std::thread::spawn(move || cell.sync(false))
+        };
+        // The stop is mid-teardown (parked in unpublish) when close runs.
+        env.wait_for(|w| w.seen.contains(&Seen::Unpublished));
+        let closer = {
+            let cell = Arc::clone(&cell);
+            std::thread::spawn(move || cell.close(true))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !closer.is_finished(),
+            "close must wait for the in-flight stop, not return early"
+        );
+        env.world.lock().unwrap().hold_unpublish = false;
+        env.changed.notify_all();
+        closer.join().unwrap();
+        stopper.join().unwrap();
+        assert_eq!(env.seen().last(), Some(&Seen::Cleared));
+    }
+
+    /// The trigger: only Connected with PF APPLIED by the agent.
+    #[test]
+    fn pf_is_desired_only_when_the_agent_applied_it() {
+        use protonwire_protocol::engine::{
+            EngineAgentInfo, EngineAgentSettings, EnginePeerRef, EngineTransport,
+        };
+        let state = |agent: Option<EngineAgentInfo>| EngineVpnState {
+            interface_up: true,
+            interface_error: None,
+            connection: EngineConnectionState::Connected {
+                peer: EnginePeerRef {
+                    peer_id: "GB#1".into(),
+                    entry_ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+                    protocol: EngineTransport::WireGuardUdp,
+                    port: 51820,
+                },
+                agent,
+            },
+        };
+        let applied = |pf: Option<bool>| EngineAgentInfo {
+            server_exit_v4: None,
+            server_exit_v6: None,
+            server_mtu: None,
+            groups: Vec::new(),
+            restrictions: Vec::new(),
+            applied: EngineAgentSettings {
+                port_forwarding: pf,
+                ..Default::default()
+            },
+        };
+        assert!(pf_desired(&state(Some(applied(Some(true))))));
+        assert!(!pf_desired(&state(Some(applied(Some(false))))));
+        assert!(!pf_desired(&state(Some(applied(None)))));
+        assert!(!pf_desired(&state(None)));
+    }
+}
