@@ -102,6 +102,45 @@ pub struct DaemonState {
     /// round-trip without a protocol version bump).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features: Option<FeaturesState>,
+    /// The forwarded-port lease (FR-92/FR-94A). Present only while the
+    /// active connection runs port forwarding, and only to the
+    /// connection owner and root — absent otherwise (the same
+    /// additive-optional rule as `features`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwarded_port: Option<ForwardedPortState>,
+}
+
+/// The lease phase of a forwarded port (FR-92).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ForwardedPortPhase {
+    /// No port yet: the mapping request is in flight or backing off.
+    Requesting,
+    /// A port is forwarded and its lease is current.
+    Active,
+    /// A port is forwarded but renewals are failing; it is lost at
+    /// `expires_at_unix` unless a renewal succeeds.
+    Expiring,
+}
+
+/// The forwarded-port lease as status shows it (FR-92).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ForwardedPortState {
+    /// The lease phase.
+    pub phase: ForwardedPortPhase,
+    /// The forwarded external port (UDP and TCP); absent while
+    /// requesting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// When the next renewal is due (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renew_at_unix: Option<u64>,
+    /// When the gateway drops the mapping unless renewed (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at_unix: Option<u64>,
+    /// Consecutive failures: requests while requesting, renewals while
+    /// expiring; 0 while active.
+    pub failures: u32,
 }
 
 /// A NetShield filtering level (the wire mirror of the engine's
@@ -215,6 +254,7 @@ mod tests {
     #[test]
     fn state_serializes_prd_shapes() {
         let state = DaemonState {
+            forwarded_port: None,
             protocol_version: PROTOCOL_VERSION,
             daemon_version: "0.1.0".into(),
             vpn_state: VpnState::Disconnected,
@@ -268,6 +308,7 @@ mod tests {
             network_integration: NetworkIntegration::Auto,
             active_owner_uid: None,
             latest_event_seq: None,
+            forwarded_port: None,
             features: Some(FeaturesState {
                 requested: AgentFeatures::default(),
                 applied: None,

@@ -102,6 +102,24 @@
         "level",
         "message"
       ]
+    },
+    {
+      "description": "The forwarded port changed (FR-93): one was assigned, it changed,\nor it was lost. A bare signal by design — the bus fans every\nevent out to EVERY local session, so the port itself is never\ncarried here; clients re-query [`crate::Request::GetState`],\nwhose `forwarded_port` is shown only to the connection owner\nand root.",
+      "type": "object",
+      "properties": {
+        "available": {
+          "description": "Whether a forwarded port is available after the change.",
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string",
+          "const": "forwarded-port-changed"
+        }
+      },
+      "required": [
+        "kind",
+        "available"
+      ]
     }
   ],
   "$defs": {

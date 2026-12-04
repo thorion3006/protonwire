@@ -245,8 +245,11 @@ pub enum Command {
     Split,
     /// DNS configuration (Milestone 5).
     Dns,
-    /// Port forwarding control (Milestone 6).
-    Port,
+    /// The forwarded port of your connection (NAT-PMP; bare `port` shows it).
+    Port {
+        #[command(subcommand)]
+        sub: Option<PortSub>,
+    },
     /// Kill switch control (Milestone 5).
     Killswitch,
     /// LAN access control (Milestone 5).
@@ -330,6 +333,26 @@ pub enum DaemonSub {
     Status,
 }
 
+/// `protonwire port` subcommands (M6 3b, FR-92/93).
+#[derive(Debug, Subcommand)]
+pub enum PortSub {
+    /// Show the forwarded port (exit 12 when none is assigned).
+    Show {
+        /// Machine-readable output: the lease document, or `{"port": null}`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the forwarded port, then one line per change.
+    Watch {
+        /// Stop after this many seconds (default: until interrupted).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        timeout: Option<u64>,
+        /// One JSON document per line (NDJSON).
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 /// `protonwire debug` subcommands (PRD 7.16 examples).
 #[derive(Debug, Subcommand)]
 pub enum DebugSub {
@@ -354,6 +377,11 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
     match command {
         Command::Status { json } => status(socket, *json),
         Command::Daemon { sub } => daemon(sub, socket),
+        Command::Port { sub } => match sub {
+            None => crate::port::show(socket, false),
+            Some(PortSub::Show { json }) => crate::port::show(socket, *json),
+            Some(PortSub::Watch { timeout, json }) => crate::port::watch(socket, *timeout, *json),
+        },
         Command::Connect {
             target,
             by,
@@ -1100,6 +1128,11 @@ pub(crate) fn status_json(state: &DaemonState) -> String {
     if let Some(features) = &state.features {
         document["features"] = serde_json::to_value(features).expect("features serialize");
     }
+    // M6 3b (FR-92): the lease, additive — present only while one runs
+    // (and only for the owner and root: the daemon redacts it).
+    if let Some(lease) = &state.forwarded_port {
+        document["forwarded_port"] = serde_json::to_value(lease).expect("lease serializes");
+    }
     serde_json::to_string_pretty(&document).expect("status document serializes")
 }
 
@@ -1130,6 +1163,17 @@ fn print_status_human(state: &DaemonState) {
                 .map(std::string::ToString::to_string)
                 .collect();
             println!("Features (refused):   {}", refused.join(", "));
+        }
+    }
+    if let Some(lease) = &state.forwarded_port {
+        match lease.port {
+            Some(port) => {
+                println!("Forwarded port:       {port}");
+                // SEC-13 (the sec gate's P3): every human surface that
+                // shows the port warns of the inbound exposure.
+                eprintln!("{}", crate::port::SEC13_WARNING);
+            }
+            None => println!("Forwarded port:       requesting…"),
         }
     }
     println!(
@@ -1231,7 +1275,6 @@ fn planned(command: &Command) -> bool {
             | Command::Profile
             | Command::Split
             | Command::Dns
-            | Command::Port
             | Command::Killswitch
             | Command::Lan
             | Command::Debug { .. }
@@ -1272,7 +1315,6 @@ fn command_name(command: &Command) -> String {
         Command::Profile => "profile".into(),
         Command::Split => "split".into(),
         Command::Dns => "dns".into(),
-        Command::Port => "port".into(),
         Command::Killswitch => "killswitch".into(),
         Command::Lan => "lan".into(),
         Command::Debug { .. } => "debug".into(),
@@ -1289,7 +1331,7 @@ fn planned_milestone(command: &Command) -> &'static str {
         Command::Integration | Command::Killswitch | Command::Lan | Command::Dns => {
             "milestone 5 — Linux network control"
         }
-        Command::ChangeServer | Command::Profile | Command::Port | Command::Debug { .. } => {
+        Command::ChangeServer | Command::Profile | Command::Debug { .. } => {
             "milestone 6 — official service parity"
         }
         Command::Split => "milestone 7 — split tunneling",
@@ -1420,6 +1462,7 @@ mod tests {
     #[test]
     fn status_json_shape_matches_prd_118_subset() {
         let state = DaemonState {
+            forwarded_port: None,
             protocol_version: 1,
             daemon_version: "0.1.0".into(),
             vpn_state: protonwire_frontend_api::VpnState::Disconnected,
@@ -1452,6 +1495,7 @@ mod tests {
             AgentFeatures, FeatureSetting, FeaturesState, NetshieldLevel, VpnState,
         };
         let state = DaemonState {
+            forwarded_port: None,
             protocol_version: 1,
             daemon_version: "0.1.0".into(),
             vpn_state: VpnState::Connected,
@@ -1496,6 +1540,53 @@ mod tests {
         none.features = None;
         let document: serde_json::Value = serde_json::from_str(&status_json(&none)).unwrap();
         assert!(document.get("features").is_none());
+        assert!(
+            document.get("forwarded_port").is_none(),
+            "no lease is absent, never null"
+        );
+
+        // M6 3b (FR-92): the lease rides the document when present.
+        let mut leased = state.clone();
+        leased.forwarded_port = Some(protonwire_frontend_api::ForwardedPortState {
+            phase: protonwire_frontend_api::ForwardedPortPhase::Active,
+            port: Some(41234),
+            renew_at_unix: Some(30),
+            expires_at_unix: Some(60),
+            failures: 0,
+        });
+        let document: serde_json::Value = serde_json::from_str(&status_json(&leased)).unwrap();
+        assert_eq!(document["forwarded_port"]["port"], 41234);
+        assert_eq!(document["forwarded_port"]["phase"], "active");
+    }
+
+    /// M6 3b: bare `port` shows; `show`/`watch` parse their flags; a
+    /// zero watch timeout refuses at parse (never a busy loop).
+    #[test]
+    fn port_subcommands_parse() {
+        use clap::Parser;
+        let parse = |args: &[&str]| {
+            crate::Cli::try_parse_from(std::iter::once("protonwire").chain(args.iter().copied()))
+        };
+        assert!(matches!(
+            parse(&["port"]).unwrap().command,
+            Command::Port { sub: None }
+        ));
+        assert!(matches!(
+            parse(&["port", "show", "--json"]).unwrap().command,
+            Command::Port {
+                sub: Some(PortSub::Show { json: true })
+            }
+        ));
+        assert!(matches!(
+            parse(&["port", "watch", "--timeout", "5"]).unwrap().command,
+            Command::Port {
+                sub: Some(PortSub::Watch {
+                    timeout: Some(5),
+                    json: false
+                })
+            }
+        ));
+        assert!(parse(&["port", "watch", "--timeout", "0"]).is_err());
     }
 
     /// The dispatch contract: `run` returns errors; it never exits the
@@ -1944,7 +2035,7 @@ mod tests {
                 | Command::Profile
                 | Command::Split
                 | Command::Dns
-                | Command::Port
+                | Command::Port { .. }
                 | Command::Killswitch
                 | Command::Lan
                 | Command::Daemon { .. }
@@ -2032,7 +2123,22 @@ mod tests {
             ("profile", Command::Profile),
             ("split", Command::Split),
             ("dns", Command::Dns),
-            ("port", Command::Port),
+            ("port (bare)", Command::Port { sub: None }),
+            (
+                "port show",
+                Command::Port {
+                    sub: Some(PortSub::Show { json: true }),
+                },
+            ),
+            (
+                "port watch",
+                Command::Port {
+                    sub: Some(PortSub::Watch {
+                        timeout: Some(1),
+                        json: false,
+                    }),
+                },
+            ),
             ("killswitch", Command::Killswitch),
             ("lan", Command::Lan),
             (

@@ -65,6 +65,16 @@ pub fn m2_events_reach(version: u32) -> bool {
     version >= M2_EVENTS_INTRODUCED_IN
 }
 
+/// Protocol version that introduced [`Event::ForwardedPortChanged`]
+/// (M6 slice 3, FR-93). Registered inside version 1 under the same
+/// precedent as [`M2_EVENTS_INTRODUCED_IN`]: nothing has shipped.
+pub const FORWARDED_PORT_EVENTS_INTRODUCED_IN: u32 = 1;
+
+/// Per-version outbound filter for [`Event::ForwardedPortChanged`].
+pub fn forwarded_port_events_reach(version: u32) -> bool {
+    version >= FORWARDED_PORT_EVENTS_INTRODUCED_IN
+}
+
 /// The outbound fan-out's one per-version predicate for a real event:
 /// which sessions (by their hello-negotiated version) may receive it.
 /// Reserved outbound markers (the X4 resync seq) stay on their own
@@ -78,6 +88,7 @@ pub fn event_reaches(version: u32, event: &Event) -> bool {
         Event::CatalogRefreshed { .. } | Event::AccountChanged | Event::SchedulerNotice { .. } => {
             m2_events_reach(version)
         }
+        Event::ForwardedPortChanged { .. } => forwarded_port_events_reach(version),
     }
 }
 
@@ -137,6 +148,16 @@ pub enum Event {
         level: NoticeLevel,
         /// Already-redacted human-readable text.
         message: String,
+    },
+    /// The forwarded port changed (FR-93): one was assigned, it changed,
+    /// or it was lost. A bare signal by design — the bus fans every
+    /// event out to EVERY local session, so the port itself is never
+    /// carried here; clients re-query [`crate::Request::GetState`],
+    /// whose `forwarded_port` is shown only to the connection owner
+    /// and root.
+    ForwardedPortChanged {
+        /// Whether a forwarded port is available after the change.
+        available: bool,
     },
 }
 
@@ -344,5 +365,31 @@ mod tests {
             scheduler["message"],
             "refresh suppressed; next attempt after the deadline"
         );
+    }
+
+    /// M6 3b (FR-93): the forwarded-port signal's wire shape is a BARE
+    /// availability bit — the port itself never rides the broadcast bus
+    /// (every session sees events; only the owner and root read the
+    /// port through GetState). Gated like every additive family.
+    #[test]
+    fn forwarded_port_event_is_a_bare_gated_signal() {
+        let event = Event::ForwardedPortChanged { available: true };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "kind": "forwarded-port-changed", "available": true }),
+            "no port field on the broadcast"
+        );
+        let back: Event = serde_json::from_value(json).unwrap();
+        assert!(matches!(
+            back,
+            Event::ForwardedPortChanged { available: true }
+        ));
+        assert!(event_reaches(FORWARDED_PORT_EVENTS_INTRODUCED_IN, &event));
+        assert!(event_reaches(crate::PROTOCOL_VERSION, &event));
+        assert!(!event_reaches(
+            FORWARDED_PORT_EVENTS_INTRODUCED_IN - 1,
+            &event
+        ));
     }
 }

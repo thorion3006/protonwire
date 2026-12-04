@@ -13,6 +13,7 @@
 //! so the command grammar is stable from day one.
 
 mod commands;
+mod port;
 mod target;
 
 use std::path::{Path, PathBuf};

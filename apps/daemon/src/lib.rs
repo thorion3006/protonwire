@@ -24,6 +24,8 @@ pub mod features;
 /// bypass mark, the uplink survey, the kill-switch generation
 /// counter.
 pub mod netctx;
+// M6 slice 3b: the per-connection NAT-PMP worker (FR-90..94A).
+pub(crate) mod port_forward;
 pub mod services;
 
 pub use services::DaemonServices;
@@ -107,6 +109,12 @@ impl RequestHandler for DaemonHandler {
             // hides the active owner's UID from every peer that is
             // neither the owner nor root — null active_owner_uid.
             Request::GetState => {
+                let lane = self.services.lane.current();
+                // M6 3b (the sec gate's P3): the forwarded port lives in
+                // the core, the owner in the lane — two locks. The owner is
+                // read on BOTH sides of the snapshot; an ownership change
+                // in between drops the port (it may belong to either).
+                let owner_before = lane.as_ref().and_then(|lane| lane.active_owner_uid());
                 let mut state = self.core.state();
                 // The CONNECTED lane's owner (the bot round's P2):
                 // ownership lives in the lane, not the core — overlay
@@ -114,8 +122,11 @@ impl RequestHandler for DaemonHandler {
                 // root) see it and everyone else sees null. The T-39
                 // features block rides the same overlay: the lane's
                 // reconciliation ledger, mapped onto the wire.
-                if let Some(lane) = self.services.lane.current() {
+                if let Some(lane) = lane {
                     state.active_owner_uid = lane.active_owner_uid();
+                    if state.active_owner_uid != owner_before {
+                        state.forwarded_port = None;
+                    }
                     state.features = lane
                         .reconciliation_snapshot()
                         .map(|ledger| features_state_to_wire(&ledger));
@@ -164,10 +175,15 @@ impl RequestHandler for DaemonHandler {
             Request::Connect { target, modifiers } => {
                 let lane = self.services.lane.current().ok_or_else(no_lane_installed)?;
                 let settings = self.effective_agent_settings(modifiers.as_ref())?;
-                let winner = self.services.selection.resolve(
-                    &target,
-                    &protonwire_frontend_api::SelectionModifiers::default(),
-                )?;
+                // FR-87: a port-forwarding request selects ONLY a
+                // PF-capable server (the constraint rides selection's
+                // required-feature stage — an incapable target refuses
+                // typed with the elimination report, never a silent
+                // connect that cannot forward).
+                let winner = self
+                    .services
+                    .selection
+                    .resolve(&target, &connect_selection_modifiers(&settings))?;
                 let params = self.services.selection.tunnel_params(&winner.winner.id)?;
                 lane.connect_with_settings(ctx.peer.uid, &params, settings)
                     .map_err(lane_error_to_rpc)?;
@@ -473,12 +489,34 @@ fn features_state_to_wire(
 /// matrix is the enforceable pin, the `config_socket_group`
 /// pass-through precedent).
 pub fn redact_state_for_peer(state: &mut protonwire_frontend_api::DaemonState, peer_uid: u32) {
+    // M6 3b (FR-92, SEC-13): the forwarded port is the owner's — an
+    // inbound reachability fact about THEIR session. Only the owner and
+    // root read it; with no known owner, only root does.
+    let owner_or_root = peer_uid == 0 || state.active_owner_uid == Some(peer_uid);
+    if !owner_or_root {
+        state.forwarded_port = None;
+    }
     if let Some(owner) = state.active_owner_uid
         && peer_uid != owner
         && peer_uid != 0
     {
         state.active_owner_uid = None;
     }
+}
+
+/// M6 3b (FR-87): the selection modifiers a Connect resolves its target
+/// under — the effective agent settings' port-forwarding request becomes
+/// a REQUIRED port-forwarding feature, so only a PF-capable server wins.
+fn connect_selection_modifiers(
+    settings: &protonwire_protocol::engine::EngineAgentSettings,
+) -> protonwire_frontend_api::SelectionModifiers {
+    let mut modifiers = protonwire_frontend_api::SelectionModifiers::default();
+    if settings.port_forwarding == Some(true) {
+        modifiers
+            .required_features
+            .push(protonwire_frontend_api::SelectionFeature::PortForwarding);
+    }
+    modifiers
 }
 
 /// The M2 S11 / T-37 consult surface, implemented on the handler so
@@ -1151,6 +1189,7 @@ mod tests {
 
         fn state_with_owner(owner: Option<u32>) -> DaemonState {
             DaemonState {
+                forwarded_port: None,
                 protocol_version: 1,
                 daemon_version: "t".into(),
                 vpn_state: VpnState::Disconnected,
@@ -1181,6 +1220,71 @@ mod tests {
         let mut state = state_with_owner(None);
         redact_state_for_peer(&mut state, 4242);
         assert_eq!(state.active_owner_uid, None);
+    }
+
+    /// M6 3b (FR-92, SEC-13): the forwarded port is visible to the
+    /// owner and root only; with no recorded owner, to root only.
+    #[test]
+    fn get_state_redacts_the_forwarded_port_for_non_owner_non_root_peers() {
+        use protonwire_frontend_api::{
+            DaemonState, ForwardedPortPhase, ForwardedPortState, NetworkIntegration, VpnState,
+        };
+
+        fn state_with(owner: Option<u32>) -> DaemonState {
+            DaemonState {
+                forwarded_port: Some(ForwardedPortState {
+                    phase: ForwardedPortPhase::Active,
+                    port: Some(41234),
+                    renew_at_unix: Some(30),
+                    expires_at_unix: Some(60),
+                    failures: 0,
+                }),
+                protocol_version: 1,
+                daemon_version: "t".into(),
+                vpn_state: VpnState::Connected,
+                network_integration: NetworkIntegration::Auto,
+                active_owner_uid: owner,
+                latest_event_seq: Some(0),
+                features: None,
+            }
+        }
+        for (owner, peer, visible) in [
+            (Some(1000), 1000, true),
+            (Some(1000), 0, true),
+            (Some(1000), 1001, false),
+            (None, 4242, false),
+            (None, 0, true),
+        ] {
+            let mut state = state_with(owner);
+            redact_state_for_peer(&mut state, peer);
+            assert_eq!(
+                state.forwarded_port.is_some(),
+                visible,
+                "owner {owner:?}, peer {peer}"
+            );
+        }
+    }
+
+    /// M6 3b (FR-87): a port-forwarding request REQUIRES a PF-capable
+    /// server at selection; without one, no feature constraint rides.
+    #[test]
+    fn a_port_forwarding_connect_requires_a_capable_server() {
+        use protonwire_frontend_api::SelectionFeature;
+        use protonwire_protocol::engine::EngineAgentSettings;
+        let pf = |port_forwarding| EngineAgentSettings {
+            port_forwarding,
+            ..Default::default()
+        };
+        assert_eq!(
+            connect_selection_modifiers(&pf(Some(true))).required_features,
+            vec![SelectionFeature::PortForwarding]
+        );
+        for off in [Some(false), None] {
+            assert_eq!(
+                connect_selection_modifiers(&pf(off)),
+                protonwire_frontend_api::SelectionModifiers::default()
+            );
+        }
     }
 
     /// (d)+(e) through the handler: SubmitCredential lands the guarded

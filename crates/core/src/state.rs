@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use protonwire_frontend_api::{
-    DaemonState, Event, EventEnvelope, NetworkIntegration, NoticeLevel, PROTOCOL_VERSION, Request,
-    RequestResult, RpcError, VpnState,
+    DaemonState, Event, EventEnvelope, ForwardedPortState, NetworkIntegration, NoticeLevel,
+    PROTOCOL_VERSION, Request, RequestResult, RpcError, VpnState,
 };
 use protonwire_store::config::SystemConfig;
 
@@ -47,6 +47,7 @@ pub struct DaemonCore {
 struct CoreInner {
     vpn_state: VpnState,
     active_owner_uid: Option<u32>,
+    forwarded_port: Option<ForwardedPortState>,
 }
 
 impl DaemonCore {
@@ -64,6 +65,7 @@ impl DaemonCore {
             inner: std::sync::Mutex::new(CoreInner {
                 vpn_state: VpnState::Disconnected,
                 active_owner_uid: None,
+                forwarded_port: None,
             }),
         }
     }
@@ -102,6 +104,7 @@ impl DaemonCore {
             // The lane overlays this at the daemon boundary (core
             // cannot see the connection's reconciliation ledger).
             features: None,
+            forwarded_port: inner.forwarded_port.clone(),
         }
     }
 
@@ -178,6 +181,26 @@ impl DaemonCore {
         self.emit_locked(Event::StateChanged { from, to }, &mut inner);
     }
 
+    /// Records the forwarded-port lease status (FR-92) and, when the
+    /// forwarded PORT changed (assigned, changed, or lost), emits
+    /// [`Event::ForwardedPortChanged`] (FR-93) — status and event under
+    /// one lock hold, so a snapshot's `latest_event_seq` covers exactly
+    /// the port it shows. Phase/deadline-only updates emit nothing.
+    pub fn set_forwarded_port(&self, status: Option<ForwardedPortState>) {
+        let mut inner = self.inner.lock().expect("core lock");
+        let before = inner.forwarded_port.as_ref().and_then(|s| s.port);
+        let after = status.as_ref().and_then(|s| s.port);
+        inner.forwarded_port = status;
+        if before != after {
+            self.emit_locked(
+                Event::ForwardedPortChanged {
+                    available: after.is_some(),
+                },
+                &mut inner,
+            );
+        }
+    }
+
     /// Publishes a notice.
     pub fn notice(&self, level: NoticeLevel, message: impl Into<String>) {
         let mut inner = self.inner.lock().expect("core lock");
@@ -234,6 +257,46 @@ mod tests {
         assert_eq!(events[0].seq, 1);
         assert!(matches!(events[0].event, Event::StateChanged { .. }));
         assert_eq!(events[1].seq, 2);
+    }
+
+    /// M6 3b (FR-92/93): the lease status lands in the snapshot on
+    /// every report, but the event fires only when the PORT changes
+    /// (assigned, changed, lost) — renewal and phase churn are silent —
+    /// and the snapshot's stamp covers it under the same lock.
+    #[test]
+    fn forwarded_port_events_fire_on_port_changes_only() {
+        use protonwire_frontend_api::ForwardedPortPhase;
+        let lease = |phase, port| ForwardedPortState {
+            phase,
+            port,
+            renew_at_unix: None,
+            expires_at_unix: None,
+            failures: 0,
+        };
+        let (core, recorded) = core();
+        core.set_forwarded_port(Some(lease(ForwardedPortPhase::Requesting, None)));
+        assert!(recorded.lock().unwrap().is_empty(), "no port, no signal");
+        assert_eq!(
+            core.state().forwarded_port.map(|s| s.phase),
+            Some(ForwardedPortPhase::Requesting)
+        );
+        core.set_forwarded_port(Some(lease(ForwardedPortPhase::Active, Some(41234))));
+        core.set_forwarded_port(Some(lease(ForwardedPortPhase::Expiring, Some(41234))));
+        core.set_forwarded_port(Some(lease(ForwardedPortPhase::Active, Some(50000))));
+        core.set_forwarded_port(None);
+        let events: Vec<_> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|env| match env.event {
+                Event::ForwardedPortChanged { available } => available,
+                ref other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(events, vec![true, true, false], "assigned, changed, lost");
+        let snapshot = core.state();
+        assert_eq!(snapshot.forwarded_port, None);
+        assert_eq!(snapshot.latest_event_seq, Some(3));
     }
 
     /// Codex PR review round 2, finding 1: the snapshot carries the sequence

@@ -166,6 +166,7 @@ mod tests {
     /// The snapshot a serving test daemon hands out.
     fn test_state() -> DaemonState {
         DaemonState {
+            forwarded_port: None,
             protocol_version: PROTOCOL_VERSION,
             daemon_version: "test-daemon".into(),
             vpn_state: VpnState::Disconnected,

@@ -202,3 +202,28 @@ qa-engineer, doc-writer.
   the entitlement adapter (every PF connect refuses on the empty
   provider cell — fail-closed by design). The parity entry flips only
   to `implemented` with that note.
+
+## Plan amendments (2026-12-04, slice-3b gate review)
+
+Fixed in 3b: the FR-94A file is rewritten at every successful renewal
+(a failed first publication, or a file logind wiped on logout, comes
+back within one renewal); `PfCell::close` serializes with an in-flight
+`sync(false)` stop (both join under the cell lock); GetState drops the
+forwarded port when the lane owner changed across the snapshot; `status`
+carries the SEC-13 warning; `port watch` keeps a 1 s floor on event waits
+(the SDK's resync GetState shares that timeout) and ends cleanly on a
+failure past `--timeout`. Deferred, each to **3c**:
+
+- **Bounded worker stop.** `close`/`sync(false)` join the worker, whose
+  publish/unpublish walk the owner's runtime dir as root. A FUSE mount
+  with `allow_other` (non-default `user_allow_other`) on
+  `/run/user/$UID/Proton` can park the walk and wedge disconnect/drain.
+  Fix: run file I/O on a detachable helper or refuse a mountpoint below
+  `$UID` before opening into it.
+- **Stale FR-94A file after an unclean daemon exit.** Unpublish runs only
+  on the worker's stop; a SIGKILL leaves the last port in the file until
+  the next lease or logout. Fix: unpublish for the owner at lane install
+  when PF is not requested, and on daemon start for the last-known owner.
+- **Engine-death hooks untested.** The `close(false)` calls on engine
+  death, fatal certificate refusal and lane drop need an
+  `ActiveConnection` double; IT-34 covers them end to end.

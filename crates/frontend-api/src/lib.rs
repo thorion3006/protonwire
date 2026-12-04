@@ -22,7 +22,7 @@ pub mod state;
 
 pub use event::{
     CatalogRefreshResult, EVENT_SEQ_RESYNC_NOW, Event, EventEnvelope, NoticeLevel,
-    RESYNC_MARKER_INTRODUCED_IN, event_reaches, resync_marker_reaches,
+    RESYNC_MARKER_INTRODUCED_IN, event_reaches, forwarded_port_events_reach, resync_marker_reaches,
 };
 pub use proto::{
     AccountStatus, ClientInfo, ClientMessage, ClientSurface, ConfirmationRequirement,
@@ -37,6 +37,6 @@ pub use proto::{
     WritableStoreStatus,
 };
 pub use state::{
-    AgentFeatures, DaemonState, FeatureSetting, FeaturesState, NetshieldLevel, NetworkIntegration,
-    VpnState,
+    AgentFeatures, DaemonState, FeatureSetting, FeaturesState, ForwardedPortPhase,
+    ForwardedPortState, NetshieldLevel, NetworkIntegration, VpnState,
 };

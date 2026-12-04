@@ -32,6 +32,7 @@ use protonwire_protocol::params::TunnelParams;
 use protonwire_protocol::{EngineError, PersistenceFacade, SharedFacadeCache};
 
 use crate::netctx::NetContext;
+use crate::port_forward::{PfCell, PfEnv, ProductionPfEnv, pf_desired};
 
 /// Why a lane call refused.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -106,6 +107,11 @@ struct ActiveLane {
     /// BEFORE the engine teardown (DNS revert → routes → switch, the
     /// M5 inverse).
     session: Option<SessionState>,
+    /// M6 3b: the connection's NAT-PMP worker slot (shared with the
+    /// pump, which starts/stops it on the engine's applied-PF report).
+    /// Every teardown CLOSES it before the net session reverts: a user
+    /// teardown releases the mapping while the tunnel still routes.
+    pf: Arc<PfCell>,
 }
 
 impl ActiveLane {
@@ -113,6 +119,7 @@ impl ActiveLane {
     /// the pump to exit — teardown and pump-death race for the same
     /// slot, exactly once either way. The net session reverts FIRST.
     fn teardown(self, net: &NetContext) {
+        self.pf.close(true);
         revert_session(net, self.session.as_ref(), &net.tun_ifname);
         let taken = self.connection.lock().map(|mut slot| slot.take());
         if let Ok(Some(connection)) = taken {
@@ -134,9 +141,10 @@ impl ActiveLane {
         Option<ActiveConnection>,
         Option<SessionState>,
         JoinHandle<()>,
+        Arc<PfCell>,
     ) {
         let taken = self.connection.lock().map(|mut slot| slot.take());
-        (taken.ok().flatten(), self.session, self.pump)
+        (taken.ok().flatten(), self.session, self.pump, self.pf)
     }
 }
 
@@ -149,7 +157,11 @@ fn finish_tear(
     retired: Option<ActiveConnection>,
     session: Option<SessionState>,
     pump: JoinHandle<()>,
+    pf: &PfCell,
 ) {
+    // The user teardown RELEASES the NAT-PMP mapping first, while the
+    // tunnel (and its routes) still carry the release to the gateway.
+    pf.close(true);
     revert_session(net, session.as_ref(), &net.tun_ifname);
     if let Some(connection) = retired {
         connection.disconnect();
@@ -434,6 +446,11 @@ impl ConnectionLane {
         params: &TunnelParams,
         agent_settings: protonwire_protocol::engine::EngineAgentSettings,
     ) -> Result<(), LaneError> {
+        // M6 3b: the port-forwarding owner resolves HERE, before any
+        // lane lock (an NSS lookup may block) — only when the request
+        // asks the server for port forwarding (FR-90).
+        let pf_owner =
+            (agent_settings.port_forwarding == Some(true)).then(|| ProductionPfEnv::owner_for(uid));
         let mut lane = self
             .state
             .lock()
@@ -478,9 +495,9 @@ impl ConnectionLane {
             // P2): the slot empties BEFORE the transition publishes —
             // a just-dequeued stale state meets an empty slot at the
             // retirement check and never reverts Disconnecting.
-            let (retired, session, pump) = active.retire();
+            let (retired, session, pump, pf) = active.retire();
             self.core.set_vpn_state(VpnState::Disconnecting);
-            finish_tear(&self.net, retired, session, pump);
+            finish_tear(&self.net, retired, session, pump, &pf);
         }
         let mut lane = self
             .state
@@ -568,12 +585,22 @@ impl ConnectionLane {
         // engine dies on its own, the pump's claim arms revert the
         // net session BEFORE disconnecting the engine.
         let pump_net = Arc::clone(&self.net);
-        let pump =
-            std::thread::spawn(move || pump_events(&pump_slot, &pump_lane, &core, &pump_net));
+        let pf = Arc::new(PfCell::new(pf_owner.map(|owner| {
+            Arc::new(ProductionPfEnv {
+                owner,
+                tun_ifname: self.net.tun_ifname.clone(),
+                core: Arc::clone(&self.core),
+            }) as Arc<dyn PfEnv>
+        })));
+        let pump_pf = Arc::clone(&pf);
+        let pump = std::thread::spawn(move || {
+            pump_events(&pump_slot, &pump_lane, &core, &pump_net, &pump_pf);
+        });
         lane.active = Some(ActiveLane {
             connection: slot,
             pump,
             session: Some(composed),
+            pf,
         });
         lane.owner = Some(uid);
         // The window closes HERE (the bot round-30 P2): the result is
@@ -748,9 +775,9 @@ impl ConnectionLane {
         // after the join (round-26); idempotent when nothing was
         // taken (round-27).
         if let Some(active) = active {
-            let (retired, session, pump) = active.retire();
+            let (retired, session, pump, pf) = active.retire();
             self.core.set_vpn_state(VpnState::Disconnecting);
-            finish_tear(&self.net, retired, session, pump);
+            finish_tear(&self.net, retired, session, pump, &pf);
             self.core.set_vpn_state(VpnState::Disconnected);
         }
         // CLEAR ONLY THE WINDOW THIS CALL ARMED (the bot round-38 P2,
@@ -845,6 +872,7 @@ fn terminate_on_fatal(
     lane: &std::sync::Weak<Mutex<LaneState>>,
     core: &CoreState,
     net: &NetContext,
+    pf: &PfCell,
 ) -> bool {
     // CLAIM-OR-YIELD (the bot round-35 P2): take the connection to
     // establish this pump owns the fatal cleanup; a teardown that
@@ -861,6 +889,8 @@ fn terminate_on_fatal(
         return true;
     };
     tracing::warn!("certificate refresh failed terminally — tearing the session down");
+    // The tunnel is dying: stop the NAT-PMP worker without a release.
+    pf.close(false);
     // THE NET SESSION REVERTS FIRST (the 1b rust gate's P1-1): the
     // engine is about to die with the TUN — an unreverted session
     // would leave the switch armed and routes committed with no
@@ -902,6 +932,7 @@ fn pump_events(
     lane: &std::sync::Weak<Mutex<LaneState>>,
     core: &CoreState,
     net: &NetContext,
+    pf: &PfCell,
 ) {
     let mut last: Option<VpnState> = None;
     let mut dropped_watermark: u64 = 0;
@@ -930,7 +961,7 @@ fn pump_events(
                 // transition is suppressed here (its sequence was
                 // never spent on a misleading state).
                 if reconcile_drops(slot, core, &mut last, &mut dropped_watermark, &mut backlog) {
-                    terminate_on_fatal(slot, lane, core, net);
+                    terminate_on_fatal(slot, lane, core, net, pf);
                     break;
                 }
                 // A received event does NOT disarm the backlog (the
@@ -950,6 +981,7 @@ fn pump_events(
                 // dropped — exit, taking the slot (and the
                 // ActiveConnection) with us.
                 if lane.upgrade().is_none() {
+                    pf.close(false);
                     if let Some(connection) = slot.lock().ok().and_then(|mut guard| guard.take()) {
                         connection.disconnect();
                     }
@@ -962,7 +994,7 @@ fn pump_events(
                 // poll surface instead of leaving the frontend state
                 // stale until the next (possibly never) push.
                 if reconcile_drops(slot, core, &mut last, &mut dropped_watermark, &mut backlog) {
-                    terminate_on_fatal(slot, lane, core, net);
+                    terminate_on_fatal(slot, lane, core, net, pf);
                     break;
                 }
                 // DISARM ON CURRENT EMPTINESS (the bot round-38 P2):
@@ -992,6 +1024,7 @@ fn pump_events(
                     Some(Ok(event)) => pending = Some(event),
                     _ => {}
                 }
+                sync_port_forwarding(slot, pf);
                 continue;
             }
             // SPLIT ARMS (the refactor pass's P1): engine death
@@ -1015,6 +1048,8 @@ fn pump_events(
                 // loser (a teardown emptied the slot) owns it.
                 let claimed = slot.lock().ok().and_then(|mut guard| guard.take());
                 if let Some(connection) = claimed {
+                    // The engine died with the tunnel: no NAT-PMP release.
+                    pf.close(false);
                     // THE NET SESSION REVERTS FIRST (the 1b rust
                     // gate's P1-1, the engine-death twin of
                     // terminate_on_fatal): the engine died on its
@@ -1087,7 +1122,7 @@ fn pump_events(
             // critical event recovered from a full queue — drain the
             // recovery slot on the quiet path too.
             EngineEvent::CertificateFatal => {
-                terminate_on_fatal(slot, lane, core, net);
+                terminate_on_fatal(slot, lane, core, net, pf);
                 break;
             }
             // The DELIVERED credential-invalid signal (the bot
@@ -1112,9 +1147,27 @@ fn pump_events(
             _ => {}
         }
         if reconcile_drops(slot, core, &mut last, &mut dropped_watermark, &mut backlog) {
-            terminate_on_fatal(slot, lane, core, net);
+            terminate_on_fatal(slot, lane, core, net, pf);
             break;
         }
+        sync_port_forwarding(slot, pf);
+    }
+}
+
+/// M6 3b: drives the connection's NAT-PMP worker from the engine's
+/// authoritative state — running exactly while the session is Connected
+/// with port forwarding APPLIED by the LocalAgent. The state is read
+/// under the slot guard; the cell is driven OUTSIDE it (a stop joins the
+/// worker, which may sit in a gateway exchange). A retired slot is
+/// skipped: the teardown that emptied it owns the cell's close.
+fn sync_port_forwarding(slot: &ConnectionSlot, pf: &PfCell) {
+    let desired = slot
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(ActiveConnection::latest_state))
+        .map(|state| state.as_ref().is_some_and(pf_desired));
+    if let Some(desired) = desired {
+        pf.sync(desired);
     }
 }
 
@@ -1265,6 +1318,7 @@ mod tests {
                     connection: Arc::clone(&slot),
                     pump,
                     session,
+                    pf: Arc::new(PfCell::new(None)),
                 },
                 slot,
             )
@@ -1607,5 +1661,79 @@ mod tests {
         // Connected means the whole session (FR-29's honest surface).
         assert_eq!(map_vpn_state(&to_agent), VpnState::Connecting);
         assert_eq!(map_vpn_state(&connected), VpnState::Connected);
+    }
+
+    /// A PF cell whose worker holds a mapped, published lease.
+    fn leased_cell() -> (
+        Arc<crate::port_forward::tests::FakeEnv>,
+        Arc<crate::port_forward::PfCell>,
+    ) {
+        use crate::port_forward::tests::{FakeEnv, Seen, cell, granted};
+        use protonwire_pf::nat_pmp::Protocol;
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        let pf = Arc::new(cell(&env));
+        pf.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        (env, pf)
+    }
+
+    /// M6 3b (the QA gate's P2): the user teardown (disconnect and
+    /// reconnect's supersede, via finish_tear) RELEASES the mapping and
+    /// finishes the worker before returning, and the cell is closed —
+    /// the pump's next sync cannot restart it.
+    #[test]
+    fn finish_tear_releases_port_forwarding_and_closes_the_cell() {
+        use crate::port_forward::tests::{Seen, release_request};
+        use protonwire_pf::nat_pmp::Protocol;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let net = crate::netctx::test_context(&runtime, false, None);
+        let (env, pf) = leased_cell();
+        finish_tear(&net, None, None, std::thread::spawn(|| ()), &pf);
+        let seen = env.seen();
+        assert!(seen.contains(&release_request(Protocol::Udp)));
+        assert!(seen.contains(&release_request(Protocol::Tcp)));
+        assert_eq!(seen.last(), Some(&Seen::Cleared));
+        pf.sync(true);
+        assert!(!pf.running(), "a torn-down lane's cell never restarts");
+    }
+
+    /// The drain path (ActiveLane::teardown) releases too.
+    #[test]
+    fn drain_teardown_releases_port_forwarding() {
+        use crate::port_forward::tests::{Seen, release_request};
+        use protonwire_pf::nat_pmp::Protocol;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let net = crate::netctx::test_context(&runtime, false, None);
+        let (env, pf) = leased_cell();
+        ActiveLane {
+            connection: Arc::new(Mutex::new(None)),
+            pump: std::thread::spawn(|| ()),
+            session: None,
+            pf: Arc::clone(&pf),
+        }
+        .teardown(&net);
+        let seen = env.seen();
+        assert!(seen.contains(&release_request(Protocol::Udp)));
+        assert_eq!(seen.last(), Some(&Seen::Cleared));
+        assert!(!pf.running());
+    }
+
+    /// A RETIRED slot (teardown took the connection) is skipped by the
+    /// pump's sync: the teardown owns the cell — the pump neither stops
+    /// nor starts the worker behind its back.
+    #[test]
+    fn the_pump_sync_skips_a_retired_slot() {
+        let (env, pf) = leased_cell();
+        let retired: ConnectionSlot = Arc::new(Mutex::new(None));
+        sync_port_forwarding(&retired, &pf);
+        assert!(pf.running(), "a retired slot is not a reason to stop");
+        pf.close(false);
+        assert!(!env.seen().is_empty());
     }
 }
