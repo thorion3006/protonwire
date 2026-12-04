@@ -1,195 +1,389 @@
 //! The NAT-PMP lease state machine (T-40): pure, clock-injected, no
-//! I/O — the transport feeds it observations and it decides the next
-//! action and deadline.
+//! I/O. The daemon's worker feeds it [`Event`]s with `now`, performs
+//! the returned [`Step`]'s send (via `map_proton_pair` /
+//! `release_proton_pair`), feeds the outcome back, and sleeps until
+//! [`LeaseFsm::next_deadline`]. For `Mapped`/`Failed`, the worker passes
+//! the instant the owed `Map` send BEGAN as `now`, so the lease timing
+//! is anchored no later than the gateway's own (the grant's clock
+//! started when the request arrived there).
 //!
-//! The lifecycle (FR-90/91): REQUEST after tunnel establishment →
-//! ACTIVE (a public port mapped, renewal scheduled at half the
-//! server-declared lifetime) → the transport renews before that
-//! deadline → ACTIVE again; three consecutive renewal failures (or an
-//! explicit release) → EXPIRING → INACTIVE. Every transition returns
-//! the [`Action`] the caller owes the transport, so the FSM itself
-//! never touches a socket.
+//! Lifecycle (FR-90/91/93):
+//! - `Start` → REQUESTING: a map request is owed; a failed request
+//!   retries after 2 s, doubling, capped at 30 s, for as long as the
+//!   worker runs — the tunnel being up is the worker's precondition,
+//!   not the FSM's. A dropped answer cannot stall it: every owed send
+//!   arms a retry deadline (1 s after `Start`).
+//! - a grant shorter than [`MIN_LIFETIME`] (after clamping to the
+//!   requested lifetime) or on public port 0 is unusable and counts as
+//!   a failure — its port is NOT adopted.
+//! - a mapping → ACTIVE: renewal due at HALF the granted lifetime, and
+//!   the mapping's own expiry horizon is tracked.
+//! - a failed renewal → EXPIRING: retried every 5 s, never past the
+//!   expiry horizon. Reaching the horizon loses the port (the gateway
+//!   has dropped it) and drops back to REQUESTING, suggesting the old
+//!   port.
+//! - every port appearance/change/loss is a [`PortEvent`] — the
+//!   worker's single trigger for publication and the FR-93 event.
+//!
+//! The gateway epoch (RFC 6886 §3.6) is deliberately not tracked: it
+//! only arrives in answers to our own requests, every one of which
+//! already re-establishes the mapping and carries the current port —
+//! a reboot surfaces as a `Changed`/`Lost` event at the same moment
+//! an epoch check would. (Unsolicited announcements are multicast and
+//! do not cross the tunnel.)
 
 use std::time::{Duration, Instant};
 
-/// The lease's phase, mirrored in status (FR-92: the active port is
-/// shown) and in the T-39/features surface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeaseState {
-    /// No lease exists.
-    Inactive,
-    /// A mapping request is in flight.
-    Requesting,
-    /// A port is mapped and the lease is healthy.
-    Active { port: u16 },
-    /// Renewals are failing; the mapping dies at the server's
-    /// lifetime horizon.
-    Expiring { port: u16, misses: u8 },
-}
+use crate::nat_pmp::PROTON_LIFETIME_SECS;
 
-/// What the FSM owes the transport after an event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action {
-    /// Send a NAT-PMP public-port request (opcode 2) to the gateway.
-    Request,
-    /// Send a renewal for this port.
-    Renew { port: u16 },
-    /// Send a release (lifetime 0) for this port.
-    Release { port: u16 },
-    /// Nothing to send; wake again at the returned deadline.
-    Wait { until: Instant },
-}
-
-/// A successful NAT-PMP mapping answer from the gateway.
+/// A successful mapping as the FSM consumes it (for Proton: the
+/// UDP+TCP pair on one port, the shorter lifetime).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mapping {
-    /// The external port the gateway assigned (may differ from the
-    /// requested one).
+    /// The external port the gateway assigned.
     pub public_port: u16,
-    /// The server-declared lease lifetime.
+    /// The granted lifetime.
     pub lifetime: Duration,
-    /// The gateway's epoch seconds at the answer (renewal alignment).
-    pub gateway_epoch: u32,
 }
 
-/// Three consecutive renewal failures end the lease (the FSM's
-/// liveness bound — the mapping expires server-side at the declared
-/// lifetime regardless).
-const MAX_RENEWAL_MISSES: u8 = 3;
-
-/// Renewals are scheduled at half the declared lifetime (FR-91's
-/// "before expiry" with one full retry window in hand).
-fn renewal_deadline(now: Instant, lifetime: Duration) -> Instant {
-    now + lifetime / 2
+/// What happened, fed to [`LeaseFsm::handle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// The tunnel is up and port forwarding is on (FR-90).
+    Start,
+    /// The worker woke (at or after [`LeaseFsm::next_deadline`]).
+    Tick,
+    /// The owed map request succeeded.
+    Mapped(Mapping),
+    /// The owed map request failed (silence, refusal, mismatch, I/O).
+    Failed,
+    /// The user or teardown releases the lease.
+    Release,
+    /// The tunnel died: the mapping is meaningless without it.
+    TunnelDown,
 }
 
-/// The lease FSM. Created fresh per connection; driven by the events
-/// below. The clock enters as `now: Instant` parameters — tests own
-/// time completely.
+/// The I/O a step owes the gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owed {
+    /// Request (or renew) the mapping pair.
+    Map {
+        /// 0 on a fresh request; the held/last port otherwise.
+        suggested_external_port: u16,
+    },
+    /// Release the mapping pair (lifetime 0).
+    Release,
+}
+
+/// A change in the forwarded port — publication and the FR-93 event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortEvent {
+    /// A port is now forwarded (none was before).
+    Assigned(u16),
+    /// The forwarded port changed.
+    Changed {
+        /// The port that is no longer forwarded.
+        old: u16,
+        /// The port forwarded from now on.
+        new: u16,
+    },
+    /// No port is forwarded any more.
+    Lost,
+}
+
+/// The outcome of one [`LeaseFsm::handle`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Step {
+    /// The send owed now, if any. A `Map` send must be answered with
+    /// `Mapped`/`Failed`.
+    pub send: Option<Owed>,
+    /// The port change to publish, if any.
+    pub port_event: Option<PortEvent>,
+}
+
+/// The lease's phase, as status shows it (FR-92).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseState {
+    /// No lease.
+    Inactive,
+    /// No port held; a request is in flight or backing off.
+    Requesting {
+        /// Consecutive failed requests.
+        failures: u32,
+    },
+    /// A port is mapped and the last renewal succeeded.
+    Active {
+        /// The forwarded port.
+        port: u16,
+    },
+    /// A port is held but renewals are failing.
+    Expiring {
+        /// The forwarded port (still valid until its horizon).
+        port: u16,
+        /// Consecutive failed renewals.
+        misses: u32,
+    },
+}
+
+/// Timing of a held lease, for status (FR-92).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseInfo {
+    /// The forwarded port.
+    pub port: u16,
+    /// When the next renewal (or renewal retry) is due.
+    pub renew_at: Instant,
+    /// When the gateway drops the mapping unless renewed.
+    pub expires_at: Instant,
+}
+
+/// Mappings shorter than this are unusable (a 0/1-second grant would
+/// otherwise turn renewal into a tight loop): treated as a failure.
+pub const MIN_LIFETIME: Duration = Duration::from_secs(4);
+/// The retry interval for a failing renewal (capped at the horizon).
+pub const RENEW_RETRY: Duration = Duration::from_secs(5);
+/// The first request-retry backoff; doubles per failure.
+pub const REQUEST_BACKOFF_BASE: Duration = Duration::from_secs(1);
+/// The request-retry backoff cap.
+pub const REQUEST_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+fn request_backoff(failures: u32) -> Duration {
+    REQUEST_BACKOFF_BASE
+        .saturating_mul(1u32.checked_shl(failures).unwrap_or(u32::MAX))
+        .min(REQUEST_BACKOFF_MAX)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Inner {
+    Inactive,
+    Requesting {
+        failures: u32,
+        suggest: u16,
+        /// When to (re)send — also guards against a dropped answer
+        /// stalling the FSM.
+        retry_at: Instant,
+    },
+    Held {
+        port: u16,
+        misses: u32,
+        renew_at: Instant,
+        expires_at: Instant,
+    },
+}
+
+/// The lease FSM. Created per connection; the clock enters as `now`.
 #[derive(Debug, Clone)]
 pub struct LeaseFsm {
-    state: LeaseState,
-    /// The pending renewal deadline while ACTIVE.
-    renew_at: Option<Instant>,
-}
-
-impl LeaseFsm {
-    /// A fresh FSM: INACTIVE, nothing owed.
-    pub fn new() -> Self {
-        Self {
-            state: LeaseState::Inactive,
-            renew_at: None,
-        }
-    }
-
-    /// The current phase.
-    pub fn state(&self) -> LeaseState {
-        self.state
-    }
-
-    /// The first action after the tunnel is established and the
-    /// feature is on (FR-90): ask the gateway for a mapping.
-    pub fn start(&mut self) -> Action {
-        self.state = LeaseState::Requesting;
-        Action::Request
-    }
-
-    /// The gateway answered the request (or a renewal) with a
-    /// mapping: the lease is ACTIVE and the renewal is scheduled at
-    /// half the declared lifetime.
-    pub fn mapped(&mut self, mapping: Mapping, now: Instant) -> Action {
-        self.state = LeaseState::Active {
-            port: mapping.public_port,
-        };
-        self.renew_at = Some(renewal_deadline(now, mapping.lifetime));
-        Action::Wait {
-            until: self.renew_at.expect("just set"),
-        }
-    }
-
-    /// The renewal deadline passed (or the transport woke early): if
-    /// the lease is ACTIVE this is the renewal send; an idle FSM owes
-    /// nothing.
-    pub fn tick(&mut self, now: Instant) -> Option<Action> {
-        match self.state {
-            LeaseState::Active { port }
-                if self.renew_at.is_some_and(|deadline| now >= deadline) =>
-            {
-                Some(Action::Renew { port })
-            }
-            _ => None,
-        }
-    }
-
-    /// A renewal ANSWER arrived: a mapping re-arms the lease; an
-    /// error consumes a miss — three consecutive misses end the
-    /// lease (EXPIRING, then the release send to be safe).
-    pub fn renewal_outcome(
-        &mut self,
-        outcome: Result<Mapping, ()>,
-        now: Instant,
-    ) -> Option<Action> {
-        match (outcome, self.state) {
-            (Ok(mapping), LeaseState::Active { .. } | LeaseState::Expiring { .. }) => {
-                Some(self.mapped(mapping, now))
-            }
-            (Err(()), LeaseState::Active { port, .. }) => {
-                let misses = 1;
-                if misses >= MAX_RENEWAL_MISSES {
-                    self.state = LeaseState::Inactive;
-                    self.renew_at = None;
-                    Some(Action::Release { port })
-                } else {
-                    self.state = LeaseState::Expiring { port, misses };
-                    self.renew_at = Some(now + Duration::from_secs(5));
-                    Some(Action::Wait {
-                        until: self.renew_at.expect("just set"),
-                    })
-                }
-            }
-            (Err(()), LeaseState::Expiring { port, misses }) => {
-                let misses = misses + 1;
-                if misses >= MAX_RENEWAL_MISSES {
-                    self.state = LeaseState::Inactive;
-                    self.renew_at = None;
-                    Some(Action::Release { port })
-                } else {
-                    self.state = LeaseState::Expiring { port, misses };
-                    self.renew_at = Some(now + Duration::from_secs(5));
-                    Some(Action::Wait {
-                        until: self.renew_at.expect("just set"),
-                    })
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// The user (or teardown) releases the lease: the release send is
-    /// owed and the FSM goes INACTIVE immediately.
-    pub fn release(&mut self) -> Option<Action> {
-        match self.state {
-            LeaseState::Active { port } | LeaseState::Expiring { port, .. } => {
-                self.state = LeaseState::Inactive;
-                self.renew_at = None;
-                Some(Action::Release { port })
-            }
-            _ => None,
-        }
-    }
-
-    /// The tunnel died (FR-90's "after tunnel establishment" inverse):
-    /// the mapping is meaningless without it. No release send — the
-    /// gateway's own lifetime expires the mapping.
-    pub fn tunnel_down(&mut self) {
-        self.state = LeaseState::Inactive;
-        self.renew_at = None;
-    }
+    inner: Inner,
+    /// The lifetime we ask for — a grant above it is clamped (the RFC
+    /// lets a gateway grant less, never more).
+    requested_lifetime: Duration,
 }
 
 impl Default for LeaseFsm {
     fn default() -> Self {
-        Self::new()
+        Self::new(Duration::from_secs(u64::from(PROTON_LIFETIME_SECS)))
+    }
+}
+
+impl LeaseFsm {
+    /// A fresh, INACTIVE FSM asking for `requested_lifetime` leases
+    /// (raised to [`MIN_LIFETIME`] — a shorter request could never
+    /// yield a usable grant).
+    pub fn new(requested_lifetime: Duration) -> Self {
+        Self {
+            inner: Inner::Inactive,
+            requested_lifetime: requested_lifetime.max(MIN_LIFETIME),
+        }
+    }
+
+    /// Whether a grant is usable once clamped to the request.
+    fn usable(&self, mapping: &Mapping) -> bool {
+        mapping.public_port != 0 && mapping.lifetime.min(self.requested_lifetime) >= MIN_LIFETIME
+    }
+
+    /// The phase, for status.
+    pub fn state(&self) -> LeaseState {
+        match self.inner {
+            Inner::Inactive => LeaseState::Inactive,
+            Inner::Requesting { failures, .. } => LeaseState::Requesting { failures },
+            Inner::Held {
+                port, misses: 0, ..
+            } => LeaseState::Active { port },
+            Inner::Held { port, misses, .. } => LeaseState::Expiring { port, misses },
+        }
+    }
+
+    /// The held lease's timing, if a port is held.
+    pub fn lease_info(&self) -> Option<LeaseInfo> {
+        match self.inner {
+            Inner::Held {
+                port,
+                renew_at,
+                expires_at,
+                ..
+            } => Some(LeaseInfo {
+                port,
+                renew_at,
+                expires_at,
+            }),
+            _ => None,
+        }
+    }
+
+    /// When the worker must next deliver `Tick` (`None`: idle).
+    pub fn next_deadline(&self) -> Option<Instant> {
+        match self.inner {
+            Inner::Inactive => None,
+            Inner::Requesting { retry_at, .. } => Some(retry_at),
+            Inner::Held { renew_at, .. } => Some(renew_at),
+        }
+    }
+
+    /// Applies one event at `now`.
+    pub fn handle(&mut self, event: Event, now: Instant) -> Step {
+        match (event, self.inner) {
+            (Event::Start, Inner::Inactive) => self.request(0, 0, now),
+            (
+                Event::Tick,
+                Inner::Requesting {
+                    failures,
+                    suggest,
+                    retry_at,
+                },
+            ) if now >= retry_at => self.request(failures, suggest, now),
+            (
+                Event::Tick,
+                Inner::Held {
+                    port, expires_at, ..
+                },
+            ) if now >= expires_at => {
+                // The horizon passed unrenewed: the gateway dropped it.
+                let mut step = self.request(0, port, now);
+                step.port_event = Some(PortEvent::Lost);
+                step
+            }
+            (
+                Event::Tick,
+                Inner::Held {
+                    port,
+                    misses,
+                    renew_at,
+                    expires_at,
+                },
+            ) if now >= renew_at => {
+                // Push the deadline out so a duplicate Tick before the
+                // answer cannot double-send.
+                self.inner = Inner::Held {
+                    port,
+                    misses,
+                    renew_at: (now + RENEW_RETRY).min(expires_at),
+                    expires_at,
+                };
+                Step {
+                    send: Some(Owed::Map {
+                        suggested_external_port: port,
+                    }),
+                    port_event: None,
+                }
+            }
+            (Event::Mapped(mapping), Inner::Requesting { .. } | Inner::Held { .. })
+                if self.usable(&mapping) =>
+            {
+                self.mapped(mapping, now)
+            }
+            (
+                Event::Mapped(_) | Event::Failed,
+                Inner::Requesting {
+                    failures, suggest, ..
+                },
+            ) => {
+                let failures = failures.saturating_add(1);
+                self.inner = Inner::Requesting {
+                    failures,
+                    suggest,
+                    retry_at: now + request_backoff(failures),
+                };
+                Step::default()
+            }
+            (
+                Event::Mapped(_) | Event::Failed,
+                Inner::Held {
+                    port,
+                    misses,
+                    expires_at,
+                    ..
+                },
+            ) => {
+                self.inner = Inner::Held {
+                    port,
+                    misses: misses.saturating_add(1),
+                    renew_at: (now + RENEW_RETRY).min(expires_at),
+                    expires_at,
+                };
+                Step::default()
+            }
+            (Event::Release, Inner::Requesting { .. }) => {
+                // A request may have landed gateway-side unanswered.
+                self.inner = Inner::Inactive;
+                Step {
+                    send: Some(Owed::Release),
+                    port_event: None,
+                }
+            }
+            (Event::Release, Inner::Held { .. }) => {
+                self.inner = Inner::Inactive;
+                Step {
+                    send: Some(Owed::Release),
+                    port_event: Some(PortEvent::Lost),
+                }
+            }
+            (Event::TunnelDown, inner) => {
+                self.inner = Inner::Inactive;
+                Step {
+                    send: None,
+                    port_event: matches!(inner, Inner::Held { .. }).then_some(PortEvent::Lost),
+                }
+            }
+            // Start while running, an early Tick, a late answer after
+            // Release/TunnelDown, Release while Inactive: nothing owed.
+            _ => Step::default(),
+        }
+    }
+
+    fn request(&mut self, failures: u32, suggest: u16, now: Instant) -> Step {
+        self.inner = Inner::Requesting {
+            failures,
+            suggest,
+            retry_at: now + request_backoff(failures),
+        };
+        Step {
+            send: Some(Owed::Map {
+                suggested_external_port: suggest,
+            }),
+            port_event: None,
+        }
+    }
+
+    fn mapped(&mut self, mapping: Mapping, now: Instant) -> Step {
+        let lifetime = mapping.lifetime.min(self.requested_lifetime);
+        let port = mapping.public_port;
+        let port_event = match self.inner {
+            Inner::Held { port: old, .. } if old != port => {
+                Some(PortEvent::Changed { old, new: port })
+            }
+            Inner::Held { .. } => None,
+            _ => Some(PortEvent::Assigned(port)),
+        };
+        self.inner = Inner::Held {
+            port,
+            misses: 0,
+            renew_at: now + lifetime / 2,
+            expires_at: now + lifetime,
+        };
+        Step {
+            send: None,
+            port_event,
+        }
     }
 }
 
@@ -197,218 +391,287 @@ impl Default for LeaseFsm {
 mod tests {
     use super::*;
 
-    // std::time::Instant has no ZERO constant — each test anchors to a
-    // single captured base instant and reasons in DELTAS from it, which
-    // is exactly how the FSM is driven in production (now-relative).
-
-    /// T-40 (the happy path): start → Request; the mapping lands →
-    /// ACTIVE with a renewal scheduled at HALF the lifetime; tick
-    /// before the deadline owes nothing; tick at the deadline owes a
-    /// renewal; the renewal answer re-arms at the new half-life.
-    #[test]
-    fn t40_the_lease_lifecycle_schedules_renewal_at_half_life() {
-        let t0 = Instant::now();
-        let mut fsm = LeaseFsm::new();
-        assert_eq!(fsm.state(), LeaseState::Inactive);
-        assert_eq!(fsm.start(), Action::Request);
-        assert_eq!(fsm.state(), LeaseState::Requesting);
-
-        // The gateway maps 61234 for 7200 s: renewal at t0 + 3600 s.
-        let mapping = Mapping {
-            public_port: 61234,
-            lifetime: Duration::from_secs(7200),
-            gateway_epoch: 1_000_000,
-        };
-        let action = fsm.mapped(mapping, t0);
-        assert_eq!(
-            action,
-            Action::Wait {
-                until: t0 + Duration::from_secs(3600)
-            }
-        );
-        assert_eq!(fsm.state(), LeaseState::Active { port: 61234 });
-
-        // Before the deadline: nothing owed.
-        assert_eq!(fsm.tick(t0 + Duration::from_secs(3599)), None);
-        // At the deadline: the renewal send.
-        assert_eq!(
-            fsm.tick(t0 + Duration::from_secs(3600)),
-            Some(Action::Renew { port: 61234 })
-        );
-        // The renewal lands with a new lifetime: re-armed from NOW.
-        let action = fsm
-            .renewal_outcome(
-                Ok(Mapping {
-                    public_port: 61234,
-                    lifetime: Duration::from_secs(7200),
-                    gateway_epoch: 1_000_360,
-                }),
-                t0 + Duration::from_secs(3601),
-            )
-            .expect("a renewal answer re-arms the wait");
-        assert_eq!(
-            action,
-            Action::Wait {
-                until: t0 + Duration::from_secs(3601) + Duration::from_secs(3600)
-            }
-        );
-        assert_eq!(fsm.state(), LeaseState::Active { port: 61234 });
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
     }
 
-    /// Three consecutive renewal failures end the lease: ACTIVE →
-    /// EXPIRING (miss 1) → EXPIRING (miss 2) → INACTIVE + release
-    /// (miss 3 — send a release anyway, the gateway may still hold
-    /// the mapping).
+    fn mapping(port: u16, lifetime: u64) -> Mapping {
+        Mapping {
+            public_port: port,
+            lifetime: secs(lifetime),
+        }
+    }
+
+    fn map_send(port: u16) -> Option<Owed> {
+        Some(Owed::Map {
+            suggested_external_port: port,
+        })
+    }
+
+    /// An FSM holding 41234 for 60 s from t0.
+    fn active(t0: Instant) -> LeaseFsm {
+        let mut fsm = LeaseFsm::default();
+        fsm.handle(Event::Start, t0);
+        fsm.handle(Event::Mapped(mapping(41234, 60)), t0);
+        fsm
+    }
+
+    /// T-40 happy path on Proton's 60 s lease: start owes a fresh
+    /// request; the grant is Assigned with renewal at 30 s and expiry
+    /// at 60 s; an early tick owes nothing; the due tick renews
+    /// suggesting the held port; a same-port renewal emits no event.
     #[test]
-    fn three_renewal_failures_expire_the_lease_with_a_final_release() {
+    fn t40_the_lease_lifecycle_renews_at_half_life() {
         let t0 = Instant::now();
-        let mut fsm = LeaseFsm::new();
-        fsm.start();
-        fsm.mapped(
-            Mapping {
-                public_port: 50000,
-                lifetime: Duration::from_secs(7200),
-                gateway_epoch: 1,
-            },
-            t0,
+        let mut fsm = LeaseFsm::default();
+        assert_eq!(fsm.state(), LeaseState::Inactive);
+        assert_eq!(fsm.next_deadline(), None);
+        assert_eq!(fsm.handle(Event::Start, t0).send, map_send(0));
+        assert_eq!(fsm.state(), LeaseState::Requesting { failures: 0 });
+
+        let step = fsm.handle(Event::Mapped(mapping(41234, 60)), t0);
+        assert_eq!(step.port_event, Some(PortEvent::Assigned(41234)));
+        assert_eq!(fsm.state(), LeaseState::Active { port: 41234 });
+        assert_eq!(
+            fsm.lease_info(),
+            Some(LeaseInfo {
+                port: 41234,
+                renew_at: t0 + secs(30),
+                expires_at: t0 + secs(60),
+            })
         );
 
-        // Miss 1 → EXPIRING, retry in 5 s.
-        let action = fsm
-            .renewal_outcome(Err(()), t0 + Duration::from_secs(3600))
-            .expect("miss 1 schedules a retry");
+        assert_eq!(fsm.handle(Event::Tick, t0 + secs(29)), Step::default());
+        assert_eq!(fsm.handle(Event::Tick, t0 + secs(30)).send, map_send(41234));
+        let step = fsm.handle(Event::Mapped(mapping(41234, 60)), t0 + secs(31));
+        assert_eq!(step, Step::default(), "same port: no event");
+        assert_eq!(fsm.next_deadline(), Some(t0 + secs(61)));
+    }
+
+    /// FR-93: a renewal that returns a DIFFERENT port is a Changed event.
+    #[test]
+    fn a_renewal_on_a_new_port_is_a_change_event() {
+        let t0 = Instant::now();
+        let mut fsm = active(t0);
+        fsm.handle(Event::Tick, t0 + secs(30));
+        let step = fsm.handle(Event::Mapped(mapping(50000, 60)), t0 + secs(30));
         assert_eq!(
-            action,
-            Action::Wait {
-                until: t0 + Duration::from_secs(3605)
-            }
+            step.port_event,
+            Some(PortEvent::Changed {
+                old: 41234,
+                new: 50000,
+            })
         );
+        assert_eq!(fsm.state(), LeaseState::Active { port: 50000 });
+    }
+
+    /// A failed renewal → EXPIRING, retried every 5 s via Tick (the
+    /// retry actually FIRES), recovering to ACTIVE on success.
+    #[test]
+    fn a_failed_renewal_retries_on_tick_and_recovers() {
+        let t0 = Instant::now();
+        let mut fsm = active(t0);
+        fsm.handle(Event::Tick, t0 + secs(30));
+        assert_eq!(fsm.handle(Event::Failed, t0 + secs(32)), Step::default());
         assert_eq!(
             fsm.state(),
             LeaseState::Expiring {
-                port: 50000,
-                misses: 1
+                port: 41234,
+                misses: 1,
             }
         );
+        assert_eq!(fsm.next_deadline(), Some(t0 + secs(37)));
+        assert_eq!(fsm.handle(Event::Tick, t0 + secs(36)), Step::default());
+        assert_eq!(fsm.handle(Event::Tick, t0 + secs(37)).send, map_send(41234));
+        let step = fsm.handle(Event::Mapped(mapping(41234, 60)), t0 + secs(38));
+        assert_eq!(step.port_event, None);
+        assert_eq!(fsm.state(), LeaseState::Active { port: 41234 });
+    }
 
-        // Miss 2 → EXPIRING, misses accumulate.
-        let action = fsm
-            .renewal_outcome(Err(()), t0 + Duration::from_secs(3610))
-            .expect("miss 2 schedules a retry");
-        assert_eq!(
-            action,
-            Action::Wait {
-                until: t0 + Duration::from_secs(3615)
+    /// Renewal retries never go past the horizon; reaching it loses
+    /// the port and re-requests suggesting the old one — no release
+    /// (the gateway already dropped the mapping).
+    #[test]
+    fn the_expiry_horizon_loses_the_port_and_re_requests() {
+        let t0 = Instant::now();
+        let mut fsm = active(t0);
+        let mut now = t0 + secs(30);
+        while let Some(Owed::Map { .. }) = fsm.handle(Event::Tick, now).send {
+            fsm.handle(Event::Failed, now);
+            now = fsm.next_deadline().expect("held");
+            assert!(now <= t0 + secs(60), "never scheduled past the horizon");
+            if now == t0 + secs(60) {
+                break;
             }
-        );
-        assert_eq!(
-            fsm.state(),
-            LeaseState::Expiring {
-                port: 50000,
-                misses: 2
-            }
-        );
+        }
+        let step = fsm.handle(Event::Tick, t0 + secs(60));
+        assert_eq!(step.port_event, Some(PortEvent::Lost));
+        assert_eq!(step.send, map_send(41234));
+        assert_eq!(fsm.state(), LeaseState::Requesting { failures: 0 });
+        assert_eq!(fsm.lease_info(), None);
+        // The re-request carries its own stall guard …
+        assert_eq!(fsm.next_deadline(), Some(t0 + secs(61)));
+        // … and a NEW port after a loss is Assigned, not Changed.
+        let step = fsm.handle(Event::Mapped(mapping(50000, 60)), t0 + secs(60));
+        assert_eq!(step.port_event, Some(PortEvent::Assigned(50000)));
+    }
 
-        // Miss 3 → INACTIVE + the final release send.
+    /// A dropped answer cannot stall REQUESTING: the send armed a 1 s
+    /// guard, an earlier tick is a no-op, the due tick re-sends.
+    #[test]
+    fn a_dropped_request_answer_is_resent_by_the_stall_guard() {
+        let t0 = Instant::now();
+        let mut fsm = LeaseFsm::default();
+        fsm.handle(Event::Start, t0);
+        assert_eq!(fsm.next_deadline(), Some(t0 + secs(1)));
         assert_eq!(
-            fsm.renewal_outcome(Err(()), t0 + Duration::from_secs(3620)),
-            Some(Action::Release { port: 50000 })
+            fsm.handle(Event::Tick, t0 + Duration::from_millis(999)),
+            Step::default()
+        );
+        assert_eq!(fsm.handle(Event::Tick, t0 + secs(1)).send, map_send(0));
+    }
+
+    /// An unusable grant while HELD (sub-minimum or port 0) is a miss:
+    /// EXPIRING, no event, the held port kept.
+    #[test]
+    fn an_unusable_grant_while_held_is_a_miss_not_a_change() {
+        let t0 = Instant::now();
+        for bad in [mapping(50000, 1), mapping(0, 60)] {
+            let mut fsm = active(t0);
+            fsm.handle(Event::Tick, t0 + secs(30));
+            assert_eq!(
+                fsm.handle(Event::Mapped(bad), t0 + secs(30)),
+                Step::default()
+            );
+            assert_eq!(
+                fsm.state(),
+                LeaseState::Expiring {
+                    port: 41234,
+                    misses: 1,
+                }
+            );
+        }
+    }
+
+    /// A failed first request backs off 2 s, 4 s, … capped at 30 s,
+    /// re-sending on each due tick — never stuck in REQUESTING.
+    #[test]
+    fn failed_requests_back_off_exponentially_and_retry() {
+        let t0 = Instant::now();
+        let mut fsm = LeaseFsm::default();
+        fsm.handle(Event::Start, t0);
+        let mut now = t0;
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            fsm.handle(Event::Failed, now);
+            let due = fsm.next_deadline().expect("a retry is scheduled");
+            waits.push((due - now).as_secs());
+            assert_eq!(fsm.handle(Event::Tick, due).send, map_send(0));
+            now = due;
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(fsm.state(), LeaseState::Requesting { failures: 7 });
+    }
+
+    /// A duplicate Tick before the answer does not double-send.
+    #[test]
+    fn a_duplicate_tick_before_the_answer_is_idempotent() {
+        let t0 = Instant::now();
+        let mut fsm = active(t0);
+        assert_eq!(fsm.handle(Event::Tick, t0 + secs(30)).send, map_send(41234));
+        assert_eq!(fsm.handle(Event::Tick, t0 + secs(30)), Step::default());
+    }
+
+    /// Grants are clamped to the requested lifetime; a sub-minimum
+    /// grant is a failure, not a tight renewal loop.
+    #[test]
+    fn grants_are_clamped_and_tiny_lifetimes_fail() {
+        let t0 = Instant::now();
+        let mut fsm = LeaseFsm::default();
+        fsm.handle(Event::Start, t0);
+        fsm.handle(Event::Mapped(mapping(41234, 7200)), t0);
+        assert_eq!(fsm.lease_info().expect("held").expires_at, t0 + secs(60));
+
+        let mut fresh = LeaseFsm::default();
+        fresh.handle(Event::Start, t0);
+        assert_eq!(
+            fresh.handle(Event::Mapped(mapping(41234, 1)), t0),
+            Step::default()
+        );
+        assert_eq!(fresh.state(), LeaseState::Requesting { failures: 1 });
+
+        // Port 0 is never adopted (it would publish "0").
+        assert_eq!(
+            fresh.handle(Event::Mapped(mapping(0, 60)), t0),
+            Step::default()
+        );
+        assert_eq!(fresh.state(), LeaseState::Requesting { failures: 2 });
+
+        // The guard applies AFTER clamping: a tiny requested lifetime
+        // is raised to the minimum, never a zero-length lease loop.
+        let mut tiny = LeaseFsm::new(Duration::ZERO);
+        tiny.handle(Event::Start, t0);
+        tiny.handle(Event::Mapped(mapping(41234, 60)), t0);
+        assert_eq!(
+            tiny.lease_info().expect("held").expires_at,
+            t0 + MIN_LIFETIME
+        );
+    }
+
+    /// Release: a held lease owes the release send and loses the port;
+    /// a requesting lease owes the send only; INACTIVE owes nothing;
+    /// a late answer after release is ignored.
+    #[test]
+    fn release_is_explicit_idempotent_and_ignores_late_answers() {
+        let t0 = Instant::now();
+        let mut fsm = active(t0);
+        assert_eq!(
+            fsm.handle(Event::Release, t0),
+            Step {
+                send: Some(Owed::Release),
+                port_event: Some(PortEvent::Lost),
+            }
+        );
+        assert_eq!(fsm.handle(Event::Release, t0), Step::default());
+        assert_eq!(
+            fsm.handle(Event::Mapped(mapping(41234, 60)), t0),
+            Step::default()
         );
         assert_eq!(fsm.state(), LeaseState::Inactive);
-    }
 
-    /// A renewal that SUCCEEDS after a miss recovers to ACTIVE
-    /// (misses don't accumulate forever against a recovered lease —
-    /// the EXPIRING state answers a successful renewal with a fresh
-    /// half-life wait).
-    #[test]
-    fn a_successful_renewal_recovers_from_expiring() {
-        let t0 = Instant::now();
-        let mut fsm = LeaseFsm::new();
-        fsm.start();
-        fsm.mapped(
-            Mapping {
-                public_port: 50001,
-                lifetime: Duration::from_secs(7200),
-                gateway_epoch: 1,
-            },
-            t0,
-        );
-        let _ = fsm.renewal_outcome(Err(()), t0 + Duration::from_secs(3600));
-        assert!(matches!(fsm.state(), LeaseState::Expiring { .. }));
-
-        let action = fsm
-            .renewal_outcome(
-                Ok(Mapping {
-                    public_port: 50001,
-                    lifetime: Duration::from_secs(7200),
-                    gateway_epoch: 2,
-                }),
-                t0 + Duration::from_secs(3610),
-            )
-            .expect("the recovery re-arms");
+        let mut requesting = LeaseFsm::default();
+        requesting.handle(Event::Start, t0);
         assert_eq!(
-            action,
-            Action::Wait {
-                until: t0 + Duration::from_secs(3610) + Duration::from_secs(3600)
+            requesting.handle(Event::Release, t0),
+            Step {
+                send: Some(Owed::Release),
+                port_event: None,
             }
         );
-        assert_eq!(fsm.state(), LeaseState::Active { port: 50001 });
     }
 
-    /// Explicit release: ACTIVE → INACTIVE + the release send;
-    /// releasing an INACTIVE lease owes nothing (idempotent).
-    #[test]
-    fn release_is_explicit_and_idempotent() {
-        let t0 = Instant::now();
-        let mut fsm = LeaseFsm::new();
-        assert_eq!(fsm.release(), None, "nothing to release while INACTIVE");
-        fsm.start();
-        fsm.mapped(
-            Mapping {
-                public_port: 50002,
-                lifetime: Duration::from_secs(7200),
-                gateway_epoch: 1,
-            },
-            t0,
-        );
-        assert_eq!(fsm.release(), Some(Action::Release { port: 50002 }));
-        assert_eq!(fsm.state(), LeaseState::Inactive);
-        assert_eq!(fsm.release(), None);
-    }
-
-    /// The tunnel died: INACTIVE with no release send (the gateway's
-    /// lifetime expires the mapping); a subsequent start restarts the
-    /// lifecycle cleanly.
+    /// Tunnel down: no send; Lost only if a port was held; Start then
+    /// restarts cleanly; Start while running is a no-op.
     #[test]
     fn tunnel_down_resets_without_a_release_and_start_restarts() {
         let t0 = Instant::now();
-        let mut fsm = LeaseFsm::new();
-        fsm.start();
-        fsm.mapped(
-            Mapping {
-                public_port: 50003,
-                lifetime: Duration::from_secs(7200),
-                gateway_epoch: 1,
-            },
-            t0,
+        let mut fsm = active(t0);
+        assert_eq!(
+            fsm.handle(Event::Start, t0),
+            Step::default(),
+            "already running"
         );
-        fsm.tunnel_down();
+        assert_eq!(
+            fsm.handle(Event::TunnelDown, t0),
+            Step {
+                send: None,
+                port_event: Some(PortEvent::Lost),
+            }
+        );
+        assert_eq!(fsm.handle(Event::TunnelDown, t0), Step::default());
+        assert_eq!(fsm.handle(Event::Start, t0).send, map_send(0));
+        // From REQUESTING no port was held: no Lost.
+        assert_eq!(fsm.handle(Event::TunnelDown, t0), Step::default());
         assert_eq!(fsm.state(), LeaseState::Inactive);
-        assert_eq!(fsm.tick(t0 + Duration::from_secs(7200)), None);
-        // Restart: a clean REQUEST.
-        assert_eq!(fsm.start(), Action::Request);
-        assert_eq!(fsm.state(), LeaseState::Requesting);
-    }
-
-    /// Tick on a non-ACTIVE lease owes nothing (a REQUESTING lease
-    /// that never got an answer has no deadline to fire).
-    #[test]
-    fn tick_owes_nothing_outside_active() {
-        let t0 = Instant::now();
-        let mut fsm = LeaseFsm::new();
-        assert_eq!(fsm.tick(t0 + Duration::from_secs(999)), None);
-        let _ = fsm.start();
-        assert_eq!(fsm.tick(t0 + Duration::from_secs(999)), None);
     }
 }
