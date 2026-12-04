@@ -161,3 +161,33 @@ qa-engineer, doc-writer.
   their typed empty-cell refusals. Slice 2's tests inject fakes.
   The real adapters are the next gating item after the M6 feature
   slices (or an interleaved slice of its own).
+
+## Plan amendments (2026-12-04, slice-3 takeover review)
+
+- **Slice 3 splits into three stacked PRs** (one reviewer sitting each):
+  **3a** `m6/port-forwarding` — the `protonwire-pf` crate alone (codec,
+  transport, lease FSM, FR-94A publisher); **3b** — daemon PF worker
+  (started on Connected only when `applied.port_forwarding`, owned by
+  the active connection, release → unpublish on retire), frontend-api
+  `ForwardedPortChanged` event + status field, CLI `port show/watch`,
+  FR-87 capability set + PF constraint merged into Connect (both in the
+  same PR, or PF connects eliminate every candidate), the in-tunnel
+  gateway constant (`10.2.0.1:5351`), socket pinned to the tunnel
+  (SO_BINDTODEVICE or the tunnel table); **3c** — IT-34 (netns
+  NAT-PMP responder + FR-94A adversarial cases under root), the
+  parity flip, review-log.
+- **The first three slice-3 commits did not speak RFC 6886** and are
+  superseded inside 3a: the response decoder read port/lifetime at the
+  wrong offsets, the requested port rode the INTERNAL-port field (so
+  renew/release addressed a different mapping), and only TCP (opcode 2)
+  was mapped. Proton maps UDP + TCP with internal port 1, suggested
+  external 0, a 60 s lifetime (`natpmpc -a 1 0 udp|tcp 60 -g 10.2.0.1`).
+  The tests passed because their fixtures encoded the same wrong
+  layout — the codec tests now use byte-literal golden vectors.
+- **FR-94A publication derives the path itself**: `publish_port(owner,
+  port)` walks `/` → `run` → `user` → `$UID` by FD (root-owned
+  parents, user-owned per-user MOUNT), never a caller-supplied path.
+- **Still unreachable in production** until the session lane installs
+  the entitlement adapter (every PF connect refuses on the empty
+  provider cell — fail-closed by design). The parity entry flips only
+  to `implemented` with that note.
