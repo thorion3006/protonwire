@@ -1,36 +1,26 @@
-//! NAT-PMP port forwarding (PRD 7.10, Milestone 6).
+//! NAT-PMP port forwarding (PRD 7.10, Milestone 6 slice 3).
 //!
-//! Port forwarding requires a paid plan, is incompatible with Moderate NAT
-//! (validated in `protonwire-store`'s config and revalidated server-side),
-//! and exposes a lease the daemon must renew and release cleanly. The
-//! LocalAgent-mediated communication path arrives with Milestone 4's
-//! LocalAgent integration; NAT-PMP itself with Milestone 6.
+//! Port forwarding requires a paid plan and is incompatible with
+//! Moderate NAT — both enforced daemon-side (`features.rs`, FR-7/T-18)
+//! before this crate is ever driven. The server-side enable rides the
+//! ProTUN LocalAgent `port_forwarding` setting (FR-85); the pinned
+//! upstream ships no NAT-PMP client, so the gateway exchange is ours:
+//!
+//! - [`nat_pmp`]: the RFC 6886 wire codec (UDP + TCP mapping opcodes);
+//! - [`transport`]: the UDP exchange, retries, and the Proton UDP+TCP
+//!   mapping pair;
+//! - [`lease`]: the clock-injected lease FSM (T-40) a daemon worker
+//!   drives — requests, renewals, expiry, port-change events (FR-90..93);
+//! - [`publish`]: FR-94A's safe publication into the user's runtime dir.
 
-mod lease;
+pub mod lease;
 pub mod nat_pmp;
-mod transport;
+pub mod publish;
+pub mod transport;
 
-pub use lease::{Action, LeaseFsm, LeaseState, Mapping};
+pub use lease::{Event, LeaseFsm, LeaseInfo, LeaseState, Mapping, Owed, PortEvent, Step};
+pub use publish::{PortFileOwner, PublishError, publish_port, unpublish_port};
 pub use transport::{
-    ExchangeError, GatewayStream, NAT_PMP_PORT, RetryPlan, UdpGateway, exchange, release,
+    ExchangeError, GatewayStream, NAT_PMP_PORT, RetryPlan, UdpGateway, map_proton_pair,
+    release_proton_pair,
 };
-
-/// The port-forwarding surface core programs against (Milestone 6).
-pub trait PortForwardingService: Send + Sync {
-    /// Current lease state.
-    fn lease_state(&self) -> Result<LeaseState, PortForwardingError>;
-}
-
-/// Errors from the port-forwarding service.
-#[derive(Debug, thiserror::Error)]
-pub enum PortForwardingError {
-    /// The account is not entitled to port forwarding.
-    #[error("port forwarding requires a paid plan")]
-    NotEntitled,
-    /// Moderate NAT is active, which excludes port forwarding.
-    #[error("port forwarding is incompatible with moderate NAT")]
-    ModerateNatConflict,
-    /// The NAT-PMP exchange failed.
-    #[error("NAT-PMP failure: {0}")]
-    Transport(String),
-}

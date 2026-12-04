@@ -1,181 +1,281 @@
-//! The NAT-PMP wire protocol (RFC 6886) — the public-port mapping
-//! request (opcode 2) and its response, as pure encode/decode over
-//! byte buffers. No socket: the transport owns the UDP exchange and
-//! feeds the decoded [`MappingResponse`] into the lease FSM.
+//! The NAT-PMP wire protocol (RFC 6886 §3.3/§3.4) — mapping requests
+//! (opcode 1 = UDP, 2 = TCP) and their responses, as pure encode/decode
+//! over byte buffers. No socket: the transport owns the UDP exchange.
 //!
-//! Wire shapes (all big-endian per RFC 6886):
-//! - request:  version(0) opcode(2) reserved(u16) proposed_external(u16)
-//!   lifetime(u32) — 12 bytes;
-//! - response: version(0) opcode(130) result_code(u16) seconds_since_epoch
-//!   (u32) public_port(u16) lifetime(u32) — 16 bytes.
-
-use crate::lease::Mapping;
+//! Wire shapes (all big-endian per RFC 6886 §3.3):
+//! - request (12 bytes): version(0) opcode(1|2) reserved(u16)
+//!   internal_port(u16) suggested_external_port(u16) lifetime(u32);
+//! - response (16 bytes): version(0) opcode(128+op) result_code(u16)
+//!   seconds_since_epoch(u32) internal_port(u16) mapped_external_port(u16)
+//!   lifetime(u32).
+//!
+//! Proton's convention (its documented `natpmpc -a 1 0 udp 60` / `tcp`
+//! pair against the in-tunnel gateway): internal port 1, suggested
+//! external 0, a 60-second lifetime, renewed by repeating the request.
+//! A mapping is identified by (protocol, internal port) — so renewals
+//! and the release MUST carry the same internal port as the request.
 
 /// The NAT-PMP protocol version (RFC 6886: version 0).
 const VERSION: u8 = 0;
-/// The public-port mapping request opcode.
-const OPCODE_MAP_PUBLIC_PORT: u8 = 2;
 /// The response opcode is the request opcode + 128.
 const RESPONSE_OPCODE_BASE: u8 = 128;
 /// The RFC 6886 success result code.
 const RESULT_SUCCESS: u16 = 0;
+/// A mapping request is exactly 12 bytes.
+pub const REQUEST_LEN: usize = 12;
+/// A mapping response is exactly 16 bytes (a refusal may be cut to the
+/// 8-byte common header — RFC 6886 §3.5 leaves the rest undefined).
+pub const RESPONSE_LEN: usize = 16;
+/// The common response header (version, opcode, result, epoch).
+const HEADER_LEN: usize = 8;
 
-/// A decoded gateway answer.
+/// Proton's internal-port convention (the official client's `-a 1 0`).
+pub const PROTON_INTERNAL_PORT: u16 = 1;
+/// Proton's requested lease lifetime in seconds (the official client
+/// asks for 60 and renews well inside it).
+pub const PROTON_LIFETIME_SECS: u32 = 60;
+
+/// Which transport protocol a mapping covers (the request opcode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Protocol {
+    /// Opcode 1.
+    Udp,
+    /// Opcode 2.
+    Tcp,
+}
+
+impl Protocol {
+    /// Both protocols, in the order Proton's client maps them.
+    pub const BOTH: [Protocol; 2] = [Protocol::Udp, Protocol::Tcp];
+
+    fn opcode(self) -> u8 {
+        match self {
+            Protocol::Udp => 1,
+            Protocol::Tcp => 2,
+        }
+    }
+
+    fn from_response_opcode(op: u8) -> Option<Self> {
+        match op.checked_sub(RESPONSE_OPCODE_BASE)? {
+            1 => Some(Protocol::Udp),
+            2 => Some(Protocol::Tcp),
+            _ => None,
+        }
+    }
+}
+
+/// One mapping request (a fresh request, a renewal, or — lifetime 0 —
+/// a release).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MappingResponse {
-    /// The RFC 6886 result code (0 = success).
-    pub result_code: u16,
-    /// The gateway's seconds-since-epoch (lease FSM alignment input).
-    pub seconds_since_epoch: u32,
-    /// The external port the gateway assigned.
-    pub public_port: u16,
-    /// The server-declared lease lifetime in seconds.
+pub struct MapRequest {
+    /// UDP or TCP.
+    pub protocol: Protocol,
+    /// The mapping's identity on the gateway side — constant for the
+    /// lease's whole life.
+    pub internal_port: u16,
+    /// A hint (0 = no preference); renewals pass the port already held.
+    pub suggested_external_port: u16,
+    /// Requested lifetime in seconds; 0 releases the mapping.
     pub lifetime_secs: u32,
 }
 
-/// Encodes a public-port mapping request for `proposed_port` with the
-/// RFC-recommended 7200-second lifetime. Exactly 12 bytes, version 0,
-/// opcode 2.
-pub fn encode_map_request(proposed_port: u16) -> [u8; 12] {
-    let mut packet = [0u8; 12];
-    packet[0] = VERSION;
-    packet[1] = OPCODE_MAP_PUBLIC_PORT;
-    packet[4..6].copy_from_slice(&proposed_port.to_be_bytes());
-    // lifetime 7200 s (RFC 6886's recommendation).
-    packet[8..12].copy_from_slice(&7200u32.to_be_bytes());
-    packet
+impl MapRequest {
+    /// A Proton-convention request (internal 1, 60 s) suggesting
+    /// `suggested_external_port` (0 on the first request).
+    pub fn proton(protocol: Protocol, suggested_external_port: u16) -> Self {
+        Self {
+            protocol,
+            internal_port: PROTON_INTERNAL_PORT,
+            suggested_external_port,
+            lifetime_secs: PROTON_LIFETIME_SECS,
+        }
+    }
+
+    /// The release for a mapping (RFC 6886 §3.4: same internal port,
+    /// suggested external 0, lifetime 0).
+    pub fn release(protocol: Protocol, internal_port: u16) -> Self {
+        Self {
+            protocol,
+            internal_port,
+            suggested_external_port: 0,
+            lifetime_secs: 0,
+        }
+    }
+
+    /// The 12-byte wire form.
+    pub fn encode(&self) -> [u8; REQUEST_LEN] {
+        let mut packet = [0u8; REQUEST_LEN];
+        packet[0] = VERSION;
+        packet[1] = self.protocol.opcode();
+        // [2..4] reserved, zero.
+        packet[4..6].copy_from_slice(&self.internal_port.to_be_bytes());
+        packet[6..8].copy_from_slice(&self.suggested_external_port.to_be_bytes());
+        packet[8..12].copy_from_slice(&self.lifetime_secs.to_be_bytes());
+        packet
+    }
 }
 
-/// Encodes a RELEASE for `port`: the same public-port request shape
-/// with lifetime 0 (RFC 6886's unmapping convention).
-pub fn encode_release(port: u16) -> [u8; 12] {
-    let mut packet = [0u8; 12];
-    packet[0] = VERSION;
-    packet[1] = OPCODE_MAP_PUBLIC_PORT;
-    packet[4..6].copy_from_slice(&port.to_be_bytes());
-    // lifetime 0: the gateway drops the mapping.
-    packet[8..12].copy_from_slice(&0u32.to_be_bytes());
-    packet
+/// A decoded gateway answer to a mapping request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MappingResponse {
+    /// Result code 0: the mapping exists.
+    Mapped {
+        /// Which protocol was mapped (from the response opcode).
+        protocol: Protocol,
+        /// The gateway's seconds-since-epoch.
+        seconds_since_epoch: u32,
+        /// Echo of the request's internal port (the match key).
+        internal_port: u16,
+        /// The external port the gateway assigned.
+        public_port: u16,
+        /// The granted lifetime in seconds (may be below the request).
+        lifetime_secs: u32,
+    },
+    /// A nonzero result code: a definitive refusal. Ports and lifetime
+    /// are undefined in a refusal, so only the protocol is kept.
+    Refused {
+        /// Which request was refused.
+        protocol: Protocol,
+        /// The RFC 6886 result code (e.g. 2 = not authorized, 4 = out
+        /// of resources).
+        result_code: u16,
+    },
 }
 
-/// Decodes a 16-byte gateway response. Refuses anything that is not a
-/// public-port MAPPING response (wrong version, wrong opcode, wrong
-/// length) — the transport feeds only real answers here, and a
-/// refusal is the caller's signal to treat the exchange as failed.
-pub fn decode_mapping_response(bytes: &[u8]) -> Option<MappingResponse> {
-    if bytes.len() != 16 {
+impl MappingResponse {
+    /// The protocol this answer belongs to.
+    pub fn protocol(&self) -> Protocol {
+        match *self {
+            MappingResponse::Mapped { protocol, .. }
+            | MappingResponse::Refused { protocol, .. } => protocol,
+        }
+    }
+}
+
+/// Decodes a gateway datagram. `None` for anything that is not a
+/// mapping response: wrong version, a non-mapping opcode, a success
+/// whose length is not exactly 16, or anything shorter than the
+/// 8-byte header.
+pub fn decode_response(bytes: &[u8]) -> Option<MappingResponse> {
+    if bytes.len() < HEADER_LEN || bytes[0] != VERSION {
         return None;
     }
-    if bytes[0] != VERSION {
+    let protocol = Protocol::from_response_opcode(bytes[1])?;
+    let result_code = u16::from_be_bytes([bytes[2], bytes[3]]);
+    if result_code != RESULT_SUCCESS {
+        return (bytes.len() <= RESPONSE_LEN).then_some(MappingResponse::Refused {
+            protocol,
+            result_code,
+        });
+    }
+    if bytes.len() != RESPONSE_LEN {
         return None;
     }
-    if bytes[1] != OPCODE_MAP_PUBLIC_PORT + RESPONSE_OPCODE_BASE {
-        return None;
-    }
-    Some(MappingResponse {
-        result_code: u16::from_be_bytes([bytes[2], bytes[3]]),
+    Some(MappingResponse::Mapped {
+        protocol,
         seconds_since_epoch: u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
-        public_port: u16::from_be_bytes([bytes[12], bytes[13]]),
-        lifetime_secs: u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
-    })
-}
-
-/// Whether a decoded response is a SUCCESS the lease FSM can consume
-/// (result code 0 maps onto [`Mapping`]; anything else is the
-/// gateway refusing — the caller reports it as a renewal/request
-/// failure).
-pub fn success(response: &MappingResponse) -> Option<Mapping> {
-    if response.result_code != RESULT_SUCCESS {
-        return None;
-    }
-    Some(Mapping {
-        public_port: response.public_port,
-        lifetime: std::time::Duration::from_secs(u64::from(response.lifetime_secs)),
-        gateway_epoch: response.seconds_since_epoch,
+        internal_port: u16::from_be_bytes([bytes[8], bytes[9]]),
+        public_port: u16::from_be_bytes([bytes[10], bytes[11]]),
+        lifetime_secs: u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    /// The request wire shape, byte for byte: version 0, opcode 2,
-    /// reserved zero, the proposed port, the 7200-second lifetime —
-    /// all big-endian.
-    #[test]
-    fn the_map_request_encodes_the_rfc_6886_shape() {
-        let bytes = encode_map_request(54321);
-        assert_eq!(bytes.len(), 12);
-        assert_eq!(bytes[0], 0, "version");
-        assert_eq!(bytes[1], 2, "opcode: public-port map");
-        assert_eq!(&bytes[2..4], &[0, 0], "reserved");
-        assert_eq!(bytes[4..6], 54321u16.to_be_bytes(), "proposed port");
-        assert_eq!(bytes[8..12], 7200u32.to_be_bytes(), "lifetime");
+    /// A byte-literal RFC 6886 §3.3 success: op 129 (UDP) or 130 (TCP),
+    /// epoch 1000, internal 1, external 41234 (0xA112), lifetime 60.
+    pub(crate) fn golden_success(protocol: Protocol) -> [u8; 16] {
+        let op = match protocol {
+            Protocol::Udp => 129,
+            Protocol::Tcp => 130,
+        };
+        [0, op, 0, 0, 0, 0, 0x03, 0xE8, 0, 1, 0xA1, 0x12, 0, 0, 0, 60]
     }
 
-    /// A successful response decodes into the mapping the FSM
-    /// consumes: result, epoch, port, lifetime.
+    /// The Proton request, byte for byte — `natpmpc -a 1 0 udp 60`.
     #[test]
-    fn a_success_response_decodes_fully() {
-        let mut bytes = [0u8; 16];
-        bytes[0] = 0; // version
-        bytes[1] = 2 + 128; // response opcode
-        bytes[2..4].copy_from_slice(&0u16.to_be_bytes()); // success
-        bytes[4..8].copy_from_slice(&1_700_000_000u32.to_be_bytes()); // epoch
-        bytes[8..12].copy_from_slice(&7200u32.to_be_bytes()); // lifetime
-        bytes[12..14].copy_from_slice(&61234u16.to_be_bytes()); // public port
-
-        let response = decode_mapping_response(&bytes).expect("a well-formed response");
-        assert_eq!(response.result_code, 0);
-        assert_eq!(response.seconds_since_epoch, 1_700_000_000);
-        assert_eq!(response.public_port, 61234);
-        assert_eq!(response.lifetime_secs, 7200);
+    fn the_proton_udp_request_is_the_rfc_wire_shape() {
         assert_eq!(
-            success(&response).expect("success maps onto the FSM type"),
-            Mapping {
-                public_port: 61234,
-                lifetime: std::time::Duration::from_secs(7200),
-                gateway_epoch: 1_700_000_000,
-            }
+            MapRequest::proton(Protocol::Udp, 0).encode(),
+            [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 60]
         );
     }
 
-    /// The release request: the same shape as a mapping request but
-    /// lifetime 0 — the gateway drops the mapping.
+    /// TCP differs only in the opcode; a renewal carries the held port
+    /// as the SUGGESTED external, never in the internal-port field.
     #[test]
-    fn the_release_request_carries_a_zero_lifetime() {
-        let bytes = encode_release(61234);
-        assert_eq!(bytes.len(), 12);
-        assert_eq!(bytes[0], 0, "version");
-        assert_eq!(bytes[1], 2, "opcode: public-port map");
-        assert_eq!(&bytes[2..4], &[0, 0], "reserved");
-        assert_eq!(&bytes[4..6], 61234u16.to_be_bytes(), "the mapped port");
-        assert_eq!(&bytes[8..12], 0u32.to_be_bytes(), "lifetime 0 = release");
+    fn a_tcp_renewal_suggests_the_held_port_in_bytes_6_to_8() {
+        assert_eq!(
+            MapRequest::proton(Protocol::Tcp, 41234).encode(),
+            [0, 2, 0, 0, 0, 1, 0xA1, 0x12, 0, 0, 0, 60]
+        );
     }
 
-    /// Refusals: wrong length, wrong version, wrong opcode — each is
-    /// the caller's exchange-failure signal, never a guessed mapping.
+    /// RFC 6886 §3.4: release = same internal port, external 0,
+    /// lifetime 0.
     #[test]
-    fn malformed_responses_refuse() {
-        assert!(decode_mapping_response(&[0u8; 15]).is_none(), "short");
-        assert!(decode_mapping_response(&[0u8; 17]).is_none(), "long");
-        let mut wrong_version = [0u8; 16];
-        wrong_version[0] = 1;
-        assert!(decode_mapping_response(&wrong_version).is_none(), "version");
-        let mut wrong_opcode = [0u8; 16];
-        wrong_opcode[1] = 3 + 128; // a different response opcode
-        assert!(decode_mapping_response(&wrong_opcode).is_none(), "opcode");
+    fn the_release_keeps_the_internal_port_and_zeroes_the_rest() {
+        assert_eq!(
+            MapRequest::release(Protocol::Udp, 1).encode(),
+            [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+        );
     }
 
-    /// A nonzero result code decodes but is NOT a success — the FSM
-    /// sees a renewal failure (e.g. 4 = out of resources).
+    /// The golden success decodes field by field — internal at [8..10],
+    /// external at [10..12], lifetime at [12..16].
     #[test]
-    fn a_nonzero_result_code_is_not_a_success() {
-        let mut bytes = [0u8; 16];
-        bytes[1] = 2 + 128;
-        bytes[2..4].copy_from_slice(&4u16.to_be_bytes()); // out of resources
-        bytes[12..14].copy_from_slice(&61234u16.to_be_bytes());
-        let response = decode_mapping_response(&bytes).expect("well formed");
-        assert!(success(&response).is_none(), "a refusal maps to no Mapping");
+    fn the_golden_success_decodes_at_the_rfc_offsets() {
+        for protocol in Protocol::BOTH {
+            assert_eq!(
+                decode_response(&golden_success(protocol)),
+                Some(MappingResponse::Mapped {
+                    protocol,
+                    seconds_since_epoch: 1000,
+                    internal_port: 1,
+                    public_port: 41234,
+                    lifetime_secs: 60,
+                })
+            );
+        }
+    }
+
+    /// A refusal decodes from the full 16 bytes or the bare 8-byte
+    /// header; ports are not invented.
+    #[test]
+    fn refusals_decode_from_full_or_header_only_datagrams() {
+        let mut full = golden_success(Protocol::Tcp);
+        full[3] = 4; // out of resources
+        let expected = Some(MappingResponse::Refused {
+            protocol: Protocol::Tcp,
+            result_code: 4,
+        });
+        assert_eq!(decode_response(&full), expected);
+        assert_eq!(decode_response(&full[..8]), expected);
+    }
+
+    /// Not a mapping response: short, long, wrong version, the
+    /// external-address opcode (128), an unknown opcode, a request echo.
+    #[test]
+    fn non_mapping_datagrams_refuse_to_decode() {
+        let good = golden_success(Protocol::Udp);
+        assert_eq!(decode_response(&good[..15]), None, "short success");
+        let mut long = good.to_vec();
+        long.push(0);
+        assert_eq!(decode_response(&long), None, "long success");
+        assert_eq!(decode_response(&good[..7]), None, "below the header");
+        let mut long_refusal = good.to_vec();
+        long_refusal[3] = 4;
+        long_refusal.push(0);
+        assert_eq!(decode_response(&long_refusal), None, "oversized refusal");
+        let mut v1 = good;
+        v1[0] = 1;
+        assert_eq!(decode_response(&v1), None, "version");
+        for op in [128u8, 131, 1, 2] {
+            let mut other = good;
+            other[1] = op;
+            assert_eq!(decode_response(&other), None, "opcode {op}");
+        }
     }
 }
