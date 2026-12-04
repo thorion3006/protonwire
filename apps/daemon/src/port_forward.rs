@@ -17,10 +17,13 @@
 //! gateway socket pinned to the TUN device, each [`PortEvent`] updates
 //! the FR-94A file, and every step reports status to the core (which
 //! emits the FR-93 event when the port itself changes). A blocking
-//! exchange (≤ ~3.5 s) delays a stop by at most that long.
+//! exchange (≤ ~3.5 s) delays a stop by at most that long; a stop is
+//! bounded by [`STOP_BOUND`] regardless — past it the worker is
+//! abandoned and its status generation retired (M6 3c).
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -37,35 +40,49 @@ use protonwire_protocol::engine::{EngineConnectionState, EngineVpnState};
 /// Proton's in-tunnel NAT-PMP gateway (the tunnel's server-side
 /// address — also its DNS resolver; Proton's port-forwarding guide
 /// points `natpmpc -g` at it).
-pub(crate) const GATEWAY: SocketAddr =
+pub const GATEWAY: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1)), NAT_PMP_PORT);
 
 /// The idle wake when the FSM owes nothing (it always owes a deadline
 /// while running; this bounds a stop's latency if it ever does not).
 const IDLE_WAKE: Duration = Duration::from_secs(60);
 
+/// How long a stop waits for the worker (the 3b gate's deferred wedge):
+/// an in-flight exchange (≤ ~3.5 s) plus the release and the file walk.
+/// Past it the worker is ABANDONED — its status generation is retired
+/// (nothing it reports afterwards lands) and teardown proceeds; once
+/// unblocked it exits WITHOUT another side effect (the 3c gate's P3: no
+/// late release, socket reopen, or file write — any of which could hit
+/// the successor connection on the same TUN name and file).
+const STOP_BOUND: Duration = Duration::from_secs(10);
+
 /// What the worker needs from the world — production talks to the
 /// gateway, the user's runtime dir and the core; tests double it.
-pub(crate) trait PfEnv: Send + Sync + 'static {
+pub trait PfEnv: Send + Sync + 'static {
     /// A fresh gateway stream (reopened after an I/O failure).
     fn open_gateway(&self) -> io::Result<Box<dyn GatewayStream + Send>>;
     /// FR-94A: publish the port to the owner's compatibility file.
     fn publish(&self, port: u16) -> Result<(), PublishError>;
     /// FR-94A: remove the owner's compatibility file.
     fn unpublish(&self) -> Result<(), PublishError>;
-    /// FR-92/93: the current lease status (`None` = no lease).
-    fn report(&self, status: Option<ForwardedPortState>);
+    /// Starts a status generation for one worker; returns its token.
+    fn begin(&self) -> u64;
+    /// FR-92/93: generation `epoch`'s lease status (`None` = no lease).
+    fn report(&self, epoch: u64, status: Option<ForwardedPortState>);
+    /// Ends generation `epoch`: its status clears and its later reports
+    /// are ignored (the worker may be abandoned, still running).
+    fn retire(&self, epoch: u64);
 }
 
 /// The production environment of one connection's worker.
-pub(crate) struct ProductionPfEnv {
+pub struct ProductionPfEnv {
     /// The connection owner; `None` when the owner has no passwd entry
     /// (the file publication is skipped — the API still carries it).
-    pub(crate) owner: Option<PortFileOwner>,
+    pub owner: Option<PortFileOwner>,
     /// The TUN device the gateway socket is pinned to.
-    pub(crate) tun_ifname: String,
+    pub tun_ifname: String,
     /// Status + FR-93 event sink.
-    pub(crate) core: Arc<DaemonCore>,
+    pub core: Arc<DaemonCore>,
 }
 
 impl ProductionPfEnv {
@@ -73,6 +90,23 @@ impl ProductionPfEnv {
     /// belongs to the user's own uid:gid, not to whatever effective
     /// group the requesting process ran under). Runs on the IPC thread
     /// at connect: NSS lookups may block.
+    /// M6 3c (the 3b gate's deferred stale file): a connection WITHOUT
+    /// port forwarding removes the owner's FR-94A file — one an unclean
+    /// daemon exit left behind would otherwise advertise a dead port to
+    /// the owner's tools until logout. Best-effort and quiet (no passwd
+    /// entry, no runtime dir, or an unsafe tree all leave it alone). Runs
+    /// on the IPC thread before any lane lock: the walk is the hardened
+    /// one (no mount is ever entered below the tmpfs base).
+    pub(crate) fn clear_stale_file(uid: u32) {
+        let uid = nix::unistd::Uid::from_raw(uid);
+        let Ok(Some(user)) = nix::unistd::User::from_uid(uid) else {
+            return;
+        };
+        if let Err(error) = protonwire_pf::unpublish_port(PortFileOwner::new(uid, user.gid)) {
+            tracing::debug!(%error, "no stale forwarded-port file was removed");
+        }
+    }
+
     pub(crate) fn owner_for(uid: u32) -> Option<PortFileOwner> {
         let uid = nix::unistd::Uid::from_raw(uid);
         match nix::unistd::User::from_uid(uid) {
@@ -111,8 +145,16 @@ impl PfEnv for ProductionPfEnv {
         }
     }
 
-    fn report(&self, status: Option<ForwardedPortState>) {
-        self.core.set_forwarded_port(status);
+    fn begin(&self) -> u64 {
+        self.core.begin_forwarded_port()
+    }
+
+    fn report(&self, epoch: u64, status: Option<ForwardedPortState>) {
+        self.core.set_forwarded_port(epoch, status);
+    }
+
+    fn retire(&self, epoch: u64) {
+        self.core.retire_forwarded_port(epoch);
     }
 }
 
@@ -137,18 +179,41 @@ enum Stop {
 
 struct Worker {
     stop: mpsc::Sender<Stop>,
+    /// Signalled (or dropped) when `run` returns.
+    done: mpsc::Receiver<()>,
     join: JoinHandle<()>,
+    env: Arc<dyn PfEnv>,
+    epoch: u64,
+    /// Set on abandonment, read by the worker before every side effect.
+    abandoned: Arc<AtomicBool>,
 }
 
 impl Worker {
     /// Signals and joins. Called under the CELL lock only (the worker
     /// never takes it; it takes only the core lock, which no cell
     /// caller holds) — never under the lane or slot locks.
-    fn finish(self, how: Stop) {
+    ///
+    /// Bounded by `bound`: a worker still running past it is abandoned
+    /// (detached), and either way its status generation is retired.
+    fn finish(self, how: Stop, bound: Duration) {
         let _ = self.stop.send(how);
-        if self.join.join().is_err() {
-            tracing::error!("the port-forwarding worker panicked");
+        match self.done.recv_timeout(bound) {
+            // Disconnected: the worker panicked before signalling.
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                if self.join.join().is_err() {
+                    tracing::error!("the port-forwarding worker panicked");
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                self.abandoned.store(true, Ordering::SeqCst);
+                tracing::error!(
+                    bound_secs = bound.as_secs(),
+                    "the port-forwarding worker did not stop in time — abandoned; its \
+                     status is retired and teardown proceeds"
+                );
+            }
         }
+        self.env.retire(self.epoch);
     }
 }
 
@@ -159,19 +224,22 @@ struct CellInner {
 }
 
 /// One connection's port-forwarding slot (see the module doc).
-pub(crate) struct PfCell {
+pub struct PfCell {
     /// `None`: port forwarding was not requested — the cell never starts.
     env: Option<Arc<dyn PfEnv>>,
     inner: Mutex<CellInner>,
+    /// The worker stop bound ([`STOP_BOUND`]; tests shorten it).
+    stop_bound: Duration,
 }
 
 impl PfCell {
     /// A cell for one connection; `env` is `None` when the connection
     /// did not request port forwarding.
-    pub(crate) fn new(env: Option<Arc<dyn PfEnv>>) -> Self {
+    pub fn new(env: Option<Arc<dyn PfEnv>>) -> Self {
         Self {
             env,
             inner: Mutex::new(CellInner::default()),
+            stop_bound: STOP_BOUND,
         }
     }
 
@@ -188,7 +256,7 @@ impl PfCell {
     /// concurrent [`PfCell::close`] queues behind it, so close never
     /// returns while a worker stopped here is still running (its
     /// unpublish and status clear land before the net session reverts).
-    pub(crate) fn sync(&self, desired: bool) {
+    pub fn sync(&self, desired: bool) {
         let Some(env) = &self.env else { return };
         let mut inner = self.lock();
         if inner.closed {
@@ -196,23 +264,34 @@ impl PfCell {
         }
         match (desired, inner.worker.take()) {
             (true, None) => inner.worker = spawn_worker(Arc::clone(env)),
-            (false, Some(worker)) => worker.finish(Stop::TunnelDown),
+            (false, Some(worker)) => worker.finish(Stop::TunnelDown, self.stop_bound),
             (_, running) => inner.worker = running,
         }
     }
 
     /// Closes the cell for good: stops the worker — releasing the
     /// mapping first when `release` (a user teardown, tunnel still up)
-    /// — and waits for it (unpublished, status cleared). Idempotent.
-    pub(crate) fn close(&self, release: bool) {
+    /// — and waits for it (unpublished, status cleared), at most
+    /// [`STOP_BOUND`] (then abandoned, its status retired). Idempotent.
+    pub fn close(&self, release: bool) {
         let mut inner = self.lock();
         inner.closed = true;
         if let Some(worker) = inner.worker.take() {
-            worker.finish(if release {
+            let how = if release {
                 Stop::Release
             } else {
                 Stop::TunnelDown
-            });
+            };
+            worker.finish(how, self.stop_bound);
+        }
+    }
+
+    /// A cell with a short stop bound (the abandonment tests).
+    #[cfg(test)]
+    fn with_stop_bound(env: Arc<dyn PfEnv>, stop_bound: Duration) -> Self {
+        Self {
+            stop_bound,
+            ..Self::new(Some(env))
         }
     }
 
@@ -224,13 +303,28 @@ impl PfCell {
 
 fn spawn_worker(env: Arc<dyn PfEnv>) -> Option<Worker> {
     let (stop, commands) = mpsc::channel();
+    let (done_tx, done) = mpsc::channel();
+    let epoch = env.begin();
+    let worker_env = Arc::clone(&env);
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let worker_abandoned = Arc::clone(&abandoned);
     match std::thread::Builder::new()
         .name("protonwire-pf".into())
-        .spawn(move || run(env.as_ref(), &commands))
-    {
-        Ok(join) => Some(Worker { stop, join }),
+        .spawn(move || {
+            run(worker_env.as_ref(), epoch, &commands, &worker_abandoned);
+            let _ = done_tx.send(());
+        }) {
+        Ok(join) => Some(Worker {
+            stop,
+            done,
+            join,
+            env,
+            epoch,
+            abandoned,
+        }),
         Err(error) => {
             tracing::error!(%error, "could not start the port-forwarding worker");
+            env.retire(epoch);
             None
         }
     }
@@ -275,10 +369,20 @@ struct Session<'a> {
     wanted: Option<u16>,
     /// The port the file carries (`None`: no file of ours).
     published: Option<u16>,
+    /// The cell gave up on this worker: no further side effect.
+    abandoned: &'a AtomicBool,
 }
 
 impl Session<'_> {
+    /// Still this connection's worker (not abandoned at the stop bound).
+    fn live(&self) -> bool {
+        !self.abandoned.load(Ordering::SeqCst)
+    }
+
     fn gateway(&mut self) -> io::Result<&mut (dyn GatewayStream + Send)> {
+        if !self.live() {
+            return Err(io::Error::other("the worker was abandoned"));
+        }
         if self.gateway.is_none() {
             self.gateway = Some(self.env.open_gateway()?);
         }
@@ -344,7 +448,9 @@ impl Session<'_> {
     /// the file alone: it would be for the SAME port, and an owner who
     /// is logged out would otherwise log a warning every renewal.
     fn refresh(&mut self) {
-        let Some(port) = self.wanted else { return };
+        let Some(port) = self.wanted.filter(|_| self.live()) else {
+            return;
+        };
         match self.env.publish(port) {
             Ok(()) => self.published = Some(port),
             Err(error) => {
@@ -354,6 +460,9 @@ impl Session<'_> {
     }
 
     fn write(&mut self, port: u16) {
+        if !self.live() {
+            return;
+        }
         match self.env.publish(port) {
             Ok(()) => self.published = Some(port),
             Err(error) => {
@@ -364,7 +473,8 @@ impl Session<'_> {
     }
 
     fn unpublish(&mut self) {
-        if self.published.take().is_some()
+        if self.live()
+            && self.published.take().is_some()
             && let Err(error) = self.env.unpublish()
         {
             tracing::warn!(%error, "the forwarded-port file was not removed");
@@ -373,16 +483,22 @@ impl Session<'_> {
 }
 
 /// The worker loop.
-fn run(env: &dyn PfEnv, commands: &mpsc::Receiver<Stop>) {
+fn run(env: &dyn PfEnv, epoch: u64, commands: &mpsc::Receiver<Stop>, abandoned: &AtomicBool) {
     let mut fsm = LeaseFsm::default();
     let mut session = Session {
         env,
         gateway: None,
         wanted: None,
         published: None,
+        abandoned,
     };
     let mut step = fsm.handle(Event::Start, Instant::now());
     let stop = loop {
+        if !session.live() {
+            // Abandoned while blocked: exit with no further effect (the
+            // final report below is a retired generation's — ignored).
+            break None;
+        }
         session.apply(step.port_event);
         if let Some(Owed::Map {
             suggested_external_port,
@@ -397,19 +513,23 @@ fn run(env: &dyn PfEnv, commands: &mpsc::Receiver<Stop>) {
             if renewed && step.port_event.is_none() {
                 session.refresh();
             }
-            env.report(status_of(&fsm));
+            env.report(epoch, status_of(&fsm));
             continue;
         }
-        env.report(status_of(&fsm));
+        env.report(epoch, status_of(&fsm));
         let wait = fsm.next_deadline().map_or(IDLE_WAKE, |due| {
             due.saturating_duration_since(Instant::now())
         });
         match commands.recv_timeout(wait) {
-            Ok(how) => break how,
+            Ok(how) => break Some(how),
             // The cell vanished without a word: treat as tunnel down.
-            Err(RecvTimeoutError::Disconnected) => break Stop::TunnelDown,
+            Err(RecvTimeoutError::Disconnected) => break Some(Stop::TunnelDown),
             Err(RecvTimeoutError::Timeout) => step = fsm.handle(Event::Tick, Instant::now()),
         }
+    };
+    let Some(stop) = stop else {
+        env.report(epoch, None);
+        return;
     };
     let event = match stop {
         Stop::Release => Event::Release,
@@ -427,7 +547,7 @@ fn run(env: &dyn PfEnv, commands: &mpsc::Receiver<Stop>) {
         }
     }
     session.unpublish();
-    env.report(None);
+    env.report(epoch, None);
 }
 
 #[cfg(test)]
@@ -445,6 +565,8 @@ pub(crate) mod tests {
         Unpublished,
         /// `report(None)` — the status clear, ordered with the file ops.
         Cleared,
+        /// The cell retired the worker's status generation.
+        Retired,
     }
 
     #[derive(Default)]
@@ -460,6 +582,12 @@ pub(crate) mod tests {
         opens: u32,
         /// While set, `unpublish` parks (after recording itself).
         hold_unpublish: bool,
+        /// While set, `publish` parks (after recording itself).
+        hold_publish: bool,
+        /// The current status generation (the core's epoch rule).
+        epoch: u64,
+        /// Reports from a superseded generation (ignored, counted).
+        stale_reports: u32,
     }
 
     #[derive(Default)]
@@ -543,6 +671,7 @@ pub(crate) mod tests {
             }
             world.seen.push(Seen::Published(port));
             self.changed.notify_all();
+            let _parked = self.changed.wait_while(world, |w| w.hold_publish).unwrap();
             Ok(())
         }
 
@@ -557,8 +686,28 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn report(&self, status: Option<ForwardedPortState>) {
+        fn begin(&self) -> u64 {
             let mut world = self.world.lock().unwrap();
+            world.epoch += 1;
+            world.epoch
+        }
+
+        fn retire(&self, epoch: u64) {
+            let mut world = self.world.lock().unwrap();
+            if world.epoch == epoch {
+                world.epoch += 1;
+            }
+            world.seen.push(Seen::Retired);
+            self.changed.notify_all();
+        }
+
+        fn report(&self, epoch: u64, status: Option<ForwardedPortState>) {
+            let mut world = self.world.lock().unwrap();
+            if world.epoch != epoch {
+                world.stale_reports += 1;
+                self.changed.notify_all();
+                return;
+            }
             if status.is_none() {
                 world.seen.push(Seen::Cleared);
             }
@@ -636,6 +785,7 @@ pub(crate) mod tests {
                 release_request(Protocol::Tcp),
                 Seen::Unpublished,
                 Seen::Cleared,
+                Seen::Retired,
             ]
         );
         assert_eq!(env.last_report(), Some(None), "status cleared last");
@@ -654,8 +804,8 @@ pub(crate) mod tests {
         assert!(!cell.running());
         let seen = env.seen();
         assert_eq!(
-            seen[seen.len() - 2..],
-            [Seen::Unpublished, Seen::Cleared],
+            seen[seen.len() - 3..],
+            [Seen::Unpublished, Seen::Cleared, Seen::Retired],
             "the file goes before the status clears"
         );
         assert!(!seen.contains(&release_request(Protocol::Udp)));
@@ -755,7 +905,8 @@ pub(crate) mod tests {
                 Seen::Published(41234),
                 Seen::Published(50000),
                 Seen::Unpublished,
-                Seen::Cleared
+                Seen::Cleared,
+                Seen::Retired
             ]
         );
         // The renewal suggested the HELD port.
@@ -884,7 +1035,70 @@ pub(crate) mod tests {
         env.changed.notify_all();
         closer.join().unwrap();
         stopper.join().unwrap();
-        assert_eq!(env.seen().last(), Some(&Seen::Cleared));
+        let seen = env.seen();
+        assert_eq!(seen[seen.len() - 2..], [Seen::Cleared, Seen::Retired]);
+    }
+
+    /// The 3b gate's deferred wedge: a worker stuck in the file walk (a
+    /// hostile mount) is ABANDONED at the stop bound — close returns,
+    /// teardown proceeds, the status generation is retired, and the
+    /// late worker's reports never land.
+    #[test]
+    fn a_wedged_worker_is_abandoned_at_the_stop_bound() {
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        let cell = PfCell::with_stop_bound(
+            Arc::new(Arc::clone(&env)) as Arc<dyn PfEnv>,
+            Duration::from_millis(300),
+        );
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        env.world.lock().unwrap().hold_unpublish = true;
+        let started = Instant::now();
+        cell.close(true);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the stop is bounded"
+        );
+        assert!(!cell.running());
+        assert_eq!(env.seen().last(), Some(&Seen::Retired));
+        // Unblock the abandoned worker: its final report(None) is stale.
+        env.world.lock().unwrap().hold_unpublish = false;
+        env.changed.notify_all();
+        env.wait_for(|w| w.stale_reports >= 1);
+        assert!(
+            !env.seen().contains(&Seen::Cleared),
+            "the abandoned generation's clear never landed"
+        );
+    }
+
+    /// An abandoned worker, once unblocked, makes NO further side effect
+    /// (the 3c gate's P3): no NAT-PMP release (which could reopen a
+    /// socket on the successor's TUN and delete its mapping), no file
+    /// write or removal — only its ignored, retired-generation report.
+    #[test]
+    fn an_abandoned_worker_never_releases_or_touches_the_file_late() {
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        env.world.lock().unwrap().hold_publish = true;
+        let cell = PfCell::with_stop_bound(
+            Arc::new(Arc::clone(&env)) as Arc<dyn PfEnv>,
+            Duration::from_millis(300),
+        );
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        cell.close(true);
+        assert_eq!(env.seen().last(), Some(&Seen::Retired));
+        let opens = env.world.lock().unwrap().opens;
+        env.world.lock().unwrap().hold_publish = false;
+        env.changed.notify_all();
+        // Two stale reports: the in-loop one, then the FINAL one (after any
+        // late release or unpublish would have happened).
+        env.wait_for(|w| w.stale_reports >= 2);
+        assert_eq!(
+            env.seen().last(),
+            Some(&Seen::Retired),
+            "nothing after the abandonment: no release, no unpublish"
+        );
+        assert_eq!(env.world.lock().unwrap().opens, opens, "no socket reopened");
     }
 
     /// The trigger: only Connected with PF APPLIED by the agent.

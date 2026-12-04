@@ -226,4 +226,19 @@ failure past `--timeout`. Deferred, each to **3c**:
   when PF is not requested, and on daemon start for the last-known owner.
 - **Engine-death hooks untested.** The `close(false)` calls on engine
   death, fatal certificate refusal and lane drop need an
-  `ActiveConnection` double; IT-34 covers them end to end.
+  `ActiveConnection` double. (3c: still open — IT-34 covers the
+  tunnel-loss behaviour at the WORKER level, not these lane call sites.)
+
+## Plan amendments (2026-12-04, slice 3c)
+
+3c landed the 3b deferrals and IT-34 (gate record: docs/review-log.md,
+2026-12-04). The netns runner gained a private MOUNT namespace
+(`unshare --mount`, the `PROTONWIRE_TEST_MNTNS_ID` nonce,
+`netns::mount_gate`) for the publisher IT's tmpfs `/run`. The daemon's
+`port_forward` module is now `pub` (the worker IT drives
+`ProductionPfEnv` through `PfCell`). The 3c gate made the base's tmpfs
+proof descriptor-bound (O_PATH + mount ID), hardened the no-`openat2`
+fallback the same way, and silenced an abandoned worker's late side
+effects. Still open: the engine-death call-site tests and a
+daemon-start stale-file sweep. Parity: `options.port-forwarding`
+→ `implemented` with the reachability caveat recorded in the review log.

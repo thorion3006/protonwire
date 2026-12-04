@@ -48,6 +48,10 @@ struct CoreInner {
     vpn_state: VpnState,
     active_owner_uid: Option<u32>,
     forwarded_port: Option<ForwardedPortState>,
+    /// The forwarded-port reporter generation: only the CURRENT
+    /// generation's reports land (a worker abandoned after a bounded
+    /// stop can never overwrite its successor's status).
+    pf_epoch: u64,
 }
 
 impl DaemonCore {
@@ -66,6 +70,7 @@ impl DaemonCore {
                 vpn_state: VpnState::Disconnected,
                 active_owner_uid: None,
                 forwarded_port: None,
+                pf_epoch: 0,
             }),
         }
     }
@@ -181,13 +186,45 @@ impl DaemonCore {
         self.emit_locked(Event::StateChanged { from, to }, &mut inner);
     }
 
-    /// Records the forwarded-port lease status (FR-92) and, when the
-    /// forwarded PORT changed (assigned, changed, or lost), emits
-    /// [`Event::ForwardedPortChanged`] (FR-93) — status and event under
-    /// one lock hold, so a snapshot's `latest_event_seq` covers exactly
-    /// the port it shows. Phase/deadline-only updates emit nothing.
-    pub fn set_forwarded_port(&self, status: Option<ForwardedPortState>) {
+    /// Starts a new forwarded-port reporter generation (one per worker)
+    /// and returns its token. Any status a previous generation left is
+    /// cleared (emitting the loss when it carried a port).
+    pub fn begin_forwarded_port(&self) -> u64 {
         let mut inner = self.inner.lock().expect("core lock");
+        inner.pf_epoch += 1;
+        self.replace_forwarded_port_locked(None, &mut inner);
+        inner.pf_epoch
+    }
+
+    /// Ends generation `epoch`: when it is still current, its status is
+    /// cleared and every later report it makes is ignored. A no-op for a
+    /// superseded generation.
+    pub fn retire_forwarded_port(&self, epoch: u64) {
+        let mut inner = self.inner.lock().expect("core lock");
+        if inner.pf_epoch == epoch {
+            inner.pf_epoch += 1;
+            self.replace_forwarded_port_locked(None, &mut inner);
+        }
+    }
+
+    /// Records generation `epoch`'s forwarded-port lease status (FR-92)
+    /// and, when the forwarded PORT changed (assigned, changed, or lost),
+    /// emits [`Event::ForwardedPortChanged`] (FR-93) — status and event
+    /// under one lock hold, so a snapshot's `latest_event_seq` covers
+    /// exactly the port it shows. Phase/deadline-only updates emit
+    /// nothing; a superseded generation's report is ignored.
+    pub fn set_forwarded_port(&self, epoch: u64, status: Option<ForwardedPortState>) {
+        let mut inner = self.inner.lock().expect("core lock");
+        if inner.pf_epoch == epoch {
+            self.replace_forwarded_port_locked(status, &mut inner);
+        }
+    }
+
+    fn replace_forwarded_port_locked(
+        &self,
+        status: Option<ForwardedPortState>,
+        inner: &mut std::sync::MutexGuard<'_, CoreInner>,
+    ) {
         let before = inner.forwarded_port.as_ref().and_then(|s| s.port);
         let after = status.as_ref().and_then(|s| s.port);
         inner.forwarded_port = status;
@@ -196,7 +233,7 @@ impl DaemonCore {
                 Event::ForwardedPortChanged {
                     available: after.is_some(),
                 },
-                &mut inner,
+                inner,
             );
         }
     }
@@ -274,16 +311,20 @@ mod tests {
             failures: 0,
         };
         let (core, recorded) = core();
-        core.set_forwarded_port(Some(lease(ForwardedPortPhase::Requesting, None)));
+        let epoch = core.begin_forwarded_port();
+        core.set_forwarded_port(epoch, Some(lease(ForwardedPortPhase::Requesting, None)));
         assert!(recorded.lock().unwrap().is_empty(), "no port, no signal");
         assert_eq!(
             core.state().forwarded_port.map(|s| s.phase),
             Some(ForwardedPortPhase::Requesting)
         );
-        core.set_forwarded_port(Some(lease(ForwardedPortPhase::Active, Some(41234))));
-        core.set_forwarded_port(Some(lease(ForwardedPortPhase::Expiring, Some(41234))));
-        core.set_forwarded_port(Some(lease(ForwardedPortPhase::Active, Some(50000))));
-        core.set_forwarded_port(None);
+        core.set_forwarded_port(epoch, Some(lease(ForwardedPortPhase::Active, Some(41234))));
+        core.set_forwarded_port(
+            epoch,
+            Some(lease(ForwardedPortPhase::Expiring, Some(41234))),
+        );
+        core.set_forwarded_port(epoch, Some(lease(ForwardedPortPhase::Active, Some(50000))));
+        core.set_forwarded_port(epoch, None);
         let events: Vec<_> = recorded
             .lock()
             .unwrap()
@@ -297,6 +338,50 @@ mod tests {
         let snapshot = core.state();
         assert_eq!(snapshot.forwarded_port, None);
         assert_eq!(snapshot.latest_event_seq, Some(3));
+    }
+
+    /// M6 3c (the bounded worker stop): a RETIRED or superseded
+    /// generation's reports never land — an abandoned worker cannot
+    /// overwrite its successor's status, and retiring clears what the
+    /// retired generation left (emitting the loss).
+    #[test]
+    fn a_superseded_forwarded_port_generation_is_ignored() {
+        use protonwire_frontend_api::ForwardedPortPhase;
+        let active = |port| ForwardedPortState {
+            phase: ForwardedPortPhase::Active,
+            port: Some(port),
+            renew_at_unix: None,
+            expires_at_unix: None,
+            failures: 0,
+        };
+        let (core, recorded) = core();
+        let old = core.begin_forwarded_port();
+        core.set_forwarded_port(old, Some(active(41234)));
+        core.retire_forwarded_port(old);
+        assert_eq!(core.state().forwarded_port, None, "retiring clears");
+        core.set_forwarded_port(old, Some(active(41234)));
+        assert_eq!(
+            core.state().forwarded_port,
+            None,
+            "a retired report is ignored"
+        );
+
+        let new = core.begin_forwarded_port();
+        core.set_forwarded_port(new, Some(active(50000)));
+        core.set_forwarded_port(old, None);
+        core.retire_forwarded_port(old);
+        assert_eq!(
+            core.state().forwarded_port.and_then(|s| s.port),
+            Some(50000),
+            "the stale generation cannot clear its successor"
+        );
+        let signals: Vec<_> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|env| matches!(env.event, Event::ForwardedPortChanged { available: true }))
+            .collect();
+        assert_eq!(signals, vec![true, false, true]);
     }
 
     /// Codex PR review round 2, finding 1: the snapshot carries the sequence

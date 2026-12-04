@@ -34,12 +34,28 @@ pub const MANAGED_NETNS_ENV: &str = "PROTONWIRE_TEST_NETNS";
 /// link that matches the *current* process's namespace do.
 pub const MANAGED_NETNS_ID_ENV: &str = "PROTONWIRE_TEST_NETNS_ID";
 
+/// The MOUNT-namespace identity nonce (M6 3c): the runner also unshares a
+/// private mount namespace and records `readlink("/proc/self/ns/mnt")`
+/// here. Tests that MOUNT (the FR-94A publisher walks a tmpfs `/run`)
+/// open with [`mount_gate`], which additionally requires this to match —
+/// a mount can never land in the host's mount namespace.
+pub const MANAGED_MNTNS_ID_ENV: &str = "PROTONWIRE_TEST_MNTNS_ID";
+
 /// Whether this process runs inside the managed network namespace:
 /// the runner's flag is set AND the namespace identity it recorded
 /// still matches this process's own network namespace.
 pub fn in_managed_netns() -> bool {
     let flag = std::env::var_os(MANAGED_NETNS_ENV).is_some_and(|value| value == "1");
     flag && namespace_id_matches()
+}
+
+/// Whether this process runs inside the managed network namespace AND the
+/// managed private mount namespace the runner recorded.
+pub fn in_managed_mount_ns() -> bool {
+    in_managed_netns()
+        && std::env::var_os(MANAGED_MNTNS_ID_ENV).is_some_and(|expected| {
+            std::fs::read_link("/proc/self/ns/mnt").is_ok_and(|actual| actual == expected)
+        })
 }
 
 fn namespace_id_matches() -> bool {
@@ -69,6 +85,12 @@ fn namespace_id_matches() -> bool {
 /// ```
 pub fn gate(test_id: &str) -> bool {
     gate_in(test_id, in_managed_netns())
+}
+
+/// The skip gate for tests that MOUNT filesystems: [`gate`]'s contract
+/// plus the private mount namespace ([`MANAGED_MNTNS_ID_ENV`]).
+pub fn mount_gate(test_id: &str) -> bool {
+    gate_in(test_id, in_managed_mount_ns())
 }
 
 fn gate_in(test_id: &str, enabled: bool) -> bool {
@@ -107,5 +129,6 @@ mod tests {
         // rename fails HERE rather than silently disarming the gate.
         assert_eq!(MANAGED_NETNS_ENV, "PROTONWIRE_TEST_NETNS");
         assert_eq!(MANAGED_NETNS_ID_ENV, "PROTONWIRE_TEST_NETNS_ID");
+        assert_eq!(MANAGED_MNTNS_ID_ENV, "PROTONWIRE_TEST_MNTNS_ID");
     }
 }

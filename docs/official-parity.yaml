@@ -575,7 +575,7 @@ capabilities:
 
   - id: options.port-forwarding
     area: connection-options
-    status: required
+    status: implemented
     behavior: LocalAgent request, P2P selection, NAT-PMP renewal, events, and official-compatible port file.
     owner: protonwire-pf
     entitlement: paid

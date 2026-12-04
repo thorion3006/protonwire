@@ -13,3 +13,9 @@ workspace = true
 [dependencies]
 nix = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# M6 3c (IT-34): the netns/mount-namespace gate, and mount(2) for the
+# FR-94A publisher's private tmpfs `/run`.
+protonwire-net = { workspace = true }
+nix = { workspace = true, features = ["mount", "fs"] }
