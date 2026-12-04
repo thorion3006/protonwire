@@ -12,7 +12,16 @@
 //!   its own mount (the logind per-user tmpfs — "a verified user
 //!   runtime directory"); `Proton` and `VPN` must be owned by the user,
 //!   not group/world writable, and on the runtime dir's device;
-//! - every check is `fstat` on the open FD;
+//! - every check is `fstat` on the open FD; below the base, every open
+//!   is `openat2(RESOLVE_NO_XDEV|RESOLVE_NO_SYMLINKS)` — a mount (a
+//!   user's FUSE filesystem on `Proton` or `VPN`) is refused during path
+//!   resolution, before its filesystem is ever asked, so a hostile mount
+//!   cannot park the root daemon (without `openat2`, an `O_PATH` lookup
+//!   plus a mount-ID comparison gives the same guarantee); the base
+//!   itself must be a TMPFS mount, proven on the descriptor — an
+//!   `O_PATH` lookup pins its mount without opening it, and that mount
+//!   ID's fstype is read from `/proc/self/mountinfo` before the real
+//!   open;
 //! - a directory we create is `fchown`ed to the user (only if the FD
 //!   still looks like our fresh `mkdirat`: root-owned, no
 //!   subdirectories) and `fchmod`ed to 0700 — umask never decides a
@@ -28,12 +37,12 @@
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, open, openat, renameat};
+use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat, openat2, renameat};
 use nix::sys::stat::{FileStat, Mode, SFlag, fchmod, fstat, mkdirat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, geteuid, unlinkat};
 
@@ -101,6 +110,10 @@ fn open_error(what: &str, e: Errno) -> PublishError {
     match e {
         Errno::ELOOP => unsafe_path(what, "symbolic link"),
         Errno::ENOTDIR => unsafe_path(what, "not a directory"),
+        // openat2's RESOLVE_NO_XDEV: refused during resolution, the
+        // mounted filesystem never asked (distinct from the post-open
+        // device check's "crosses a mount boundary").
+        Errno::EXDEV => unsafe_path(what, "refused at a mount boundary"),
         other => io_error(what, other),
     }
 }
@@ -135,9 +148,102 @@ fn check_dir(
     Ok(st)
 }
 
+/// Opens `name` under `parent` WITHOUT crossing a mount (the 3b gate's
+/// deferred FUSE wedge): `RESOLVE_NO_XDEV` refuses a mountpoint during
+/// resolution (`EXDEV`), before the mounted filesystem sees any request;
+/// `RESOLVE_NO_SYMLINKS` backs `O_NOFOLLOW`. A kernel without `openat2`
+/// (pre-5.6, or a seccomp filter refusing it) takes
+/// [`openat_same_mount_fallback`], which gives the same guarantee.
+fn openat_same_mount(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    flags: OFlag,
+    mode: Mode,
+) -> nix::Result<OwnedFd> {
+    if !FORCE_FALLBACK.load(Ordering::Relaxed) {
+        let how = OpenHow::new()
+            .flags(flags)
+            .mode(mode)
+            .resolve(ResolveFlag::RESOLVE_NO_XDEV | ResolveFlag::RESOLVE_NO_SYMLINKS);
+        match openat2(parent, name, how) {
+            Err(Errno::ENOSYS | Errno::EPERM) => {}
+            other => return other,
+        }
+    }
+    openat_same_mount_fallback(parent, name, flags, mode)
+}
+
+/// The no-`openat2` path, still never ENTERING a mount (the 3c gate's
+/// P3: a plain `openat` would send a FUSE mount's OPENDIR before any
+/// post-open check could refuse it). An exclusive create names no
+/// existing entry — never a mountpoint — so it is a plain `openat`. A
+/// directory is first looked up `O_PATH` (no `->open`: the mounted
+/// filesystem receives no request), its mount compared with the
+/// parent's by [`mount_id`] (the kernel's mount table, never the
+/// filesystem), and only then reopened through `"."`.
+fn openat_same_mount_fallback(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    flags: OFlag,
+    mode: Mode,
+) -> nix::Result<OwnedFd> {
+    if flags.contains(OFlag::O_CREAT | OFlag::O_EXCL) {
+        return openat(parent, name, flags, mode);
+    }
+    if !flags.contains(OFlag::O_DIRECTORY) {
+        // No caller opens an existing non-directory below the base.
+        return Err(Errno::EINVAL);
+    }
+    let path = openat(parent, name, PATH_FLAGS, Mode::empty())?;
+    if mount_id(path.as_fd())? != mount_id(parent)? {
+        return Err(Errno::EXDEV);
+    }
+    openat(path.as_fd(), ".", flags, mode)
+}
+
+/// A lookup-only directory FD: `O_PATH` resolves the name and pins the
+/// mount WITHOUT opening it, so no filesystem request is made.
+const PATH_FLAGS: OFlag = OFlag::O_PATH
+    .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_CLOEXEC);
+
+/// Test-only: take the no-`openat2` path (IT-34 proves the fallback
+/// refuses a mount without entering it).
+static FORCE_FALLBACK: AtomicBool = AtomicBool::new(false);
+
+/// Forces the no-`openat2` fallback for every later open (IT-34 only —
+/// the fallback is otherwise unreachable on a modern kernel).
+#[doc(hidden)]
+pub fn force_openat2_fallback(on: bool) {
+    FORCE_FALLBACK.store(on, Ordering::Relaxed);
+}
+
+/// The mount ID that `fd` pins, from `/proc/self/fdinfo` — answered from
+/// the kernel's mount table, never by the filesystem behind the FD
+/// (unlike `statx`/`fstatfs`, which may ask a FUSE daemon).
+fn mount_id(fd: BorrowedFd<'_>) -> nix::Result<u64> {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))
+        .map_err(|e| e.raw_os_error().map_or(Errno::EIO, Errno::from_raw))?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .and_then(|id| id.trim().parse().ok())
+        .ok_or(Errno::EIO)
+}
+
 /// Opens `name` under `parent` (no creation). `Ok(None)`: absent.
-fn open_existing(parent: BorrowedFd<'_>, name: &str) -> Result<Option<OwnedFd>, PublishError> {
-    match openat(parent, name, DIR_FLAGS, Mode::empty()) {
+/// `same_mount`: below the base, never cross a mount.
+fn open_existing(
+    parent: BorrowedFd<'_>,
+    name: &str,
+    same_mount: bool,
+) -> Result<Option<OwnedFd>, PublishError> {
+    let opened = if same_mount {
+        openat_same_mount(parent, name, DIR_FLAGS, Mode::empty())
+    } else {
+        openat(parent, name, DIR_FLAGS, Mode::empty())
+    };
+    match opened {
         Ok(fd) => Ok(Some(fd)),
         Err(Errno::ENOENT) => Ok(None),
         Err(e) => Err(open_error(name, e)),
@@ -162,16 +268,33 @@ fn open_base(base: Base<'_>, owner: PortFileOwner) -> Result<Option<(OwnedFd, u6
             let mut dir = open("/", DIR_FLAGS, Mode::empty()).map_err(|e| io_error("/", e))?;
             let mut parent_dev = 0;
             for name in RUNTIME_PARENTS {
-                let Some(fd) = open_existing(dir.as_fd(), name)? else {
+                let Some(fd) = open_existing(dir.as_fd(), name, false)? else {
                     return Ok(None);
                 };
                 parent_dev = check_dir(fd.as_fd(), name, Uid::from_raw(0), None)?.st_dev;
                 dir = fd;
             }
             let uid = owner.uid.to_string();
-            let Some(fd) = open_existing(dir.as_fd(), &uid)? else {
-                return Ok(None);
+            // The base is a mount BY DESIGN (no RESOLVE_NO_XDEV on the
+            // lookup): it must be a TMPFS one, proven on the DESCRIPTOR
+            // (the 3c gate's P2 — a path-keyed mountinfo check raced a
+            // FUSE mount landing before the open). The O_PATH lookup
+            // pins the topmost mount without opening it (no OPENDIR to a
+            // FUSE daemon); that mount's fstype is read from mountinfo BY
+            // ID; only a proven tmpfs is reopened for real through ".".
+            let path = match openat(dir.as_fd(), uid.as_str(), PATH_FLAGS, Mode::empty()) {
+                Ok(fd) => fd,
+                Err(Errno::ENOENT) => return Ok(None),
+                Err(e) => return Err(open_error("runtime base", e)),
             };
+            let mnt = mount_id(path.as_fd()).map_err(|e| io_error("runtime base", e))?;
+            let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
+                .map_err(|e| io_error("mountinfo", e))?;
+            if fstype_of_mount(&mountinfo, mnt) != Some("tmpfs") {
+                return Err(unsafe_path("runtime base", "not a tmpfs mount"));
+            }
+            let fd = openat_same_mount(path.as_fd(), ".", DIR_FLAGS, Mode::empty())
+                .map_err(|e| open_error("runtime base", e))?;
             let st = check_dir(fd.as_fd(), "runtime base", owner.uid, None)?;
             if st.st_dev == parent_dev {
                 // Not the logind per-user mount: unverified.
@@ -202,7 +325,7 @@ fn open_component(
     create: bool,
 ) -> Result<Option<OwnedFd>, PublishError> {
     if !create {
-        return match open_existing(parent, name)? {
+        return match open_existing(parent, name, true)? {
             Some(fd) => check_dir(fd.as_fd(), name, owner.uid, Some(base_dev)).map(|_| Some(fd)),
             None => Ok(None),
         };
@@ -212,7 +335,8 @@ fn open_component(
         Err(Errno::EEXIST) => false,
         Err(e) => return Err(io_error(name, e)),
     };
-    let fd = openat(parent, name, DIR_FLAGS, Mode::empty()).map_err(|e| open_error(name, e))?;
+    let fd = openat_same_mount(parent, name, DIR_FLAGS, Mode::empty())
+        .map_err(|e| open_error(name, e))?;
     if created {
         let st = fstat(&fd).map_err(|e| io_error(name, e))?;
         if st.st_uid != owner.uid.as_raw() {
@@ -253,6 +377,18 @@ fn open_vpn_dir(
     Ok(Some(dir))
 }
 
+/// The filesystem type of mount `mount_id` in a `/proc/self/mountinfo`
+/// body (`None`: no such mount). The kernel octal-escapes spaces in
+/// every field, so `" - "` only ever separates the optional fields from
+/// the filesystem type.
+fn fstype_of_mount(mountinfo: &str, mount_id: u64) -> Option<&str> {
+    mountinfo.lines().find_map(|line| {
+        let (mount, fs) = line.split_once(" - ")?;
+        let id: u64 = mount.split(' ').next()?.parse().ok()?;
+        (id == mount_id).then(|| fs.split(' ').next())?
+    })
+}
+
 /// Removes the temp entry unless disarmed (every early return).
 struct TempGuard<'a> {
     dir: BorrowedFd<'a>,
@@ -286,7 +422,7 @@ fn create_temp_from(
     let flags =
         OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     for name in names {
-        match openat(dir, name.as_str(), flags, Mode::S_IRUSR | Mode::S_IWUSR) {
+        match openat_same_mount(dir, name.as_str(), flags, Mode::S_IRUSR | Mode::S_IWUSR) {
             Ok(fd) => {
                 let guard = TempGuard {
                     dir,
@@ -367,6 +503,54 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::PathBuf;
+
+    /// The base proof keys mountinfo by the FD's mount ID (a FUSE mount
+    /// stacked on the logind tmpfs has its own ID and fstype).
+    #[test]
+    fn mountinfo_names_a_mount_by_its_id() {
+        let mountinfo = "\
+22 1 0:21 / /run rw,nosuid shared:5 - tmpfs tmpfs rw,mode=755
+40 22 0:35 / /run/user/1000 rw,nosuid shared:20 - tmpfs tmpfs rw,uid=1000
+411 22 0:36 / /run/user/a\\040-\\040b rw shared:21 - ext4 /dev/sda1 rw
+55 40 0:48 / /run/user/1000 rw,nosuid master:9 - fuse.sshfs host: rw,user_id=1000
+";
+        assert_eq!(fstype_of_mount(mountinfo, 40), Some("tmpfs"));
+        assert_eq!(fstype_of_mount(mountinfo, 55), Some("fuse.sshfs"));
+        assert_eq!(
+            fstype_of_mount(mountinfo, 411),
+            Some("ext4"),
+            "an escaped mount point never splits early"
+        );
+        assert_eq!(fstype_of_mount(mountinfo, 4), None, "exact ID only");
+        assert_eq!(fstype_of_mount(mountinfo, 1), None);
+    }
+
+    /// The fallback walk (no openat2) and the mount-ID probe on a plain
+    /// tree: same mount → opened; the IT proves a mount is refused.
+    #[test]
+    fn the_fallback_opens_a_same_mount_directory_and_reads_mount_ids() {
+        let dir = TempDirGuard::new("fallback");
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let parent = open(dir.path(), DIR_FLAGS, Mode::empty()).unwrap();
+        let sub = openat_same_mount_fallback(parent.as_fd(), "sub", DIR_FLAGS, Mode::empty())
+            .expect("same-mount directory opens");
+        assert_eq!(
+            mount_id(sub.as_fd()).unwrap(),
+            mount_id(parent.as_fd()).unwrap()
+        );
+        std::os::unix::fs::symlink("sub", dir.path().join("link")).unwrap();
+        assert_eq!(
+            openat_same_mount_fallback(parent.as_fd(), "link", DIR_FLAGS, Mode::empty())
+                .unwrap_err(),
+            Errno::ENOTDIR,
+            "a symlink is never followed"
+        );
+        assert_eq!(
+            openat_same_mount_fallback(parent.as_fd(), "sub", OFlag::O_RDONLY, Mode::empty())
+                .unwrap_err(),
+            Errno::EINVAL
+        );
+    }
 
     /// A per-test temp directory removed on drop (panic-safe cleanup).
     /// Created 0700 so the base passes the mode check regardless of the

@@ -451,6 +451,9 @@ impl ConnectionLane {
         // asks the server for port forwarding (FR-90).
         let pf_owner =
             (agent_settings.port_forwarding == Some(true)).then(|| ProductionPfEnv::owner_for(uid));
+        if pf_owner.is_none() {
+            ProductionPfEnv::clear_stale_file(uid);
+        }
         let mut lane = self
             .state
             .lock()
@@ -1695,7 +1698,7 @@ mod tests {
         let seen = env.seen();
         assert!(seen.contains(&release_request(Protocol::Udp)));
         assert!(seen.contains(&release_request(Protocol::Tcp)));
-        assert_eq!(seen.last(), Some(&Seen::Cleared));
+        assert_eq!(seen[seen.len() - 2..], [Seen::Cleared, Seen::Retired]);
         pf.sync(true);
         assert!(!pf.running(), "a torn-down lane's cell never restarts");
     }
@@ -1720,7 +1723,7 @@ mod tests {
         .teardown(&net);
         let seen = env.seen();
         assert!(seen.contains(&release_request(Protocol::Udp)));
-        assert_eq!(seen.last(), Some(&Seen::Cleared));
+        assert_eq!(seen[seen.len() - 2..], [Seen::Cleared, Seen::Retired]);
         assert!(!pf.running());
     }
 

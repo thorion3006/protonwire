@@ -4072,3 +4072,109 @@ metric tie-break; strengthen dns_phase_cleanup's fake (real inverse
 ops through a recording exec); the runner's PARKED disclosure;
 IT-32's per-layer record line corrected (the wiring's unit surface
 IS now real — the posture functions).
+
+## 2026-12-04 — M6 slice 3 (port forwarding): takeover review, 3a/3b gate records, IT-34, parity flip
+
+Slice 3 was begun by a GLM-5.3 agent (zcode) and taken over mid-slice.
+**The takeover review found its first three commits did not speak RFC
+6886** (response offsets wrong, the requested port in the INTERNAL-port
+field, TCP-only mapping), with fixtures encoding the same wrong layout.
+Superseded inside 3a (c41aa53): byte-literal golden vectors, Proton's
+UDP+TCP pair on internal port 1, an expiry-aware lease FSM (T-40), the
+FD-walking FR-94A publisher. The slice split into three stacked PRs
+(docs/m6-plan.md amendments, 2026-12-04).
+
+**3a gate record** (rust, sec, qa): every finding landed in c41aa53 —
+the clamped-lifetime guard, port-0 grants as failures, stale-datagram
+drain, the runtime path derived internally with the per-user mount
+check, random temp names, check_dir unit pins, QA's coverage gaps.
+
+**3b gate record** (0ab268d; rust, sec, qa, each finding adversarially
+verified): two P2s landed — the FR-94A file is rewritten at every
+successful renewal (a failed first publication or a file logind wiped
+on logout comes back), and the lane hooks are pinned (finish_tear and
+drain release; the pump's sync skips a retired slot). P3s landed:
+close/sync serialize under the cell lock; GetState drops the port across
+an owner change; `status` carries SEC-13; `port watch` keeps a 1 s event
+floor. Refuted on verification: the restarted worker suggesting port 0
+(the FSM's TunnelDown → Start design), the send-anchored backoff (the
+documented T-40 contract), the pre-5.7 SO_BINDTODEVICE capability (no
+supported target; the doc comment corrected).
+
+**3c** closes the 3b deferrals and lands IT-34:
+- The FUSE wedge: below the runtime base every open is
+  `openat2(RESOLVE_NO_XDEV|RESOLVE_NO_SYMLINKS)` — a mount on `Proton`
+  or `VPN` is refused during resolution, never entered (without
+  `openat2`: an `O_PATH` lookup plus a mount-ID comparison, same
+  guarantee); the base must be a tmpfs, proven ON THE DESCRIPTOR — an
+  `O_PATH` lookup pins its mount without opening it, that mount ID's
+  fstype is read from `/proc/self/mountinfo`, and only a proven tmpfs is
+  reopened. Defense in depth: a worker stop is bounded (10 s) — past it
+  the worker is abandoned, its status generation retired (the core's
+  epoch rule), and it exits with no further side effect once unblocked
+  (no late release, socket reopen, or file write).
+- The stale file after an unclean exit: a connection without port
+  forwarding removes the owner's FR-94A file (best-effort, quiet).
+- IT-34 (`cargo xtask netns-it`, three new gated targets; the runner now
+  also unshares a private mount namespace, recorded and checked by
+  `netns::mount_gate`): the pinned client maps/renews/releases the pair
+  against an in-namespace RFC 6886 gateway; a vanished tunnel never
+  leaks a request through the uplink (an unpinned control proves the
+  counter sees the leak); the production FR-94A walk over a private
+  tmpfs `/run` — happy path, per-user-mount and mode refusals, planted
+  directory symlinks, target symlink and hard link replaced without
+  write-through, a squatting directory, and mounts below the base
+  refused AT RESOLUTION; the daemon's production worker env maps,
+  reports, releases on user teardown, and expires closed on tunnel loss
+  with no release. Mutation-checked: unpinning the production socket
+  fails the tunnel-loss IT (3 NAT-PMP packets through the uplink over a
+  baseline of 0); dropping the tmpfs proof fails the non-tmpfs-base IT;
+  dropping the fallback's mount-ID comparison fails the fallback IT;
+  ignoring the abandoned flag fails its unit test.
+
+**3c gate record** (rust, sec, qa; 17 agents, each finding adversarially
+verified — 11 confirmations and 2 refutations, the same
+issues often raised by more than one lens; a re-review of the fixes
+found one doc nit). Landed:
+- P2 (rust + sec): the base's tmpfs proof was PATH-keyed and ran before
+  a plain `openat` — a user's FUSE mount landing in between was entered
+  by root (OPENDIR to a never-answering daemon parks the thread; the
+  synchronous `clear_stale_file` on a connect would hold an IPC session
+  slot). Now descriptor-bound (above).
+- P2 (qa): the uplink counter counted the dummy's IPv6 router
+  solicitations (~0/4/8 s — inside every assertion window: a flake, and
+  the old "5 packets" mutation evidence was partly RS). The IT
+  topology sets `addrgenmode none`; the counter is now NAT-PMP only.
+- P3: the `openat2` fallback entered a mount before the post-open
+  device check (O_PATH + mount-ID fix, an IT forcing the fallback); an
+  abandoned worker could release the SUCCESSOR's mapping (a lazily
+  reopened socket binds the same TUN name) or rewrite/unlink its file
+  (the shared abandoned flag); no IT proved the non-tmpfs refusal (a
+  bind mount of the build tree's disk); the renewal IT never asserted
+  the client SUGGESTED the held port; the tunnel-down IT's "no release"
+  check could not fail (the uplink is now re-read after `close(false)`);
+  m6-plan claimed IT-34 covers the engine-death hooks (corrected).
+- Refuted (raised by two lenses): `clear_stale_file` running before the connect refusal gates
+  (every refusal it precedes is a teardown of that owner's connection,
+  which unpublishes anyway).
+
+**Parity:** `options.port-forwarding` flips to `implemented` (never
+`verified` — Risk 1: staging accounts). Two recorded caveats, carried
+here because the manifest schema has no note field: (1) **production
+reachability** — every PF connect still refuses on the empty
+entitlement provider cell until the session lane installs the adapter
+(fail-closed by design); (2) **IT-34 is not in the canonical PRD test
+inventory** (xtask pins T-1..37/IT-1..30/E2E-1..25), so the entry keeps
+its PRD ids; T-40/IT-34 join the inventory with the PRD §17 revision.
+`servers.p2p` stays `required` (its PF-aware half is now real; the flip
+belongs with the P2P constraint's own evidence review).
+
+Track items: the engine-death `close(false)` call sites have no test
+(they need an `ActiveConnection` double; IT-34 covers the tunnel-loss
+behaviour at the worker level only); `clear_stale_file` has no test of
+its own (it is `unpublish_port`, which IT-34 covers, behind a passwd
+lookup); no daemon-start sweep for the last-known owner. Unrelated to
+this slice: `protonwire-protocol::it_m4_exit` fails under `cargo xtask
+netns-it` on this host ("no Connected state within 30s") with and
+without the new mount namespace, and identically at 0ab268d (3b) —
+pre-existing; its crate is untouched here.

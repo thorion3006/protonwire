@@ -37,14 +37,22 @@ const GATED_TARGETS: &[(&str, &str)] = &[
     ("protonwire-net", "it_dns_lifecycle"),
     ("protonwire-net", "it_session"),
     ("protonwire-net", "it_mark"),
+    // M6 3c (IT-34): the NAT-PMP exchange over the TUN-pinned socket and
+    // the FR-94A publisher's production walk (a private tmpfs `/run`).
+    ("protonwire-pf", "it_nat_pmp"),
+    ("protonwire-pf", "it_publish"),
+    ("protonwire-daemon", "it_port_forward"),
     // ("protonwire-daemon", "it_composition"), — M6 1b: WRITTEN but
     // PARKED (the mocked peer vs protun v3.0.5's connection probe:
     // ICMP echo implemented; the simultaneous-open retry exchange
     // still flakes — harness fidelity, tracked in PR #32's body).
 ];
 
-/// `unshare` flags creating the isolated user + network namespace.
-const UNSHARE_ARGS: &[&str] = &["--user", "--map-root-user", "--net"];
+/// `unshare` flags creating the isolated user + network namespace, plus
+/// a private mount namespace (M6 3c: IT-34 mounts a tmpfs `/run`;
+/// `unshare --mount` makes propagation private, so nothing reaches the
+/// host).
+const UNSHARE_ARGS: &[&str] = &["--user", "--map-root-user", "--net", "--mount"];
 
 /// The shim between `unshare` and cargo: reads the namespace identity
 /// inside the namespace, arms both gate variables, execs the test
@@ -53,7 +61,7 @@ const UNSHARE_ARGS: &[&str] = &["--user", "--map-root-user", "--net"];
 /// constants so a renamed variable cannot silently disarm the harness
 /// (both names are pinned on the net side).
 fn gate_shim() -> String {
-    use protonwire_net::netns::{MANAGED_NETNS_ENV, MANAGED_NETNS_ID_ENV};
+    use protonwire_net::netns::{MANAGED_MNTNS_ID_ENV, MANAGED_NETNS_ENV, MANAGED_NETNS_ID_ENV};
     // A fresh namespace starts with `lo` DOWN — loopback-dependent ITs
     // (the M4 exit's mocked peer) need it up. iproute2 is declared in
     // the devshell (shell.nix) and ships on CI images; the runner's
@@ -61,8 +69,9 @@ fn gate_shim() -> String {
     // builds (the `&&` chain would otherwise break inside the shim
     // after the prebuild, as a bare `command not found`).
     format!(
-        "ns=$(readlink /proc/self/ns/net) && ip link set lo up && exec env \
-         {MANAGED_NETNS_ENV}=1 {MANAGED_NETNS_ID_ENV}=\"$ns\" \"$0\" \"$@\""
+        "ns=$(readlink /proc/self/ns/net) && mnt=$(readlink /proc/self/ns/mnt) && \
+         ip link set lo up && exec env {MANAGED_NETNS_ENV}=1 {MANAGED_NETNS_ID_ENV}=\"$ns\" \
+         {MANAGED_MNTNS_ID_ENV}=\"$mnt\" \"$0\" \"$@\""
     )
 }
 

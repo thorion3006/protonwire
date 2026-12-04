@@ -25,7 +25,7 @@ pub mod features;
 /// counter.
 pub mod netctx;
 // M6 slice 3b: the per-connection NAT-PMP worker (FR-90..94A).
-pub(crate) mod port_forward;
+pub mod port_forward;
 pub mod services;
 
 pub use services::DaemonServices;
