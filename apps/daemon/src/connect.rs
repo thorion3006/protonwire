@@ -211,26 +211,31 @@ fn session_inputs(
 
 /// Settles the kill-switch record after a composition that minted
 /// `generation`. A composed session armed the switch at
-/// `generation`. A POST-APPLY validation refusal (FR-64/65) means the
-/// atomic batch already committed — the live table carries
-/// `generation`, and only that record lets the next apply replace
-/// it. Every other failure either never reached the batch (the table,
-/// if any, still carries the prior) or rolled `generation` back off
-/// (route/DNS phases: a stale prior over NO table is a fresh apply),
-/// so the record stands. (apply's PRE-send Validation refusals — a
-/// zero mark, an unusable LAN permit — are unreachable here: the
-/// mark is the startup allocation and the lane passes no permits.)
+/// `generation`. On ANY failure the record follows the live marker
+/// (`live`, production: [`kill_switch::live_generation`]): apply's
+/// validate() and enforcement_probe() run AFTER the atomic
+/// `batch.send()`, so a post-commit Validation OR Netfilter error —
+/// or a route/DNS rollback that could not remove the switch — leaves
+/// `generation` live, and only recording it lets the next apply
+/// replace it (a stale prior reads it as a lookalike: traffic blocked
+/// for good). A pre-send refusal leaves the prior's table live, a
+/// rolled-back switch leaves none — both keep the record. Only the
+/// generation THIS composition minted is ever recorded; an
+/// unreadable table keeps the record (fail closed, never adopt).
+///
+/// [`kill_switch::live_generation`]: protonwire_net::kill_switch::live_generation
 fn settle_compose(
     net: &NetContext,
     generation: GenerationId,
     result: &Result<SessionState, SessionError>,
+    live: impl FnOnce() -> Result<Option<GenerationId>, protonwire_net::kill_switch::KillSwitchError>,
 ) {
-    use protonwire_net::kill_switch::KillSwitchError;
-    match result {
-        Ok(_) | Err(SessionError::KillSwitch(KillSwitchError::Validation(_))) => {
-            net.kill_switch.record_installed(generation);
-        }
-        Err(_) => {}
+    let committed = match result {
+        Ok(_) => true,
+        Err(_) => matches!(live(), Ok(Some(marker)) if marker == generation),
+    };
+    if committed {
+        net.kill_switch.record_installed(generation);
     }
 }
 
@@ -643,7 +648,12 @@ impl ConnectionLane {
             &inputs,
             &policy,
         ));
-        settle_compose(net, inputs.generation, &result);
+        settle_compose(
+            net,
+            inputs.generation,
+            &result,
+            protonwire_net::kill_switch::live_generation,
+        );
         result.map_err(Into::into)
     }
 
@@ -1264,9 +1274,11 @@ mod tests {
         }
     }
 
-    /// A failed composition: a POST-apply validation refusal left the
-    /// new table live (the atomic batch committed) — it goes on the
-    /// record; any other failure leaves the record as it was.
+    /// A failed composition: the record follows the LIVE marker. Only
+    /// a failure that left the generation this composition MINTED live
+    /// (a post-send validation or netfilter error, a rollback that
+    /// could not remove it) moves the record; a pre-send refusal, a
+    /// rolled-back switch, or an unreadable table leaves it as it was.
     #[test]
     fn a_failed_composition_records_only_a_committed_switch() {
         use protonwire_net::kill_switch::KillSwitchError;
@@ -1274,23 +1286,74 @@ mod tests {
         let net = crate::netctx::test_context(&runtime, true, None);
         let kept = net.next_generation();
         net.kill_switch.record_installed(kept);
+        // Failures whose live table still carries the prior (or no
+        // table): the record stands.
         let refused = net.next_generation();
         settle_compose(
             &net,
             refused,
             &Err(SessionError::KillSwitch(KillSwitchError::Lookalike)),
+            || Ok(Some(kept)),
         );
-        settle_compose(&net, refused, &Err(SessionError::Plan("no uplink".into())));
+        settle_compose(
+            &net,
+            refused,
+            &Err(SessionError::Plan("no uplink".into())),
+            || Ok(None),
+        );
+        // A PRE-send Validation refusal never committed: the live
+        // marker is still the prior, so the record must not move.
+        settle_compose(
+            &net,
+            refused,
+            &Err(SessionError::KillSwitch(KillSwitchError::Validation(
+                "zero mark".into(),
+            ))),
+            || Ok(Some(kept)),
+        );
+        // The live probe failing leaves the record alone.
+        settle_compose(
+            &net,
+            refused,
+            &Err(SessionError::KillSwitch(KillSwitchError::Netfilter(
+                "dump".into(),
+            ))),
+            || Err(KillSwitchError::Netfilter("dump".into())),
+        );
         assert_eq!(net.kill_switch.installed(), Some(kept));
+        // POST-commit failures — validation, or a Netfilter error
+        // from validate()/enforcement_probe() after batch.send() —
+        // leave OUR minted generation live: the record follows it.
         let committed = net.next_generation();
         settle_compose(
             &net,
             committed,
+            &Err(SessionError::KillSwitch(KillSwitchError::Netfilter(
+                "SO_BINDTODEVICE: no such device".into(),
+            ))),
+            || Ok(Some(committed)),
+        );
+        assert_eq!(net.kill_switch.installed(), Some(committed));
+        let validated = net.next_generation();
+        settle_compose(
+            &net,
+            validated,
             &Err(SessionError::KillSwitch(KillSwitchError::Validation(
                 "probe".into(),
             ))),
+            || Ok(Some(validated)),
         );
-        assert_eq!(net.kill_switch.installed(), Some(committed));
+        assert_eq!(net.kill_switch.installed(), Some(validated));
+        // A route/DNS-phase failure whose rollback could not remove
+        // the new switch also leaves it live.
+        let stuck = net.next_generation();
+        settle_compose(
+            &net,
+            stuck,
+            &Err(SessionError::Plan("route commit".into())),
+            || Ok(Some(stuck)),
+        );
+        assert_eq!(net.kill_switch.installed(), Some(stuck));
     }
 
     fn test_runtime() -> tokio::runtime::Runtime {
@@ -1314,7 +1377,12 @@ mod tests {
         // Connect #1: a fresh install (no table, no record).
         let first = session_inputs(&net, 7, "uplink0".to_owned());
         assert_eq!(first.prior_generation, None);
-        settle_compose(&net, first.generation, &Ok(session_state(first.generation)));
+        settle_compose(
+            &net,
+            first.generation,
+            &Ok(session_state(first.generation)),
+            || unreachable!("a composed session never probes the live table"),
+        );
         // Teardown in PERMANENT mode: the revert keeps the table.
         settle_revert(&net, first.generation, true);
         // Connect #2 (the owner reconnects, or a new connect): the
