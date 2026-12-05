@@ -1403,6 +1403,7 @@ mod tests {
             ),
             None,
             crate::session::PersistenceMode::NotRestartPersistent,
+            crate::session::PersistenceMode::NotRestartPersistent,
             false,
         );
         handler

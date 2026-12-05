@@ -4404,3 +4404,12 @@ Gate reviews and CI results are recorded by the PR.
   - store: `account_api_app_version_parses_and_defaults_to_the_official_app`.
   - daemon: `the_default_app_version_is_a_valid_muon_identity`.
 - **Production acceptance (2026-12-05, owner's own account, manual).** All four steps passed against production with `linux-vpn-gui@6.2.0`: login, `account` while logged in, a daemon restart that restored the session with no network call, and logout (remote session deleted and local envelope cleared). The open risk the S1 entry carried (5003/8004) is resolved for 5003. 8004 did not occur: the API minted the unauth session without a fingerprint body.
+
+## 2026-12-05 — PR #42 review: the provisioned-session logout
+
+- **Found by:** the automated review on PR #42 (two P2 findings, both in `apps/daemon/src/session.rs`).
+- **P2: a coalesced save erased the logout's mode change.** The worker keeps one queued slot. A new login's save could replace a logout's clear before the worker took it. The clear was what ended the provisioned-session (ephemeral) mode, so the new account's saves were dropped and never reached the durable store.
+  - Fix: the sink ends the ephemeral mode when the clear is ENQUEUED. A save that replaces the clear in the slot no longer erases the transition. `apply` no longer changes modes.
+- **P2: an ephemeral logout on the `none` store reported durable.** A logout always returned to `Durable`, even when the backend is the in-memory `none` store. The next login then reported healthy persistence for credentials that a restart loses.
+  - Fix: the worker remembers the backend's own mode (`SessionPersistence::start` takes `backend_mode`), and a logout returns to it.
+- **Tests:** `a_save_coalescing_over_a_logout_still_ends_the_ephemeral_mode` and `an_ephemeral_logout_on_the_none_store_never_reports_durable`.
