@@ -837,6 +837,9 @@ pub(crate) mod tests {
         publish_fails: bool,
         /// Sends that fail with an I/O error before any succeeds.
         send_failures: u32,
+        /// TCP-leg sends (opcode 2) that fail with an I/O error — a
+        /// partial pair whose UDP leg was already granted.
+        tcp_send_failures: u32,
         /// Gateway sockets opened.
         opens: u32,
         /// While set, `unpublish` parks (after recording itself).
@@ -897,6 +900,10 @@ pub(crate) mod tests {
             let mut world = self.0.world.lock().unwrap();
             if world.send_failures > 0 {
                 world.send_failures -= 1;
+                return Err(io::Error::other("network is unreachable"));
+            }
+            if world.tcp_send_failures > 0 && bytes[1] == 2 {
+                world.tcp_send_failures -= 1;
                 return Err(io::Error::other("network is unreachable"));
             }
             world.seen.push(Seen::Sent(bytes.to_vec()));
@@ -1294,6 +1301,24 @@ pub(crate) mod tests {
     fn an_io_failure_reopens_the_gateway() {
         let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
         env.world.lock().unwrap().send_failures = 1;
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        assert_eq!(env.world.lock().unwrap().opens, 2, "reopened once");
+        cell.close(false);
+    }
+
+    /// The review round's P3: a partial pair whose TCP leg failed with
+    /// an I/O error reopens the gateway socket, like a plain I/O error
+    /// (the UDP leg's grant does not hide the broken socket).
+    #[test]
+    fn a_partial_pair_io_failure_reopens_the_gateway() {
+        let env = FakeEnv::with_answers(vec![
+            granted(Protocol::Udp),
+            granted(Protocol::Udp),
+            granted(Protocol::Tcp),
+        ]);
+        env.world.lock().unwrap().tcp_send_failures = 1;
         let cell = cell(&env);
         cell.sync(true);
         env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
