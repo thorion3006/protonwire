@@ -9,7 +9,7 @@ use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use crate::lease::Mapping;
+use crate::lease::{Event, Mapping};
 use crate::nat_pmp::{
     MapRequest, MappingResponse, PROTON_INTERNAL_PORT, Protocol, RESPONSE_LEN, decode_response,
 };
@@ -163,6 +163,23 @@ pub enum ExchangeError {
     },
 }
 
+impl ExchangeError {
+    /// The lease-FSM input this failure is (the transport/FSM
+    /// boundary): a [`PortMismatch`](Self::PortMismatch) was ANSWERED
+    /// — at least one grant replaced the held mapping — so it
+    /// invalidates the lease ([`Event::Invalidated`]); every other
+    /// failure left the gateway's mapping as it was ([`Event::Failed`],
+    /// a miss).
+    pub fn lease_event(&self) -> Event {
+        match self {
+            ExchangeError::PortMismatch { .. } => Event::Invalidated,
+            ExchangeError::Timeout | ExchangeError::Refused { .. } | ExchangeError::Io { .. } => {
+                Event::Failed
+            }
+        }
+    }
+}
+
 impl From<io::Error> for ExchangeError {
     fn from(e: io::Error) -> Self {
         Self::Io {
@@ -309,6 +326,20 @@ pub fn release_proton_pair<S: GatewayStream + ?Sized>(stream: &mut S) -> Result<
 mod tests {
     use super::*;
     use crate::nat_pmp::tests::golden_success;
+
+    /// A split-port pair is an answered, mapping-replacing failure:
+    /// it invalidates the lease; silence, refusals and I/O are misses.
+    #[test]
+    fn a_port_mismatch_invalidates_and_other_failures_miss() {
+        let mismatch = ExchangeError::PortMismatch {
+            udp: 41234,
+            tcp: 50000,
+        };
+        assert_eq!(mismatch.lease_event(), Event::Invalidated);
+        assert_eq!(ExchangeError::Timeout.lease_event(), Event::Failed);
+        let io: ExchangeError = io::Error::from(io::ErrorKind::NetworkUnreachable).into();
+        assert_eq!(io.lease_event(), Event::Failed);
+    }
     use std::collections::VecDeque;
 
     /// An in-memory gateway on a virtual clock: records every sent
