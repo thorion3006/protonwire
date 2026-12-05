@@ -14,8 +14,11 @@
 //!   not the FSM's. A dropped answer cannot stall it: every owed send
 //!   arms a retry deadline (1 s after `Start`).
 //! - a grant shorter than [`MIN_LIFETIME`] (after clamping to the
-//!   requested lifetime) or on public port 0 is unusable and counts as
-//!   a failure — its port is NOT adopted.
+//!   requested lifetime) or on public port 0 is unusable — its port is
+//!   NOT adopted. While REQUESTING it counts as a failure; while a port
+//!   is HELD it is not a miss (the gateway answered, so it has already
+//!   replaced the held mapping): the port is lost at once and the
+//!   lease reacquires through REQUESTING.
 //! - a mapping → ACTIVE: renewal due at HALF the granted lifetime, and
 //!   the mapping's own expiry horizon is tracked.
 //! - a failed renewal → EXPIRING: retried every 5 s, never past the
@@ -305,8 +308,28 @@ impl LeaseFsm {
                 };
                 Step::default()
             }
+            (Event::Mapped(_), Inner::Held { port, .. }) => {
+                // The gateway ANSWERED with an unusable grant: it has
+                // already replaced the held mapping (a 1 s grant ends
+                // it within the second; a port-0 or different port
+                // makes the publication stale). Unlike a transport
+                // failure, the old horizon is no longer the gateway's:
+                // lose the port now and reacquire — backed off, so a
+                // gateway that keeps granting too little cannot spin
+                // the worker — suggesting the old port.
+                let failures = 1;
+                self.inner = Inner::Requesting {
+                    failures,
+                    suggest: port,
+                    retry_at: now + request_backoff(failures),
+                };
+                Step {
+                    send: None,
+                    port_event: Some(PortEvent::Lost),
+                }
+            }
             (
-                Event::Mapped(_) | Event::Failed,
+                Event::Failed,
                 Inner::Held {
                     port,
                     misses,
@@ -531,18 +554,63 @@ mod tests {
         assert_eq!(fsm.handle(Event::Tick, t0 + secs(1)).send, map_send(0));
     }
 
-    /// An unusable grant while HELD (sub-minimum or port 0) is a miss:
-    /// EXPIRING, no event, the held port kept.
+    /// An unusable SUCCESSFUL grant while HELD (sub-minimum or port 0)
+    /// is not a miss: the gateway answered, so it has already replaced
+    /// the 60 s mapping (a 1 s grant at t=30 ends it at t=31, and a
+    /// different port makes the held publication stale). The port is
+    /// Lost at once — never kept to the old horizon — and the lease
+    /// reacquires through REQUESTING (backed off, so a gateway that
+    /// keeps granting 1 s cannot spin it), suggesting the old port.
     #[test]
-    fn an_unusable_grant_while_held_is_a_miss_not_a_change() {
+    fn an_unusable_grant_while_held_loses_the_port_and_reacquires() {
         let t0 = Instant::now();
-        for bad in [mapping(50000, 1), mapping(0, 60)] {
+        for bad in [mapping(50000, 1), mapping(41234, 1), mapping(0, 60)] {
             let mut fsm = active(t0);
             fsm.handle(Event::Tick, t0 + secs(30));
+            let step = fsm.handle(Event::Mapped(bad), t0 + secs(30));
             assert_eq!(
-                fsm.handle(Event::Mapped(bad), t0 + secs(30)),
-                Step::default()
+                step,
+                Step {
+                    send: None,
+                    port_event: Some(PortEvent::Lost),
+                },
+                "{bad:?}"
             );
+            assert_eq!(fsm.state(), LeaseState::Requesting { failures: 1 });
+            assert_eq!(fsm.lease_info(), None, "no stale expiry is kept");
+            let due = fsm.next_deadline().expect("a reacquire is scheduled");
+            assert_eq!(due, t0 + secs(32));
+            assert_eq!(fsm.handle(Event::Tick, due).send, map_send(41234));
+            // The reacquired port is a fresh Assigned, not a Change.
+            let step = fsm.handle(Event::Mapped(mapping(50001, 60)), due);
+            assert_eq!(step.port_event, Some(PortEvent::Assigned(50001)));
+            assert_eq!(fsm.state(), LeaseState::Active { port: 50001 });
+        }
+    }
+
+    /// An unusable grant while EXPIRING (renewals already failing) is
+    /// handled the same way: Lost now, not at the old horizon.
+    #[test]
+    fn an_unusable_grant_while_expiring_loses_the_port_too() {
+        let t0 = Instant::now();
+        let mut fsm = active(t0);
+        fsm.handle(Event::Tick, t0 + secs(30));
+        fsm.handle(Event::Failed, t0 + secs(30));
+        fsm.handle(Event::Tick, t0 + secs(35));
+        let step = fsm.handle(Event::Mapped(mapping(41234, 1)), t0 + secs(35));
+        assert_eq!(step.port_event, Some(PortEvent::Lost));
+        assert_eq!(fsm.state(), LeaseState::Requesting { failures: 1 });
+    }
+
+    /// A transport failure while HELD is still a miss (the gateway may
+    /// never have seen the renewal): EXPIRING, no event, port kept.
+    #[test]
+    fn a_failed_renewal_is_a_miss_that_keeps_the_port() {
+        let t0 = Instant::now();
+        {
+            let mut fsm = active(t0);
+            fsm.handle(Event::Tick, t0 + secs(30));
+            assert_eq!(fsm.handle(Event::Failed, t0 + secs(30)), Step::default());
             assert_eq!(
                 fsm.state(),
                 LeaseState::Expiring {

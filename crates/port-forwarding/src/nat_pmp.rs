@@ -10,10 +10,15 @@
 //!   lifetime(u32).
 //!
 //! Proton's convention (its documented `natpmpc -a 1 0 udp 60` / `tcp`
-//! pair against the in-tunnel gateway): internal port 1, suggested
-//! external 0, a 60-second lifetime, renewed by repeating the request.
-//! A mapping is identified by (protocol, internal port) — so renewals
-//! and the release MUST carry the same internal port as the request.
+//! pair against the in-tunnel gateway). libnatpmp's usage is
+//! `natpmpc -a <public port> <private port> <protocol> [lifetime]`, and
+//! it calls `sendnewportmappingrequest(p, protocol, privateport,
+//! publicport, lifetime)`, which writes the PRIVATE port at bytes 4..6
+//! and the PUBLIC port at 6..8. So the documented `1 0` is internal
+//! port 0, suggested external 1, a 60-second lifetime — renewed by
+//! repeating the request. A mapping is identified by (protocol,
+//! internal port) — so renewals and the release MUST carry the same
+//! internal port as the request.
 
 /// The NAT-PMP protocol version (RFC 6886: version 0).
 const VERSION: u8 = 0;
@@ -29,8 +34,13 @@ pub const RESPONSE_LEN: usize = 16;
 /// The common response header (version, opcode, result, epoch).
 const HEADER_LEN: usize = 8;
 
-/// Proton's internal-port convention (the official client's `-a 1 0`).
-pub const PROTON_INTERNAL_PORT: u16 = 1;
+/// Proton's internal-port convention: the `<private port>` (second)
+/// argument of the documented `natpmpc -a 1 0`.
+pub const PROTON_INTERNAL_PORT: u16 = 0;
+/// Proton's suggested-external-port convention for a fresh request:
+/// the `<public port>` (first) argument of the documented
+/// `natpmpc -a 1 0`.
+pub const PROTON_SUGGESTED_EXTERNAL_PORT: u16 = 1;
 /// Proton's requested lease lifetime in seconds (the official client
 /// asks for 60 and renews well inside it).
 pub const PROTON_LIFETIME_SECS: u32 = 60;
@@ -80,13 +90,19 @@ pub struct MapRequest {
 }
 
 impl MapRequest {
-    /// A Proton-convention request (internal 1, 60 s) suggesting
-    /// `suggested_external_port` (0 on the first request).
+    /// A Proton-convention request (internal 0, 60 s) suggesting
+    /// `suggested_external_port` — the held port on a renewal. 0 (no
+    /// port held: the first request) sends Proton's documented hint,
+    /// [`PROTON_SUGGESTED_EXTERNAL_PORT`], so a fresh request is
+    /// `natpmpc -a 1 0 <proto> 60` byte for byte.
     pub fn proton(protocol: Protocol, suggested_external_port: u16) -> Self {
         Self {
             protocol,
             internal_port: PROTON_INTERNAL_PORT,
-            suggested_external_port,
+            suggested_external_port: match suggested_external_port {
+                0 => PROTON_SUGGESTED_EXTERNAL_PORT,
+                held => held,
+            },
             lifetime_secs: PROTON_LIFETIME_SECS,
         }
     }
@@ -185,41 +201,48 @@ pub(crate) mod tests {
     use super::*;
 
     /// A byte-literal RFC 6886 §3.3 success: op 129 (UDP) or 130 (TCP),
-    /// epoch 1000, internal 1, external 41234 (0xA112), lifetime 60.
+    /// epoch 1000, internal 0 (Proton's), external 41234 (0xA112),
+    /// lifetime 60.
     pub(crate) fn golden_success(protocol: Protocol) -> [u8; 16] {
         let op = match protocol {
             Protocol::Udp => 129,
             Protocol::Tcp => 130,
         };
-        [0, op, 0, 0, 0, 0, 0x03, 0xE8, 0, 1, 0xA1, 0x12, 0, 0, 0, 60]
+        [0, op, 0, 0, 0, 0, 0x03, 0xE8, 0, 0, 0xA1, 0x12, 0, 0, 0, 60]
     }
 
     /// The Proton request, byte for byte — `natpmpc -a 1 0 udp 60`.
+    /// libnatpmp's usage is `-a <public port> <private port> …`, and
+    /// `sendnewportmappingrequest(p, proto, privateport, publicport,
+    /// lifetime)` writes private at [4..6] and public at [6..8]: so the
+    /// documented `1 0` is internal port 0, suggested external 1.
     #[test]
-    fn the_proton_udp_request_is_the_rfc_wire_shape() {
+    fn the_proton_udp_request_is_natpmpc_byte_for_byte() {
         assert_eq!(
             MapRequest::proton(Protocol::Udp, 0).encode(),
-            [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 60]
+            [0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 60]
         );
     }
 
     /// TCP differs only in the opcode; a renewal carries the held port
-    /// as the SUGGESTED external, never in the internal-port field.
+    /// as the SUGGESTED external, never in the internal-port field
+    /// (which stays Proton's 0).
     #[test]
     fn a_tcp_renewal_suggests_the_held_port_in_bytes_6_to_8() {
         assert_eq!(
             MapRequest::proton(Protocol::Tcp, 41234).encode(),
-            [0, 2, 0, 0, 0, 1, 0xA1, 0x12, 0, 0, 0, 60]
+            [0, 2, 0, 0, 0, 0, 0xA1, 0x12, 0, 0, 0, 60]
         );
     }
 
     /// RFC 6886 §3.4: release = same internal port, external 0,
-    /// lifetime 0.
+    /// lifetime 0 — on Proton's internal port 0 that is the RFC's
+    /// "delete all of this client's mappings" for the protocol.
     #[test]
     fn the_release_keeps_the_internal_port_and_zeroes_the_rest() {
         assert_eq!(
-            MapRequest::release(Protocol::Udp, 1).encode(),
-            [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+            MapRequest::release(Protocol::Udp, PROTON_INTERNAL_PORT).encode(),
+            [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
     }
 
@@ -233,7 +256,7 @@ pub(crate) mod tests {
                 Some(MappingResponse::Mapped {
                     protocol,
                     seconds_since_epoch: 1000,
-                    internal_port: 1,
+                    internal_port: 0,
                     public_port: 41234,
                     lifetime_secs: 60,
                 })
