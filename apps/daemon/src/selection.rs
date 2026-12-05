@@ -222,6 +222,13 @@ pub const ENTITLEMENT_MIN_REFRESH: Duration = Duration::from_secs(60);
 /// stamp binds the slot to the adapter it fetches FOR (round 10).
 type EntitlementFetchSlot = Arc<EntitlementFetchShared>;
 
+/// What [`EntitlementProvider::single_flight_slot`] hands a request: a
+/// fetch to wait on, or a snapshot that landed while it queued.
+enum SlotOrSnapshot {
+    Slot(EntitlementFetchSlot),
+    Snapshot(VpnEntitlements),
+}
+
 struct EntitlementFetchShared {
     /// The adapter generation this slot's worker fetches under.
     generation: u64,
@@ -291,7 +298,16 @@ impl EntitlementProvider {
     /// waiter observes the SAME outcome — the worker stores the
     /// result once and signals the condvar; each waiter clones it.
     /// At most one worker (and one upstream fetch) exists per instant.
-    fn single_flight_slot(&self) -> Result<EntitlementFetchSlot, RpcError> {
+    ///
+    /// A cached snapshot the request may reuse (see
+    /// [`SelectionEngine::entitlement_composition`]'s gating) is
+    /// rechecked HERE, under the transition lock, before the floor
+    /// (PR #43 review, P2): a concurrent selection that missed the
+    /// cache before a sibling's fetch published its snapshot reuses
+    /// that snapshot instead of refusing RateLimited. The composition
+    /// publishes the snapshot and clears the completed slot under the
+    /// same lock, so this check sees one or the other, never neither.
+    fn single_flight_slot(&self, gated: bool) -> Result<SlotOrSnapshot, RpcError> {
         // The generation, the adapter, and the slot are captured
         // under the TRANSITION lock (round 18, P2 — completing the
         // r10/r11 discipline): pre-fix the generation load preceded
@@ -304,6 +320,11 @@ impl EntitlementProvider {
         // in_flight, the same order install() takes — no cycle.
         let _transition = self.transition.lock().expect("entitlement transition lock");
         let current_generation = self.current_generation();
+        if let Some((snapshot, age)) = self.cached_with_age()
+            && (!gated || age < ENTITLEMENT_MIN_REFRESH)
+        {
+            return Ok(SlotOrSnapshot::Snapshot(snapshot));
+        }
         let mut slot = self.in_flight.lock().expect("in-flight slot lock");
         // A slot stamped for a PREVIOUS adapter generation never
         // serves this account (round 10, P1) — fall through and
@@ -311,7 +332,7 @@ impl EntitlementProvider {
         if let Some(existing) = slot.as_ref()
             && existing.generation == current_generation
         {
-            return Ok(Arc::clone(existing));
+            return Ok(SlotOrSnapshot::Slot(Arc::clone(existing)));
         }
         let Some(adapter) = self.current() else {
             return Err(RpcError::new(
@@ -371,7 +392,7 @@ impl EntitlementProvider {
             worker_shared.done.notify_all();
         });
         *slot = Some(Arc::clone(&shared));
-        Ok(shared)
+        Ok(SlotOrSnapshot::Slot(shared))
     }
 
     /// Waits on the broadcast slot for the outcome, budget-bounded:
@@ -849,15 +870,14 @@ impl SelectionEngine {
         // gives up at the deadline's remainder (fail-closed), never
         // overruns it toward the IPC client's 10 s timeout.
         let budget = configured.min(request_deadline.saturating_duration_since(Instant::now()));
-        let slot = self.entitlement.single_flight_slot()?;
+        let slot = match self.entitlement.single_flight_slot(gated)? {
+            SlotOrSnapshot::Snapshot(snapshot) => return Ok(Some(snapshot)),
+            SlotOrSnapshot::Slot(slot) => slot,
+        };
         let outcome = self.entitlement.wait_for_outcome(&slot, budget);
-        // The slot clears only when the outcome LANDED for this waiter
-        // AND the cell still holds THIS slot (a racing waiter's clear +
-        // a new install must survive); a budget-timeout waiter leaves
-        // it (the landed result serves the next waiter — broadcast).
-        if outcome.is_some() {
-            self.entitlement.clear_single_flight(&slot);
-        }
+        // A budget-timeout waiter leaves the slot (the landed result
+        // serves the next waiter — broadcast); a landed outcome clears
+        // it below, AFTER the snapshot is published.
         let Some(result) = outcome else {
             tracing::warn!(
                 budget_ms = budget.as_millis() as u64,
@@ -892,6 +912,26 @@ impl SelectionEngine {
             .transition
             .lock()
             .expect("entitlement transition lock");
+        let composed = self.publish_outcome(&slot, result);
+        // The slot clears only once the outcome is PUBLISHED, still
+        // under the transition lock (PR #43 review, P2): a concurrent
+        // request entering single_flight_slot sees either the
+        // completed slot (and joins its landed result) or the stored
+        // snapshot — never the gap between them, where the floor
+        // refused RateLimited. Only THIS slot clears (a racing
+        // waiter's clear + a new install must survive).
+        self.entitlement.clear_single_flight(&slot);
+        composed
+    }
+
+    /// Checks a landed outcome against the current adapter generation
+    /// and publishes (or withdraws) the cached snapshot. The caller
+    /// holds the transition lock.
+    fn publish_outcome(
+        &self,
+        slot: &EntitlementFetchSlot,
+        result: Result<VpnEntitlements, RpcError>,
+    ) -> Result<Option<VpnEntitlements>, RpcError> {
         if slot.generation != self.entitlement.current_generation() {
             return Err(RpcError::new(
                 RpcErrorCode::EntitlementMissing,
@@ -4252,6 +4292,30 @@ pub(crate) mod tests {
         engine.entitlement().advance_clock(ENTITLEMENT_MIN_REFRESH);
         let _ = engine.resolve(&country("GB"), &modifiers());
         assert_eq!(fetched(&fetches), 2, "the interval elapsed — one new read");
+    }
+
+    /// PR #43 review (P2): a gated request that missed the cache while
+    /// a sibling's fetch was landing reaches the slot step after the
+    /// snapshot is published and the slot cleared — it reuses the
+    /// snapshot instead of refusing RateLimited, and reads nothing.
+    #[test]
+    fn a_request_queued_behind_a_landed_fetch_reuses_its_snapshot() {
+        let engine = default_engine();
+        let fetches = counting(&engine, FakeEntitlements::paid());
+        engine
+            .resolve(&country("GB"), &with_feature(SelectionFeature::P2p))
+            .expect("the first request composes");
+        // The sibling's state at the slot step: the cache check it ran
+        // earlier missed, the fetch since published and cleared.
+        match engine
+            .entitlement()
+            .single_flight_slot(true)
+            .expect("a published snapshot is never rate limited")
+        {
+            SlotOrSnapshot::Snapshot(snapshot) => assert!(snapshot.max_tier.is_some()),
+            SlotOrSnapshot::Slot(_) => panic!("a fresh snapshot must not start a fetch"),
+        }
+        assert_eq!(fetched(&fetches), 1);
     }
 
     /// An adapter transition (login of another account) resets the
