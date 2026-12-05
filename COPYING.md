@@ -15,12 +15,14 @@ ProTUN and other third-party dependencies retain their own copyright notices and
 license terms.
 
 **License clearance 2026-10-08 (OQ-2 RESOLVED):** protun (first verified
-at v3.0.1, re-verified at the current v3.0.5 pin) bundles a
-GPLv3 `LICENSE` file, and the Proton-registry dependency train (muon 3.0.0,
-pvpnclient 4.4.1) is cleared with it — owner decision, evidence and scope
-recorded in [docs/LICENSE-CLEARANCE.md](docs/LICENSE-CLEARANCE.md). Those
-registry crates still publish no `license` manifest field or bundled license
-text, so `cargo xtask license-scan` keeps all 17 names on the unlicensed
-drift baseline. The distribution blocker is cleared; the pre-release SBOM
+at v3.0.1, re-verified at v3.0.5 and at the current v4.0.1 pin, where the
+file is byte-identical) bundles a GPLv3 `LICENSE` file, and the
+Proton-registry dependency train (muon 3.0.0, pvpnclient 6.0.0) is cleared
+with it — owner decision, extended to the protun v4.0.1 train on 2026-12-05;
+evidence and scope recorded in
+[docs/LICENSE-CLEARANCE.md](docs/LICENSE-CLEARANCE.md). Those registry
+crates still publish no `license` manifest field or bundled license text,
+so `cargo xtask license-scan` keeps all 19 names on the unlicensed drift
+baseline. The distribution blocker is cleared; the pre-release SBOM
 and per-crate license scan (PRD NFR-37) remain before the first shipped
 release.

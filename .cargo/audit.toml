@@ -8,11 +8,6 @@ ignore = [
     # exactly; patching means forking the engine. Revisit on every Muon
     # upgrade.
     "RUSTSEC-2023-0071",
-    # proc-macro-error is unmaintained (informational). Transitive via
-    # thiserror 1.x (protun v3's chain still links both 1.x and 2.x).
-    # No fixed upgrade exists until upstream drops thiserror 1.x.
-    # Revisit on every protun upgrade.
-    "RUSTSEC-2024-0370",
     # crypto-bigint timing variability (medium). Transitive via the
     # proton engine chain. No fixed upgrade available in the train.
     # Revisit on every protun upgrade.
@@ -30,3 +25,7 @@ ignore = [
 # The quick-xml ignores (RUSTSEC-2026-0194/0195) were dropped in the
 # 2026-09-17 refresh: the lockfile now resolves quick-xml 0.42.0, past
 # both advisories' >=0.41 fix line, so the entries were dead.
+# The proc-macro-error ignore (RUSTSEC-2024-0370) was dropped at the
+# 2026-12-05 protun v4.0.1 upgrade: proc-macro-error no longer resolves
+# anywhere in Cargo.lock (a no-ignores `cargo audit` no longer reports
+# it), so the entry was dead.

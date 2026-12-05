@@ -4221,3 +4221,79 @@ untouched; the rename is followed by a directory fsync. Recorded as a
 known, self-healing gap (doc comment): for ONE uid, a late `forget`
 from an earlier unpublish can land after a new worker's note + publish;
 the live worker's next renewal (~30 s) records it again.
+
+## 2026-12-05 — The protun v4.0.1 train upgrade (owner license-clearance extension)
+
+The train moved behind the new tag: protun v3.0.5 → v4.0.1 (tag
+object 4decc621, peeling to commit 4bdad7ae; its GPLv3 LICENSE is
+byte-identical to v3.0.5's), pvpnclient 4.4.1 → 6.0.0,
+proton-os-interface 0.3.5 → 0.3.10, proton-pfff 0.13.2 → 0.13.3,
+proton-pfff-core 0.1.4 → 0.1.8, proton-pfff-module 0.8.11 → 0.8.12
+(protun's upstream FIXME pin, `=0.8.12`, the last version using
+ring), proton-vpn-netstack 0.8.1 → 0.9.1, proton-vpn-rcrl 2.0.0 →
+2.1.0. NEW: proton-vpn-captive-portal-prober 0.1.0 and
+proton-vpn-socks-proxy 0.2.2 (pvpnclient 6's deps; no license field
+or file). HELD: muon =3.0.0 (protun v4.0.1 and pvpnclient 6.0.0 both
+require ^3, 3.0.0 is the only 3.x, and muon 4+ needs a newer protun);
+proton-boringtun =4.9.0 (pvpnclient 6.0.0 requires ^4.9 with feature
+`disable-queuing`). Rust toolchain 1.100.1; the CI msrv job checks
+1.97.1.
+
+Adapter changes (crates/protocol):
+
+- `InitialConnectionConfig.coordination = None`: this daemon runs no
+  outside-the-connection certificate refresh (no CertificateManager),
+  so the connection takes no part in protun v4's refresh coordination
+  and ProTUN's LocalAgent refresh stays in charge — v3.0.5's behaviour
+  (no idle wait at start), pinned by a translate unit test.
+- `Event::LocalServiceAuthorizationRequested` is ALWAYS DENIED,
+  immediately, inside crates/protocol and never forwarded. pvpnclient
+  6.0.0 always runs an out-of-tunnel "captive portal / SSO" SOCKS
+  proxy on <client addr + 1>:1080 that relays over bypass-marked
+  outside sockets; an allowed request would carry traffic around the
+  tunnel and the kill switch's intent. The engine holds a
+  Weak<Connection> deny slot so the denial lands at once, ahead of
+  pvpnclient's own 1 s timeout (which also denies); a request raised
+  before `unix_connect` returns finds the slot empty and is left to
+  that timeout deny (never forwarded). The engine never sets the
+  out-of-tunnel DNS server, and no captive-portal canary is set, so
+  the prober stays idle.
+- Log hygiene: MODULE_CAPS gains `("proton_vpn_socks_proxy", ERROR)`
+  in every build — the proxy logs destination IPs/hostnames at
+  INFO/WARN (FR-121), pinned by a redact unit test.
+- WireGuard queuing is now disabled upstream (`disable-queuing`):
+  slightly more first-packet loss around reconnects is expected; not
+  a ProtonWire regression.
+
+Kill switch (crates/net, owner decision in this session): defence in
+depth on top of the always-deny. `KillSwitchPolicy` gains
+`blocked_destinations`, rendered as per-address DROP rules placed
+BEFORE every permit (the oif==tun accept and the bypass-mark accept
+included); the daemon fills it with pvpnclient's local-service
+address, 10.2.0.3 and 2a07:b944::2:3 (`tun_contract`'s new
+`IPV4_LOCAL_SERVICE`/`IPV6_LOCAL_SERVICE`). The whole address is
+dropped, not just :80/:1080 — pvpnclient reserves the entire address
+for its local services (its `local-services.md`), and nothing in
+ProtonWire uses it. The early boot firewall has no TUN, so its policy
+blocks nothing extra. Pinned by the count/render units and a new
+`it_kill_switch` behavioural block: UDP to 10.2.0.3:1080 and :80 gets
+EPERM (also from a bypass-marked socket) while 10.2.0.4 passes.
+
+Gates: `PROTON_TRAIN` (xtask/src/deps.rs) 18 → 20 entries.
+`KNOWN_UNLICENSED` (xtask/src/license.rs) 17 → 19 — an **OWNER
+DECISION** (2026-12-05, the repository owner in this session), not
+drift: the OQ-2 / NFR-35 GPLv3 clearance is extended to the protun
+v4.0.1 train including the two new crates; evidence and scope in
+docs/LICENSE-CLEARANCE.md's dated extension section. Current-state
+pin text was updated in Cargo.toml, COPYING.md, README.md, the PRD
+(§6.5 pin, FR-7P, NFR-35, §16.2, resolver target, OQ-2) and
+docs/official-parity.yaml; earlier dated entries and plan/spike docs
+keep their historical v3.0.5 text.
+
+audit.toml revisit (every ignore says to revisit on an engine bump):
+rsa 0.9.10, crypto-bigint 0.5.5 and curve25519-dalek 4.1.3 still
+resolve in the new lock; proc-macro-error no longer appears in
+Cargo.lock and a no-ignores `cargo audit` no longer reports it, so the
+RUSTSEC-2024-0370 ignore was dead and is dropped.
+
+Gate reviews and CI results are recorded by the PR.

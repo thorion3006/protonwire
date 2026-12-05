@@ -483,7 +483,7 @@ The application must not use:
 - resolvconf as a mandatory dependency
 - desktop network applets
 
-ProTUN commit `caaf2620d9f93fe0fd1a9c5c836fe5627a0a2bd9` (tagged `v3.0.5`, peeling to `a498c38ae6ffb0e68e7190b2831ef985d73fa6da`; GPLv3 LICENSE — the OQ-2 clearance, re-verified at this tag 2026-10-29) is the current pin. That source tag does not include a Cargo lockfile, so ProtonWire's committed root lockfile is the authority: it resolves Muon `3.0.0` and `pvpnclient` `4.4.1` with their registry checksums. Upgrades require adapter tests, parity tests, dependency-license review, and release notes. Packet capture is disabled by default, size-bounded, permission-restricted, and requires explicit user action for each capture.
+ProTUN commit `4decc6211a9be61d488273b16f4658fa3c9583d0` (tagged `v4.0.1`, peeling to `4bdad7ae99b4f9247e944744857d7192f4abeebf`; GPLv3 LICENSE, byte-identical to v3.0.5's — the OQ-2 clearance, extended to the v4.0.1 train by owner decision 2026-12-05) is the current pin. That source tag does not include a Cargo lockfile, so ProtonWire's committed root lockfile is the authority: it resolves Muon `3.0.0` and `pvpnclient` `6.0.0` with their registry checksums. Upgrades require adapter tests, parity tests, dependency-license review, and release notes. Packet capture is disabled by default, size-bounded, permission-restricted, and requires explicit user action for each capture.
 
 ### 6.6 Linux Network Integration {#66-linux-network-integration}
 
@@ -541,7 +541,7 @@ NetworkManager and systemd-networkd packages are optional. Selecting an unavaila
 
 **FR-7O:** Organization SSO must remain `blocked-upstream` until ProtonWire can prove an authorized public flow for initiating the browser handoff, binding it to a nonce, importing/forking the resulting session, handling cancellation, and logging out. Gateway/dedicated-server entitlements for an otherwise authenticated organization account remain required independently of SSO.
 
-**FR-7P:** Pinned Muon `3.0.0` emits a TOTP value at `info` level, and pinned `pvpnclient` `4.4.1` can emit fork selectors and cookies at `trace`. Release logging must suppress the affected module events before formatting, keep dependency `trace` disabled in production, and pass canary-secret tests for passwords, TOTP/recovery codes, FIDO payloads, usernames, session IDs, selectors, cookies, tokens, fingerprints, and private keys. Regex-only post-processing is insufficient as the sole control.
+**FR-7P:** Pinned Muon `3.0.0` emits a TOTP value at `info` level, pinned `pvpnclient` (reviewed at `4.4.1`; current pin `6.0.0`) can emit fork selectors and cookies at `trace`, and its `proton_vpn_socks_proxy` module (new with `6.0.0`) logs destination IPs/hostnames at `info`/`warn` (capped at `error`, FR-121). Release logging must suppress the affected module events before formatting, keep dependency `trace` disabled in production, and pass canary-secret tests for passwords, TOTP/recovery codes, FIDO payloads, usernames, session IDs, selectors, cookies, tokens, fingerprints, and private keys. Regex-only post-processing is insufficient as the sole control.
 
 **Acceptance Criteria**
 
@@ -2017,7 +2017,7 @@ And include connection state, selected server, ProTUN state, requested and appli
 
 **NFR-34:** Release builds must be reproducible from publicly obtainable source packages and registries. Builds must fail with a clear diagnostic when the pinned Proton registry is unavailable; vendoring, checksums, and an offline source archive are required before stable release.
 
-**NFR-35:** Every shipped Rust dependency must have a declared SPDX-compatible license or a reviewed upstream license file. ProtonWire is licensed GPL-3.0-or-later and every linked dependency must be compatible. **RESOLVED 2026-10-08:** protun v3.0.1's source bundles a GPLv3 `LICENSE` file, and the Proton-registry train (muon 3.x, pvpnclient 4.x) is cleared with it by owner decision — their archives still publish no license manifest field or bundled text (verified 2026-10-29; evidence and scope in docs/LICENSE-CLEARANCE.md, and `license-scan` keeps all 17 names on the unlicensed drift baseline). The distribution blocker (OQ-2) is cleared; the pre-release SBOM and per-crate license scan (NFR-37) remain.
+**NFR-35:** Every shipped Rust dependency must have a declared SPDX-compatible license or a reviewed upstream license file. ProtonWire is licensed GPL-3.0-or-later and every linked dependency must be compatible. **RESOLVED 2026-10-08:** protun v3.0.1's source bundles a GPLv3 `LICENSE` file, and the Proton-registry train (muon 3.x, pvpnclient 4.x) is cleared with it by owner decision — their archives still publish no license manifest field or bundled text (verified 2026-10-29; evidence and scope in docs/LICENSE-CLEARANCE.md). **Extended 2026-12-05** by owner decision to the protun v4.0.1 train (byte-identical GPLv3 `LICENSE`; pvpnclient 6.0.0 and the two new licenseless crates `proton-vpn-captive-portal-prober` and `proton-vpn-socks-proxy`), so `license-scan` keeps all 19 names on the unlicensed drift baseline. The distribution blocker (OQ-2) is cleared; the pre-release SBOM and per-crate license scan (NFR-37) remain.
 
 **NFR-36:** The ProTUN/Muon adapters must have contract tests against the pinned version and an upgrade test against the candidate next version. Beta API changes must not propagate into the frontend API or configuration schema.
 
@@ -2982,7 +2982,7 @@ Plaintext credential storage
 ### 16.2 Rust Crates, Indicative {#162-rust-crates-indicative}
 
 ```toml
-protun = { git = "https://github.com/ProtonVPN/protun", rev = "caaf2620d9f93fe0fd1a9c5c836fe5627a0a2bd9", features = ["linux", "local-agent"] }
+protun = { git = "https://github.com/ProtonVPN/protun", rev = "4decc6211a9be61d488273b16f4658fa3c9583d0", features = ["linux", "local-agent"] }
 muon = { version = "=3.0.0", registry = "proton", default-features = false, features = ["transport-hyper", "lenient", "other-product", "unsealed", "login", "alternative-routing"] }
 clap = "4"
 ratatui = "0.30"
@@ -3012,7 +3012,7 @@ The workspace must configure Proton's public sparse registry:
 index = "sparse+https://rust-registry.proton.me/index/"
 ```
 
-The current resolver target for pinned ProTUN v3.0.5 is Muon `3.0.0` and transitive `pvpnclient` `4.4.1`. ProTUN's `~4.4.1` constraint permits `pvpnclient` `4.4.1` (and requires `proton-boringtun` `^4`, resolved at `4.9.0`, and `proton-vpn-local-agent` `^0.13`, resolved at `0.13.0`), and its Muon `^3` constraint unifies with the direct exact pin (`3.0.0` — the registry's only 3.x release). The ProTUN tag has no lockfile, so these are ProtonWire resolution decisions, not upstream lockfile guarantees. The license clearance (OQ-2, 2026-10-08) resolves the distribution blocker; the pre-release SBOM scan (NFR-37) remains.
+The current resolver target for pinned ProTUN v4.0.1 is Muon `3.0.0` and transitive `pvpnclient` `6.0.0`. ProTUN's `~6.0.0` constraint permits `pvpnclient` `6.0.0`, which requires `proton-boringtun` `^4.9` with feature `disable-queuing` (resolved at `4.9.0`) and `proton-vpn-local-agent` `^0.13` (resolved at `0.13.0`) and brings `proton-vpn-socks-proxy` `0.2.2` and `proton-vpn-captive-portal-prober` `0.1.0`; ProTUN also pins `proton-pfff-module` `=0.8.12` (an upstream FIXME: the last version using ring). Both ProTUN's and pvpnclient's Muon `^3` constraints unify with the direct exact pin (`3.0.0` — still the registry's only 3.x release; Muon 4+ needs a newer ProTUN). The ProTUN tag has no lockfile, so these are ProtonWire resolution decisions, not upstream lockfile guarantees. The license clearance (OQ-2, 2026-10-08; extended to the v4.0.1 train 2026-12-05) resolves the distribution blocker; the pre-release SBOM scan (NFR-37) remains.
 
 ---
 
@@ -3332,7 +3332,7 @@ Run in Linux network namespaces.
 
 **OQ-1:** Which Muon/Proton API endpoints and client identifiers are stable and authorized for a third-party Proton VPN client, and what compatibility commitment will Proton provide?
 
-**OQ-2:** ~~Will Proton publish explicit SPDX/license metadata and complete corresponding source terms for Muon, `pvpnclient`, and every ProTUN transitive Proton crate? This blocks distribution.~~ **RESOLVED 2026-10-08:** protun v3.0.1 bundles a GPLv3 `LICENSE` file and the Proton-registry train is cleared with it by owner decision (docs/LICENSE-CLEARANCE.md records the evidence basis: the registry archives themselves still publish no license field or text). The distribution blocker is cleared.
+**OQ-2:** ~~Will Proton publish explicit SPDX/license metadata and complete corresponding source terms for Muon, `pvpnclient`, and every ProTUN transitive Proton crate? This blocks distribution.~~ **RESOLVED 2026-10-08:** protun v3.0.1 bundles a GPLv3 `LICENSE` file and the Proton-registry train is cleared with it by owner decision (docs/LICENSE-CLEARANCE.md records the evidence basis: the registry archives themselves still publish no license field or text). **Extended 2026-12-05** by owner decision to the protun v4.0.1 train, including the new `proton-vpn-captive-portal-prober` and `proton-vpn-socks-proxy` crates. The distribution blocker is cleared.
 
 **OQ-3:** Which authorized public Muon/API contracts expose human-verification continuation, SSO initiation/completion, guest VPN sessions, connection feedback, free change-server/cooldown state, Gateways, and device/session-limit remediation to non-official callers? Pinned Muon does not itself complete the first four flows.
 
