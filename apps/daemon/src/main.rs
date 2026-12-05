@@ -413,6 +413,12 @@ fn wire_production_lane(
         Some(protonwire_store::StateStore::new(paths.state_file.clone())),
     )
     .map_err(|e| format!("net context: {e}"))?;
+    // The 3c track item: a crash or SIGKILL can leave the last FR-94A
+    // file advertising a dead port — remove the recorded owner's before
+    // the lane (and any new publication) exists.
+    let pf_record =
+        Arc::new(protonwire_daemon::port_forward::PfOwnerRecord::in_state_dir(&state_dir));
+    pf_record.sweep();
     let lane = ConnectionLane::new(
         net,
         "ProtonWire".to_owned(),
@@ -420,7 +426,8 @@ fn wire_production_lane(
         features,
         Arc::new(facade),
         Arc::clone(core),
-    );
+    )
+    .with_pf_owner_record(pf_record);
     services.lane.install(Arc::new(lane));
     Ok(runtime)
 }

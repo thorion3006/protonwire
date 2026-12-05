@@ -69,6 +69,11 @@ impl PortFileOwner {
         Self { uid, gid }
     }
 
+    /// The owner's uid (the daemon's published-owner record).
+    pub fn uid(&self) -> Uid {
+        self.uid
+    }
+
     /// The calling process's user (tests only).
     #[cfg(test)]
     fn current() -> Self {

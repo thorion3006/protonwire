@@ -32,7 +32,7 @@ use protonwire_protocol::params::TunnelParams;
 use protonwire_protocol::{EngineError, PersistenceFacade, SharedFacadeCache};
 
 use crate::netctx::NetContext;
-use crate::port_forward::{PfCell, PfEnv, ProductionPfEnv, pf_desired};
+use crate::port_forward::{PfCell, PfEnv, PfOwnerRecord, ProductionPfEnv, pf_desired};
 
 /// Why a lane call refused.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -97,7 +97,39 @@ pub fn map_vpn_state(state: &EngineVpnState) -> VpnState {
 
 /// The shared connection slot: the pump reads events from it, the
 /// lane tears it down — one owner at a time via `take`.
-type ConnectionSlot = Arc<Mutex<Option<ActiveConnection>>>;
+type Slot<C> = Arc<Mutex<Option<C>>>;
+type ConnectionSlot = Slot<ActiveConnection>;
+
+/// What the pump needs from a live connection: the engine's
+/// [`ActiveConnection`] in production; a scripted double in the tests
+/// that drive the pump's engine-death, certificate-fatal and lane-drop
+/// arms (the M6 3c track item — those arms close the NAT-PMP worker
+/// WITHOUT a release, and no engine is needed to prove it).
+trait PumpConnection: Send + 'static {
+    fn events(&mut self) -> &mut std::sync::mpsc::Receiver<EngineEvent>;
+    fn latest_state(&self) -> Option<EngineVpnState>;
+    fn take_critical_events(&self) -> Vec<EngineEvent>;
+    fn dropped_states(&self) -> u64;
+    fn disconnect(self);
+}
+
+impl PumpConnection for ActiveConnection {
+    fn events(&mut self) -> &mut std::sync::mpsc::Receiver<EngineEvent> {
+        ActiveConnection::events(self)
+    }
+    fn latest_state(&self) -> Option<EngineVpnState> {
+        ActiveConnection::latest_state(self)
+    }
+    fn take_critical_events(&self) -> Vec<EngineEvent> {
+        ActiveConnection::take_critical_events(self)
+    }
+    fn dropped_states(&self) -> u64 {
+        ActiveConnection::dropped_states(self)
+    }
+    fn disconnect(self) {
+        ActiveConnection::disconnect(self);
+    }
+}
 
 struct ActiveLane {
     connection: ConnectionSlot,
@@ -339,6 +371,9 @@ pub struct ConnectionLane {
     net: Arc<NetContext>,
     state: SharedLane,
     draining: AtomicBool,
+    /// The FR-94A owner record (`None`: not recorded — see
+    /// [`Self::with_pf_owner_record`]).
+    pf_record: Option<Arc<PfOwnerRecord>>,
 }
 
 impl ConnectionLane {
@@ -363,7 +398,17 @@ impl ConnectionLane {
             net: Arc::new(net),
             state: Arc::new(Mutex::new(LaneState::default())),
             draining: AtomicBool::new(false),
+            pf_record: None,
         }
+    }
+
+    /// Records who each published FR-94A file belongs to, so the next
+    /// daemon start can remove one a crash left behind
+    /// ([`PfOwnerRecord::sweep`]).
+    #[must_use]
+    pub fn with_pf_owner_record(mut self, record: Arc<PfOwnerRecord>) -> Self {
+        self.pf_record = Some(record);
+        self
     }
 
     /// The production lane: LocalAgent mode over the encrypted cache
@@ -452,7 +497,7 @@ impl ConnectionLane {
         let pf_owner =
             (agent_settings.port_forwarding == Some(true)).then(|| ProductionPfEnv::owner_for(uid));
         if pf_owner.is_none() {
-            ProductionPfEnv::clear_stale_file(uid);
+            ProductionPfEnv::clear_stale_file(uid, self.pf_record.as_deref());
         }
         let mut lane = self
             .state
@@ -593,6 +638,7 @@ impl ConnectionLane {
                 owner,
                 tun_ifname: self.net.tun_ifname.clone(),
                 core: Arc::clone(&self.core),
+                record: self.pf_record.clone(),
             }) as Arc<dyn PfEnv>
         })));
         let pump_pf = Arc::clone(&pf);
@@ -870,8 +916,8 @@ const PUMP_POLL: Duration = Duration::from_millis(200);
 /// every step is non-blocking on the engine side.
 /// The terminal teardown (the engine contract: the caller must close
 /// the connection on a fatal certificate-refresh failure — delivered
-fn terminate_on_fatal(
-    slot: &ConnectionSlot,
+fn terminate_on_fatal<C: PumpConnection>(
+    slot: &Slot<C>,
     lane: &std::sync::Weak<Mutex<LaneState>>,
     core: &CoreState,
     net: &NetContext,
@@ -909,18 +955,17 @@ fn terminate_on_fatal(
 /// Claims THIS pump's net session out of the lane entry — only the
 /// entry whose connection slot is OURS (a reconnect may already have
 /// replaced it, and the replacement's session is the replacement's).
-fn claim_session(
-    slot: &ConnectionSlot,
+fn claim_session<C>(
+    slot: &Slot<C>,
     lane: &std::sync::Weak<Mutex<LaneState>>,
 ) -> Option<SessionState> {
     let shared = lane.upgrade()?;
     let mut guard = shared
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let ours = guard
-        .active
-        .as_ref()
-        .is_some_and(|active| Arc::ptr_eq(&active.connection, slot));
+    let ours = guard.active.as_ref().is_some_and(|active| {
+        std::ptr::addr_eq(Arc::as_ptr(&active.connection), Arc::as_ptr(slot))
+    });
     ours.then(|| {
         guard
             .active
@@ -930,8 +975,8 @@ fn claim_session(
     .flatten()
 }
 
-fn pump_events(
-    slot: &ConnectionSlot,
+fn pump_events<C: PumpConnection>(
+    slot: &Slot<C>,
     lane: &std::sync::Weak<Mutex<LaneState>>,
     core: &CoreState,
     net: &NetContext,
@@ -1163,11 +1208,11 @@ fn pump_events(
 /// under the slot guard; the cell is driven OUTSIDE it (a stop joins the
 /// worker, which may sit in a gateway exchange). A retired slot is
 /// skipped: the teardown that emptied it owns the cell's close.
-fn sync_port_forwarding(slot: &ConnectionSlot, pf: &PfCell) {
+fn sync_port_forwarding<C: PumpConnection>(slot: &Slot<C>, pf: &PfCell) {
     let desired = slot
         .lock()
         .ok()
-        .and_then(|guard| guard.as_ref().map(ActiveConnection::latest_state))
+        .and_then(|guard| guard.as_ref().map(C::latest_state))
         .map(|state| state.as_ref().is_some_and(pf_desired));
     if let Some(desired) = desired {
         pf.sync(desired);
@@ -1177,8 +1222,8 @@ fn sync_port_forwarding(slot: &ConnectionSlot, pf: &PfCell) {
 /// Publishes the engine's authoritative state when the bounded queue
 /// dropped pushes (the bot round's P2): `latest_state` stays current
 /// even when the push lane did not.
-fn reconcile_drops(
-    slot: &ConnectionSlot,
+fn reconcile_drops<C: PumpConnection>(
+    slot: &Slot<C>,
     core: &CoreState,
     last: &mut Option<VpnState>,
     watermark: &mut u64,
@@ -1269,7 +1314,7 @@ fn reconcile_drops(
 /// Retires THIS pump's lane entry when the engine died on its own
 /// (the bot round's P2): a reconnect may already have replaced the
 /// lane — only the entry whose connection slot is OURS is retired.
-fn retire_lane(slot: &ConnectionSlot, lane: &std::sync::Weak<Mutex<LaneState>>) {
+fn retire_lane<C>(slot: &Slot<C>, lane: &std::sync::Weak<Mutex<LaneState>>) {
     // Poison recovery matches the lane methods (the refactor
     // pass's P3): silently skipping retirement on a poisoned mutex
     // re-creates the stranded-owner state this function exists to
@@ -1282,10 +1327,9 @@ fn retire_lane(slot: &ConnectionSlot, lane: &std::sync::Weak<Mutex<LaneState>>) 
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Ours only: a reconnect may already have replaced the entry —
     // the ptr_eq read decides WITHOUT a take-and-put-back dance.
-    let ours = lane
-        .active
-        .as_ref()
-        .is_some_and(|active| Arc::ptr_eq(&active.connection, slot));
+    let ours = lane.active.as_ref().is_some_and(|active| {
+        std::ptr::addr_eq(Arc::as_ptr(&active.connection), Arc::as_ptr(slot))
+    });
     if ours {
         lane.active = None;
         lane.owner = None;
@@ -1725,6 +1769,224 @@ mod tests {
         assert!(seen.contains(&release_request(Protocol::Udp)));
         assert_eq!(seen[seen.len() - 2..], [Seen::Cleared, Seen::Retired]);
         assert!(!pf.running());
+    }
+
+    /// The pump's engine-death call sites (the M6 3c track item), driven
+    /// through the REAL pump with a scripted connection: every arm closes
+    /// the NAT-PMP worker WITHOUT a release (the tunnel is gone) and
+    /// BEFORE the engine disconnect.
+    mod pump_arms {
+        use super::*;
+        use crate::port_forward::tests::{FakeEnv, Seen, granted};
+        use protonwire_core::state::EventSinkFn;
+        use protonwire_pf::nat_pmp::Protocol;
+        use protonwire_protocol::engine::{
+            EngineAgentInfo, EngineAgentSettings, EnginePeerRef, EngineTransport,
+        };
+        use protonwire_store::config::SystemConfig;
+        use std::net::{IpAddr, Ipv4Addr};
+        use std::sync::mpsc;
+
+        struct ScriptedConnection {
+            events: mpsc::Receiver<EngineEvent>,
+            latest: Arc<Mutex<Option<EngineVpnState>>>,
+            critical: Arc<Mutex<Vec<EngineEvent>>>,
+            env: Arc<FakeEnv>,
+        }
+
+        impl PumpConnection for ScriptedConnection {
+            fn events(&mut self) -> &mut mpsc::Receiver<EngineEvent> {
+                &mut self.events
+            }
+            fn latest_state(&self) -> Option<EngineVpnState> {
+                self.latest.lock().unwrap().clone()
+            }
+            fn take_critical_events(&self) -> Vec<EngineEvent> {
+                std::mem::take(&mut *self.critical.lock().unwrap())
+            }
+            fn dropped_states(&self) -> u64 {
+                0
+            }
+            fn disconnect(self) {
+                self.env.note(Seen::EngineDisconnected);
+            }
+        }
+
+        /// Connected with port forwarding APPLIED by the agent.
+        fn connected_with_pf() -> EngineVpnState {
+            EngineVpnState {
+                interface_up: true,
+                interface_error: None,
+                connection: EngineConnectionState::Connected {
+                    peer: EnginePeerRef {
+                        peer_id: "GB#1".into(),
+                        entry_ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+                        protocol: EngineTransport::WireGuardUdp,
+                        port: 51820,
+                    },
+                    agent: Some(EngineAgentInfo {
+                        server_exit_v4: None,
+                        server_exit_v6: None,
+                        server_mtu: None,
+                        groups: Vec::new(),
+                        restrictions: Vec::new(),
+                        applied: EngineAgentSettings {
+                            port_forwarding: Some(true),
+                            ..Default::default()
+                        },
+                    }),
+                },
+            }
+        }
+
+        struct Rig {
+            env: Arc<FakeEnv>,
+            pf: PfCell,
+            slot: Slot<ScriptedConnection>,
+            events: Option<mpsc::Sender<EngineEvent>>,
+            critical: Arc<Mutex<Vec<EngineEvent>>>,
+            core: CoreState,
+        }
+
+        /// A scripted connection reporting Connected-with-PF, its pump's
+        /// cell, and a leased worker (the pump started it).
+        fn rig() -> Rig {
+            let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+            let (events, rx) = mpsc::channel();
+            let latest = Arc::new(Mutex::new(Some(connected_with_pf())));
+            let critical = Arc::new(Mutex::new(Vec::new()));
+            let slot = Arc::new(Mutex::new(Some(ScriptedConnection {
+                events: rx,
+                latest,
+                critical: Arc::clone(&critical),
+                env: Arc::clone(&env),
+            })));
+            let core = CoreState::new(
+                "pump-arms",
+                Arc::new(SystemConfig::default()),
+                Arc::new(EventSinkFn(|_| {})),
+            );
+            Rig {
+                pf: crate::port_forward::tests::cell(&env),
+                env,
+                slot,
+                events: Some(events),
+                critical,
+                core,
+            }
+        }
+
+        /// Runs the real pump until it exits. `trigger` fires once the
+        /// pump has started (and published) the worker; it gets the
+        /// engine's event sender and the recovery slot, and returns the
+        /// sender to keep alive (`None`: the engine is dead).
+        fn run_pump(
+            rig: &mut Rig,
+            lane: &std::sync::Weak<Mutex<LaneState>>,
+            trigger: impl FnOnce(
+                mpsc::Sender<EngineEvent>,
+                &Mutex<Vec<EngineEvent>>,
+            ) -> Option<mpsc::Sender<EngineEvent>>,
+        ) {
+            let (_runtime, net) = crate::netctx::test_context();
+            let sender = rig.events.take().expect("events");
+            sender
+                .send(EngineEvent::State(connected_with_pf()))
+                .unwrap();
+            let Rig {
+                env,
+                pf,
+                slot,
+                critical,
+                core,
+                ..
+            } = &*rig;
+            std::thread::scope(|scope| {
+                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf));
+                env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+                let _alive = trigger(sender, critical);
+                pump.join().expect("the pump exits");
+            });
+        }
+
+        /// The closing tail: unpublished, cleared, retired — THEN the
+        /// engine disconnect; no release was ever sent.
+        fn assert_closed_without_release(rig: &Rig) {
+            let seen = rig.env.seen();
+            assert!(
+                !seen
+                    .iter()
+                    .any(|s| matches!(s, Seen::Sent(bytes) if bytes[8..12] == [0, 0, 0, 0])),
+                "no NAT-PMP release on a dead tunnel: {seen:?}"
+            );
+            assert_eq!(
+                seen[seen.len() - 4..],
+                [
+                    Seen::Unpublished,
+                    Seen::Cleared,
+                    Seen::Retired,
+                    Seen::EngineDisconnected
+                ],
+                "the worker closes before the engine disconnect"
+            );
+            assert!(!rig.pf.running());
+            assert!(
+                rig.slot.lock().unwrap().is_none(),
+                "the pump claimed the connection"
+            );
+        }
+
+        #[test]
+        fn engine_death_closes_port_forwarding_without_a_release() {
+            let mut rig = rig();
+            let lane = Arc::new(Mutex::new(LaneState::default()));
+            // The engine dies: its event channel disconnects.
+            run_pump(&mut rig, &Arc::downgrade(&lane), |sender, _| {
+                drop(sender);
+                None
+            });
+            assert_closed_without_release(&rig);
+            assert_eq!(rig.core.state().vpn_state, VpnState::Disconnected);
+        }
+
+        #[test]
+        fn a_delivered_certificate_fatal_closes_port_forwarding_without_a_release() {
+            let mut rig = rig();
+            let lane = Arc::new(Mutex::new(LaneState::default()));
+            run_pump(&mut rig, &Arc::downgrade(&lane), |sender, _| {
+                sender.send(EngineEvent::CertificateFatal).unwrap();
+                Some(sender)
+            });
+            assert_closed_without_release(&rig);
+            assert_eq!(rig.core.state().vpn_state, VpnState::Disconnected);
+        }
+
+        #[test]
+        fn a_retained_certificate_fatal_closes_port_forwarding_without_a_release() {
+            let mut rig = rig();
+            let lane = Arc::new(Mutex::new(LaneState::default()));
+            // Dropped by a full queue: only the recovery slot carries it
+            // (surfaced by the quiet-cadence reconcile).
+            run_pump(&mut rig, &Arc::downgrade(&lane), |sender, critical| {
+                critical.lock().unwrap().push(EngineEvent::CertificateFatal);
+                Some(sender)
+            });
+            assert_closed_without_release(&rig);
+        }
+
+        #[test]
+        fn a_dropped_lane_closes_port_forwarding_without_a_release() {
+            let mut rig = rig();
+            let lane = Arc::new(Mutex::new(LaneState::default()));
+            let weak = Arc::downgrade(&lane);
+            // The lane goes away under a live connection: the quiet
+            // cadence notices and exits, taking the connection along.
+            run_pump(&mut rig, &weak, move |sender, _| {
+                drop(lane);
+                Some(sender)
+            });
+            assert_closed_without_release(&rig);
+        }
     }
 
     /// A RETIRED slot (teardown took the connection) is skipped by the

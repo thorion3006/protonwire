@@ -224,10 +224,11 @@ failure past `--timeout`. Deferred, each to **3c**:
   on the worker's stop; a SIGKILL leaves the last port in the file until
   the next lease or logout. Fix: unpublish for the owner at lane install
   when PF is not requested, and on daemon start for the last-known owner.
+  (Closed: 3c clears on a non-PF connect; 2026-12-05 adds the start
+  sweep over a persisted owner set.)
 - **Engine-death hooks untested.** The `close(false)` calls on engine
   death, fatal certificate refusal and lane drop need an
-  `ActiveConnection` double. (3c: still open — IT-34 covers the
-  tunnel-loss behaviour at the WORKER level, not these lane call sites.)
+  `ActiveConnection` double. (Closed 2026-12-05: `connect::tests::pump_arms` drive the real pump.)
 
 ## Plan amendments (2026-12-04, slice 3c)
 
@@ -239,6 +240,6 @@ failure past `--timeout`. Deferred, each to **3c**:
 `ProductionPfEnv` through `PfCell`). The 3c gate made the base's tmpfs
 proof descriptor-bound (O_PATH + mount ID), hardened the no-`openat2`
 fallback the same way, and silenced an abandoned worker's late side
-effects. Still open: the engine-death call-site tests and a
-daemon-start stale-file sweep. Parity: `options.port-forwarding`
+effects. The engine-death call-site tests, the daemon-start stale-file sweep and
+the `it_m4_exit` repair followed on 2026-12-05 (review log). Parity: `options.port-forwarding`
 → `implemented` with the reachability caveat recorded in the review log.
