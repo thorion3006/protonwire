@@ -307,8 +307,8 @@ pub struct SecretSuppressFilter {
 ///   UID at exactly the levels a floor cap keeps — so no floor suffices.
 /// - `muon::client` — session keys (`client/mod.rs:621`).
 ///
-/// pvpnclient 3.0.3 traces the fork selector and the whole cookie jar
-/// (`supervisor/localagent.rs:422`); the cap is at crate granularity
+/// pvpnclient traces the fork selector and the whole cookie jar
+/// (`supervisor/localagent.rs:360` at 6.0.0; `:422` at 3.0.3); the cap is at crate granularity
 /// because the leaking module sits behind a private `mod pvpnclient`
 /// (full target `pvpnclient::pvpnclient::supervisor::localagent`),
 /// brittle to name exactly.
@@ -328,7 +328,7 @@ pub struct SecretSuppressFilter {
 ///   value scrubbing (peer-derived values must never enter the
 ///   registry), so before-formatting suppression is the only control;
 ///   the subtree's diagnostics are the price of closing the class.
-const MODULE_CAPS: [(&str, Level); 8] = [
+const MODULE_CAPS: [(&str, Level); 9] = [
     ("muon::auth::login", Level::WARN),
     ("muon::auth::from_fork", Level::WARN),
     ("muon::store", Level::WARN),
@@ -350,6 +350,12 @@ const MODULE_CAPS: [(&str, Level); 8] = [
     // `info!(%err)` shape (:282).
     ("muon::doh", Level::INFO),
     ("pvpnclient", Level::DEBUG),
+    // pvpnclient 6.0.0's out-of-tunnel SOCKS proxy logs destination IPs
+    // and hostnames at INFO (handler.rs:70/:78, os.rs:30/:37/:46) and
+    // WARN (alternative_routing/handler.rs:99/:107) — FR-121 forbids
+    // full addresses. The engine always denies its clients, so it
+    // should stay silent anyway; this is the trap guard.
+    ("proton_vpn_socks_proxy", Level::ERROR),
 ];
 
 /// Targets dropped ENTIRELY — every event, every level, every build.
@@ -1108,6 +1114,21 @@ mod suppression_policy_tests {
         ));
         // Debug survives: the cap drops exactly the leaking level.
         assert!(f.allows("pvpnclient::supervisor::localagent", &Level::DEBUG));
+    }
+
+    /// pvpnclient 6.0.0's out-of-tunnel SOCKS proxy crate logs
+    /// destination IPs and hostnames at INFO (`connecting to {addr}`,
+    /// `resolving {name}`) and WARN (`addr=?…`) — FR-121 forbids full
+    /// addresses, so only ERROR survives.
+    #[test]
+    fn socks_proxy_is_capped_at_error_in_every_build() {
+        for release in [false, true] {
+            let f = SecretSuppressFilter::for_build(release);
+            for level in [Level::TRACE, Level::DEBUG, Level::INFO, Level::WARN] {
+                assert!(!f.allows("proton_vpn_socks_proxy::server::handler", &level));
+            }
+            assert!(f.allows("proton_vpn_socks_proxy::server::handler", &Level::ERROR));
+        }
     }
 
     /// S4's real-muon canary arm found two transport-layer disclosure
