@@ -10,6 +10,7 @@
 //! saturated or un-surveyable host fails the daemon at boot, not at
 //! the first connect.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use protonwire_net::dns::DnsConfig;
@@ -17,6 +18,95 @@ use protonwire_net::kill_switch::GenerationId;
 use protonwire_net::mark::MarkError;
 use protonwire_net::route_drift::Ipv6Desired;
 use protonwire_net::route_txn::RtnetlinkExecutor;
+use protonwire_store::StateStore;
+
+/// The kill-switch OWNERSHIP RECORD: the generation of the table the
+/// daemon last installed and has not removed — the persisted prior
+/// that `kill_switch::decide_live` proves a live marker against
+/// (FR-59's ownership proof; a marker the record does not name stays
+/// a lookalike). A `permanent` switch (FR-63) outlives the session
+/// that armed it, so the record is held HERE, independent of any
+/// lane entry, and mirrored to the daemon's state file so it also
+/// survives a daemon restart: without it every composition after
+/// the first permanent teardown supplied no prior and refused its
+/// own preserved table (the bot round's P1).
+///
+/// A state-file failure never blocks the lane: a failed load starts
+/// with NO record (fail closed — a live table then refuses as a
+/// lookalike and the switch stays armed), a failed save keeps the
+/// in-memory record and is logged.
+pub struct KillSwitchRecord {
+    installed: Mutex<Option<GenerationId>>,
+    store: Option<StateStore>,
+}
+
+impl KillSwitchRecord {
+    /// Loads the record from `store` (`None` = in-memory only).
+    pub fn load(store: Option<StateStore>) -> Self {
+        let installed = store.as_ref().and_then(|store| match store.load() {
+            Ok(state) => state.kill_switch_generation.map(GenerationId),
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    path = %store.path().display(),
+                    "the kill-switch record could not be loaded — starting with none \
+                     (a preserved switch refuses as a lookalike until removed)"
+                );
+                None
+            }
+        });
+        Self {
+            installed: Mutex::new(installed),
+            store,
+        }
+    }
+
+    /// The generation on record (the next apply's persisted prior).
+    pub fn installed(&self) -> Option<GenerationId> {
+        *self
+            .installed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A switch at `generation` is now live and ours.
+    pub fn record_installed(&self, generation: GenerationId) {
+        self.set(Some(generation));
+    }
+
+    /// The switch at `generation` was removed. A record that already
+    /// names ANOTHER generation is left alone (only the table we
+    /// proved gone comes off the record).
+    pub fn record_removed(&self, generation: GenerationId) {
+        if self.installed() == Some(generation) {
+            self.set(None);
+        }
+    }
+
+    fn set(&self, value: Option<GenerationId>) {
+        let mut installed = self
+            .installed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *installed == value {
+            return;
+        }
+        *installed = value;
+        let Some(store) = &self.store else { return };
+        // Read-modify-write: the state document carries other fields.
+        let result = store.load().and_then(|mut state| {
+            state.kill_switch_generation = value.map(|generation| generation.0);
+            store.save(&state)
+        });
+        if let Err(error) = result {
+            tracing::error!(
+                %error,
+                path = %store.path().display(),
+                "the kill-switch record could not be persisted (kept in memory)"
+            );
+        }
+    }
+}
 
 /// Why startup refused: no safe mark exists on this host, or the
 /// surveys needed to prove it cannot run.
@@ -62,18 +152,25 @@ pub struct NetContext {
     /// reconnect teardown, engine-fatal cleanup, and daemon drain
     /// until an explicit authorized disable (the bot round's P1).
     pub permanent_kill_switch: bool,
+    /// The kill-switch ownership record (the persisted prior every
+    /// apply proves the live table against) — held per DAEMON, not
+    /// per session: a permanent switch outlives its session.
+    pub kill_switch: KillSwitchRecord,
     generation: AtomicU32,
 }
 
 impl NetContext {
     /// STARTUP: spawn the netlink connection on `runtime`, allocate
-    /// the mark against the live world, survey the uplink.
+    /// the mark against the live world, survey the uplink, and load
+    /// the kill-switch ownership record from `state` (the daemon's
+    /// state file; `None` keeps the record in memory only).
     pub fn startup(
         runtime: tokio::runtime::Handle,
         tun_ifname: String,
         dns: DnsConfig,
         ipv6: Ipv6Desired,
         permanent_kill_switch: bool,
+        state: Option<StateStore>,
     ) -> Result<Self, NetStartupError> {
         // Everything netlink runs INSIDE one block_on: the
         // connection constructor itself needs an active reactor at
@@ -89,6 +186,8 @@ impl NetContext {
             Ok::<_, NetStartupError>((mark, uplink, handle))
         })?;
         let rt_tables = std::fs::read_to_string("/etc/iproute2/rt_tables").unwrap_or_default();
+        let kill_switch = KillSwitchRecord::load(state);
+        let generation = AtomicU32::new(first_generation(kill_switch.installed()));
         Ok(Self {
             mark,
             handle,
@@ -99,17 +198,26 @@ impl NetContext {
             ipv6,
             uplink_ifname,
             permanent_kill_switch,
-            generation: AtomicU32::new(1),
+            kill_switch,
+            generation,
         })
     }
 
     /// The next kill-switch generation: 1, 2, 3, … per daemon
-    /// process (the persisted-record integration is the state-file
-    /// lane's; the switch's own live-marker discipline governs
-    /// replacement either way).
+    /// process — or, when a preserved switch is on record, counting
+    /// on PAST its generation (a restarted daemon never re-mints the
+    /// marker of the table it is about to replace).
     pub fn next_generation(&self) -> GenerationId {
         GenerationId(self.generation.fetch_add(1, Ordering::SeqCst).into())
     }
+}
+
+/// The generation counter's start: one past the recorded generation
+/// (wrapping back to 1 past the counter's range), else 1.
+fn first_generation(recorded: Option<GenerationId>) -> u32 {
+    recorded
+        .and_then(|GenerationId(generation)| u32::try_from(generation.checked_add(1)?).ok())
+        .unwrap_or(1)
 }
 
 /// The interface index for `name`, via the link dump — the same
@@ -288,39 +396,134 @@ pub async fn detect_uplink(handle: &rtnetlink::Handle) -> Option<String> {
     None
 }
 
+/// A netlink-free test context (no startup surveys): the record and
+/// the generation counter seed exactly as `startup` seeds them.
+#[cfg(test)]
+pub(crate) fn test_context(
+    runtime: &tokio::runtime::Runtime,
+    permanent_kill_switch: bool,
+    state: Option<StateStore>,
+) -> NetContext {
+    // The rtnetlink handle needs a reactor even to CONSTRUCT — the
+    // caller's runtime supplies one and stays alive for the
+    // context's lifetime (its handle is a field).
+    let handle = runtime.block_on(async { rtnetlink::new_connection().expect("netlink").1 });
+    let kill_switch = KillSwitchRecord::load(state);
+    let generation = AtomicU32::new(first_generation(kill_switch.installed()));
+    NetContext {
+        mark: 0x0010_0001,
+        handle,
+        runtime: runtime.handle().clone(),
+        tun_ifname: "pw-test0".to_owned(),
+        rt_tables: String::new(),
+        dns: DnsConfig {
+            mode: protonwire_net::dns::DnsMode::None,
+            servers: vec![],
+            routing: protonwire_net::dns::DnsRouting::ThroughVpn,
+        },
+        ipv6: Ipv6Desired::Blocked,
+        uplink_ifname: None,
+        permanent_kill_switch,
+        kill_switch,
+        generation,
+    }
+}
+
+/// A fresh per-test state file under the temp dir (no tempfile dev
+/// dependency in this crate): `tag` keeps concurrent tests apart.
+#[cfg(test)]
+pub(crate) fn test_state_store(tag: &str) -> StateStore {
+    let dir = std::env::temp_dir().join(format!("pw-netctx-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    StateStore::new(dir.join("state.json"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn generations_advance_from_one() {
-        // The rtnetlink handle needs a reactor even to CONSTRUCT —
-        // a throwaway current-thread runtime supplies one and stays
-        // alive for the context's lifetime (its handle is a field).
-        let runtime = tokio::runtime::Builder::new_current_thread()
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("test runtime");
-        let handle = runtime.block_on(async { rtnetlink::new_connection().expect("netlink").1 });
-        let context = NetContext {
-            mark: 0x0010_0001,
-            handle,
-            runtime: runtime.handle().clone(),
-            tun_ifname: "pw-test0".to_owned(),
-            rt_tables: String::new(),
-            dns: DnsConfig {
-                mode: protonwire_net::dns::DnsMode::None,
-                servers: vec![],
-                routing: protonwire_net::dns::DnsRouting::ThroughVpn,
-            },
-            ipv6: Ipv6Desired::Blocked,
-            uplink_ifname: None,
-            permanent_kill_switch: false,
-            generation: AtomicU32::new(1),
-        };
+            .expect("test runtime")
+    }
+
+    #[test]
+    fn generations_advance_from_one() {
+        let runtime = runtime();
+        let context = test_context(&runtime, false, None);
         assert_eq!(context.next_generation(), GenerationId(1));
         assert_eq!(context.next_generation(), GenerationId(2));
         assert_eq!(context.next_generation(), GenerationId(3));
+    }
+
+    /// The record survives a daemon RESTART through the state file:
+    /// a fresh context over the same file names the preserved table's
+    /// generation as its prior (the live marker proves against it),
+    /// and its counter starts PAST that generation.
+    #[test]
+    fn the_kill_switch_record_survives_a_restart() {
+        let store = test_state_store("restart");
+        let runtime = runtime();
+        let first = test_context(&runtime, true, Some(store.clone()));
+        assert_eq!(first.kill_switch.installed(), None);
+        let generation = first.next_generation();
+        first.kill_switch.record_installed(generation);
+        drop(first);
+
+        let restarted = test_context(&runtime, true, Some(store.clone()));
+        assert_eq!(restarted.kill_switch.installed(), Some(generation));
+        assert_eq!(
+            protonwire_net::kill_switch::decide_live(
+                Some(&[generation]),
+                restarted.kill_switch.installed()
+            ),
+            protonwire_net::kill_switch::ApplyDecision::ReplaceOwned(generation),
+            "the preserved table is ours after a restart"
+        );
+        assert_ne!(
+            restarted.next_generation(),
+            generation,
+            "a restarted daemon never re-mints the recorded marker"
+        );
+        let _ = std::fs::remove_dir_all(store.path().parent().expect("dir"));
+    }
+
+    /// Only the removed generation comes off the record; a removal
+    /// clears the persisted copy too.
+    #[test]
+    fn record_removed_clears_only_the_named_generation() {
+        let store = test_state_store("removed");
+        let record = KillSwitchRecord::load(Some(store.clone()));
+        record.record_installed(GenerationId(4));
+        record.record_removed(GenerationId(3));
+        assert_eq!(record.installed(), Some(GenerationId(4)));
+        record.record_removed(GenerationId(4));
+        assert_eq!(record.installed(), None);
+        assert_eq!(store.load().expect("state").kill_switch_generation, None);
+        let _ = std::fs::remove_dir_all(store.path().parent().expect("dir"));
+    }
+
+    /// An unreadable state file never blocks startup: no record
+    /// (fail closed — a live table then refuses as a lookalike).
+    #[test]
+    fn a_corrupt_state_file_loads_no_record() {
+        let store = test_state_store("corrupt");
+        std::fs::create_dir_all(store.path().parent().expect("dir")).expect("dir");
+        std::fs::write(store.path(), b"{ not json").expect("write");
+        assert_eq!(
+            KillSwitchRecord::load(Some(store.clone())).installed(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(store.path().parent().expect("dir"));
+    }
+
+    #[test]
+    fn the_counter_starts_past_the_record() {
+        assert_eq!(first_generation(None), 1);
+        assert_eq!(first_generation(Some(GenerationId(7))), 8);
+        assert_eq!(first_generation(Some(GenerationId(u64::from(u32::MAX)))), 1);
     }
 
     /// `NetOpError` is the executor's string error — the context

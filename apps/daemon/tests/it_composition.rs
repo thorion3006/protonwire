@@ -305,6 +305,7 @@ fn it32_the_lane_composes_engine_and_net_session() {
         },
         Ipv6Desired::Blocked,
         false, // the IT tears down non-permanently
+        None,  // the ownership record stays in memory
     )
     .expect("the net context starts (mark allocated)");
     assert_ne!(net.mark, 0);
