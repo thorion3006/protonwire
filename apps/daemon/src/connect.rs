@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use protonwire_core::state::DaemonCore as CoreState;
 use protonwire_frontend_api::VpnState;
-use protonwire_net::kill_switch::KillSwitchPolicy;
+use protonwire_net::kill_switch::{GenerationId, KillSwitchPolicy};
 pub use protonwire_net::session::SessionError;
 use protonwire_net::session::{self, SessionState};
 use protonwire_protocol::engine::{
@@ -164,7 +164,7 @@ fn finish_tear(
 fn revert_session(net: &NetContext, state: Option<&SessionState>, if_name: &str) {
     let Some(state) = state else { return };
     let mut executor = protonwire_net::route_txn::RtnetlinkExecutor::new(net.handle.clone());
-    if let Err(error) = net.runtime.block_on(session::disconnect(
+    let result = net.runtime.block_on(session::disconnect(
         &mut executor,
         state,
         if_name,
@@ -178,8 +178,70 @@ fn revert_session(net: &NetContext, state: Option<&SessionState>, if_name: &str)
         // LOOKALIKE and REFUSES, leaving the switch armed on every
         // normal disconnect.
         Some(state.generation),
-    )) {
+    ));
+    if let Err(error) = &result {
         tracing::error!(%error, if_name, "the net session revert failed (best-effort teardown)");
+    }
+    settle_revert(net, state.generation, result.is_ok());
+}
+
+/// The session's connect inputs from the daemon's net context. The
+/// PRIOR is the daemon's kill-switch record (the bot round's P1): a
+/// permanent switch outlives the session that armed it — and the
+/// daemon process — so the next apply must prove the preserved
+/// table's marker against the record, never against `None` (which
+/// decide_live reads as a lookalike and refuses).
+fn session_inputs(
+    net: &NetContext,
+    tun_ifindex: u32,
+    uplink_ifname: String,
+) -> session::ConnectInputs {
+    session::ConnectInputs {
+        tun_ifindex,
+        tun_ifname: net.tun_ifname.clone(),
+        uplink_ifname,
+        bypass_mark: net.mark,
+        ipv6: net.ipv6,
+        dns: net.dns.clone(),
+        generation: net.next_generation(),
+        prior_generation: net.kill_switch.installed(),
+        persisted_tables: None, // (live-marker discipline governs)
+    }
+}
+
+/// Settles the kill-switch record after a composition that minted
+/// `generation`. A composed session armed the switch at
+/// `generation`. A POST-APPLY validation refusal (FR-64/65) means the
+/// atomic batch already committed — the live table carries
+/// `generation`, and only that record lets the next apply replace
+/// it. Every other failure either never reached the batch (the table,
+/// if any, still carries the prior) or rolled `generation` back off
+/// (route/DNS phases: a stale prior over NO table is a fresh apply),
+/// so the record stands. (apply's PRE-send Validation refusals — a
+/// zero mark, an unusable LAN permit — are unreachable here: the
+/// mark is the startup allocation and the lane passes no permits.)
+fn settle_compose(
+    net: &NetContext,
+    generation: GenerationId,
+    result: &Result<SessionState, SessionError>,
+) {
+    use protonwire_net::kill_switch::KillSwitchError;
+    match result {
+        Ok(_) | Err(SessionError::KillSwitch(KillSwitchError::Validation(_))) => {
+            net.kill_switch.record_installed(generation);
+        }
+        Err(_) => {}
+    }
+}
+
+/// Settles the kill-switch record after a session revert of the
+/// switch at `generation`: only a SUCCESSFUL non-permanent revert
+/// removed it. A permanent revert keeps the table (and so the
+/// record); a failed revert may have stopped before the switch came
+/// off, so the record stays — the next apply replaces it as ours.
+fn settle_revert(net: &NetContext, generation: GenerationId, reverted: bool) {
+    if reverted && !net.permanent_kill_switch {
+        net.kill_switch.record_removed(generation);
     }
 }
 
@@ -568,31 +630,21 @@ impl ConnectionLane {
                 SessionError::Plan("no default route — no uplink for the kill switch".to_owned())
             })?;
         let mut executor = protonwire_net::route_txn::RtnetlinkExecutor::new(net.handle.clone());
-        let inputs = session::ConnectInputs {
-            tun_ifindex,
-            tun_ifname: net.tun_ifname.clone(),
-            uplink_ifname,
-            bypass_mark: net.mark,
-            ipv6: net.ipv6,
-            dns: net.dns.clone(),
-            generation: net.next_generation(),
-            prior_generation: None, // the persisted-record lane's
-            persisted_tables: None, // (live-marker discipline governs)
-        };
+        let inputs = session_inputs(net, tun_ifindex, uplink_ifname);
         let policy = KillSwitchPolicy {
             tun_ifindex,
             allow_dhcp_v4: true, // lease renewal while the tunnel establishes
             lan_permits: Vec::new(),
             bypass_mark: net.mark,
         };
-        net.runtime
-            .block_on(session::connect(
-                &mut executor,
-                &net.rt_tables,
-                &inputs,
-                &policy,
-            ))
-            .map_err(Into::into)
+        let result = net.runtime.block_on(session::connect(
+            &mut executor,
+            &net.rt_tables,
+            &inputs,
+            &policy,
+        ));
+        settle_compose(net, inputs.generation, &result);
+        result.map_err(Into::into)
     }
 
     /// Tears the active connection down. Only the owner (a disconnect
@@ -1199,6 +1251,126 @@ mod tests {
         );
         // The replacement's slot never claimed: cleanup its thread.
         drop(replacement_slot);
+    }
+
+    fn session_state(generation: GenerationId) -> SessionState {
+        SessionState {
+            plan: protonwire_net::tables::plan_tables(&Default::default()),
+            installed_ops: Vec::new(),
+            dns_evidence: None,
+            dns_backend: protonwire_net::dns::DnsBackend::ResolvConf,
+            dns_mutated: false,
+            generation,
+        }
+    }
+
+    /// A failed composition: a POST-apply validation refusal left the
+    /// new table live (the atomic batch committed) — it goes on the
+    /// record; any other failure leaves the record as it was.
+    #[test]
+    fn a_failed_composition_records_only_a_committed_switch() {
+        use protonwire_net::kill_switch::KillSwitchError;
+        let runtime = test_runtime();
+        let net = crate::netctx::test_context(&runtime, true, None);
+        let kept = net.next_generation();
+        net.kill_switch.record_installed(kept);
+        let refused = net.next_generation();
+        settle_compose(
+            &net,
+            refused,
+            &Err(SessionError::KillSwitch(KillSwitchError::Lookalike)),
+        );
+        settle_compose(&net, refused, &Err(SessionError::Plan("no uplink".into())));
+        assert_eq!(net.kill_switch.installed(), Some(kept));
+        let committed = net.next_generation();
+        settle_compose(
+            &net,
+            committed,
+            &Err(SessionError::KillSwitch(KillSwitchError::Validation(
+                "probe".into(),
+            ))),
+        );
+        assert_eq!(net.kill_switch.installed(), Some(committed));
+    }
+
+    fn test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+    }
+
+    /// The bot round's P1: with `permanent`, the first teardown KEEPS
+    /// the switch — and every LATER composition must still prove that
+    /// preserved table as ours. The composition's prior is the
+    /// daemon's record, not the (gone) session's: a None prior read
+    /// the preserved marker as a lookalike and refused every connect
+    /// after the first, traffic blocked for good.
+    #[test]
+    fn a_permanent_switch_stays_replaceable_after_its_session_ends() {
+        use protonwire_net::kill_switch::{ApplyDecision, decide_live};
+        let runtime = test_runtime();
+        let net = crate::netctx::test_context(&runtime, true, None);
+        // Connect #1: a fresh install (no table, no record).
+        let first = session_inputs(&net, 7, "uplink0".to_owned());
+        assert_eq!(first.prior_generation, None);
+        settle_compose(&net, first.generation, &Ok(session_state(first.generation)));
+        // Teardown in PERMANENT mode: the revert keeps the table.
+        settle_revert(&net, first.generation, true);
+        // Connect #2 (the owner reconnects, or a new connect): the
+        // preserved table carries connect #1's marker.
+        let second = session_inputs(&net, 7, "uplink0".to_owned());
+        assert_eq!(
+            second.prior_generation,
+            Some(first.generation),
+            "the preserved table's generation is the next prior"
+        );
+        assert_eq!(
+            decide_live(Some(&[first.generation]), second.prior_generation),
+            ApplyDecision::ReplaceOwned(first.generation),
+            "the preserved switch is replaced, never refused as a lookalike"
+        );
+        assert_ne!(second.generation, first.generation);
+    }
+
+    /// Non-permanent: a successful revert REMOVED the switch, so the
+    /// record clears (a later table with that marker is not ours);
+    /// a FAILED revert may have left it, so the record stays.
+    #[test]
+    fn the_record_follows_the_revert_outcome() {
+        let runtime = test_runtime();
+        let net = crate::netctx::test_context(&runtime, false, None);
+        let generation = net.next_generation();
+        net.kill_switch.record_installed(generation);
+        settle_revert(&net, generation, false);
+        assert_eq!(
+            net.kill_switch.installed(),
+            Some(generation),
+            "a failed revert may have left the switch — the record stays"
+        );
+        settle_revert(&net, generation, true);
+        assert_eq!(
+            net.kill_switch.installed(),
+            None,
+            "a removed switch comes off the record"
+        );
+    }
+
+    /// Across a DAEMON RESTART: the record is persisted, so the first
+    /// composition of a new process proves the preserved table.
+    #[test]
+    fn a_permanent_switch_stays_replaceable_across_a_restart() {
+        let store = crate::netctx::test_state_store("connect-restart");
+        let runtime = test_runtime();
+        let before = crate::netctx::test_context(&runtime, true, Some(store.clone()));
+        let installed = session_inputs(&before, 7, "uplink0".to_owned()).generation;
+        before.kill_switch.record_installed(installed);
+        settle_revert(&before, installed, true);
+        drop(before);
+        let after = crate::netctx::test_context(&runtime, true, Some(store.clone()));
+        let inputs = session_inputs(&after, 7, "uplink0".to_owned());
+        assert_eq!(inputs.prior_generation, Some(installed));
+        let _ = std::fs::remove_dir_all(store.path().parent().expect("dir"));
     }
 
     #[test]

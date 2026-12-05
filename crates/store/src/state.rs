@@ -20,6 +20,14 @@ pub struct StateFile {
     pub schema_version: u32,
     /// The owner of the active or most recent connection attempt, if any.
     pub active_owner: Option<OwnerRecord>,
+    /// The generation of the kill-switch table the daemon last
+    /// INSTALLED and has not removed: the ownership record
+    /// `kill_switch::decide_live` proves a live marker against. A
+    /// permanent-mode switch outlives its session AND the daemon
+    /// process; without this record the next composition reads its
+    /// own preserved table as a lookalike and refuses (FR-59/FR-63).
+    /// `None` when no switch of ours is on record.
+    pub kill_switch_generation: Option<u64>,
 }
 
 /// Who owns the active connection.
@@ -132,15 +140,28 @@ mod tests {
                 uid: 1000,
                 since_unix: 1770000000,
             }),
+            kill_switch_generation: Some(5),
         };
         store.save(&state).unwrap();
         assert_eq!(store.load().unwrap().schema_version, 1);
         assert_eq!(store.load().unwrap().active_owner.unwrap().uid, 1000);
+        assert_eq!(store.load().unwrap().kill_switch_generation, Some(5));
         // No temp file left behind.
         let entries = std::fs::read_dir(dir.path().join("nested"))
             .unwrap()
             .count();
         assert_eq!(entries, 1);
+    }
+
+    /// A document written before the kill-switch record existed (no
+    /// `kill_switch_generation` key) still loads, as `None`.
+    #[test]
+    fn a_document_without_the_kill_switch_record_loads_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, br#"{"schema_version":1,"active_owner":null}"#).unwrap();
+        let loaded = StateStore::new(&path).load().unwrap();
+        assert_eq!(loaded.kill_switch_generation, None);
     }
 
     #[test]
@@ -181,6 +202,7 @@ mod concurrent_save_tests {
                             uid: 1000 + t as u32,
                             since_unix: 1_770_000_000 + i as u64,
                         }),
+                        kill_switch_generation: None,
                     };
                     store
                         .save(&state)

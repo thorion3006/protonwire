@@ -401,6 +401,10 @@ fn wire_production_lane(
         // explicit authorized disable — the policy rides the context
         // into every session::disconnect (the bot round's P1).
         config.features.kill_switch == protonwire_store::config::KillSwitchMode::Permanent,
+        // The kill-switch ownership record rides the state file: a
+        // permanent switch outlives the daemon process, and the next
+        // process must prove the preserved table as its own.
+        Some(protonwire_store::StateStore::new(paths.state_file.clone())),
     )
     .map_err(|e| format!("net context: {e}"))?;
     let lane = ConnectionLane::new(
