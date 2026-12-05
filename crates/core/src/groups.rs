@@ -147,7 +147,7 @@ impl ConnectionType {
 /// A group's catalog-declared ranking policy (the connection-groups
 /// contract's `ranking_policies` vocabulary). These are the CATALOG's
 /// names; [`crate::selection::RankingPolicy`] is the executable form
-/// [`resolve_group`](fn.resolve_group.html) maps them onto.
+/// [`resolve_group`] maps them onto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupRankingPolicy {
     /// Opaque catalog `Score` ascending — official Fastest semantics.
@@ -283,7 +283,7 @@ pub fn all_groups() -> &'static [GroupEntry] {
 
 /// Looks one group up by stable namespaced ID. Unknown IDs are
 /// `None` — the typed never-fallback refusal for CONNECT paths lives
-/// at [`resolve_group`](fn.resolve_group.html).
+/// at [`resolve_group`].
 pub fn group(id: &str) -> Option<&'static GroupEntry> {
     registry::REGISTRY.iter().find(|entry| entry.id == id)
 }
