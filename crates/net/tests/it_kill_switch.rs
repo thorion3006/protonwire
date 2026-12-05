@@ -187,6 +187,11 @@ fn it_kill_switch() {
     .expect("owned replace validates — the live marker matches the persisted prior");
     kill_switch::validate(&changed, GenerationId(2)).expect("generation 2 validated");
     kill_switch::enforcement_probe(UPLINK_STANDIN).expect("still enforced after the replace");
+    assert_eq!(
+        kill_switch::live_generation().expect("live marker read"),
+        Some(GenerationId(2)),
+        "the live marker is the replacing generation — a failed compose reads it to learn whether its batch committed"
+    );
 
     // 4b. A WRONG prior record refuses: the marker on the wire is
     //     generation 2; claiming 1 must not own the table (names are
@@ -203,6 +208,11 @@ fn it_kill_switch() {
 
     // 5. OWNED REMOVE with the matching prior: clean; nothing left.
     kill_switch::remove(Some(GenerationId(2))).expect("owned removal");
+    assert_eq!(
+        kill_switch::live_generation().expect("live marker read"),
+        None,
+        "no table, no live generation"
+    );
 
     // 6. THE LOOKALIKE: a foreign `protonwire` table (no marker) —
     //    apply REFUSES, fails closed, and the foreign table is
@@ -214,6 +224,11 @@ fn it_kill_switch() {
     let refusal = kill_switch::apply(TUN_STANDIN, UPLINK_STANDIN, &policy, GenerationId(3), None)
         .expect_err("a table without our marker is a lookalike");
     assert!(matches!(refusal, KillSwitchError::Lookalike), "{refusal:?}");
+    assert_eq!(
+        kill_switch::live_generation().expect("live marker read"),
+        None,
+        "a marker-less lookalike has no live generation — never adopted"
+    );
     // Intact: still present, and still marker-less (our apply would
     // have added a marker chain and an output chain).
     let present = rustables::list_tables()

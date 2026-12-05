@@ -531,6 +531,26 @@ pub fn enforcement_probe(uplink_ifname: &str) -> Result<(), KillSwitchError> {
     }
 }
 
+/// The generation of the live `protonwire` table's marker — `None`
+/// when no table exists or it carries no single marker (a lookalike
+/// shape). Read-only: callers use it to learn whether a FAILED apply
+/// had already committed their batch (validate()/enforcement_probe()
+/// run after `batch.send()`), never to adopt a table they did not
+/// mint.
+pub fn live_generation() -> Result<Option<GenerationId>, KillSwitchError> {
+    let named = tables_named_us()?;
+    if named.len() > 1 {
+        return Err(KillSwitchError::Lookalike);
+    }
+    let Some(table) = named.into_iter().next() else {
+        return Ok(None);
+    };
+    Ok(match marker_generations(&table)?.as_slice() {
+        [marker] => Some(*marker),
+        _ => None,
+    })
+}
+
 /// Remove the kill switch — ONLY our table (marker-proven); a
 /// lookalike refuses as always.
 pub fn remove(persisted_prior: Option<GenerationId>) -> Result<(), KillSwitchError> {
