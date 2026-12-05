@@ -14,18 +14,20 @@ jobs:
   fmt:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: rustfmt
       - run: cargo fmt --all --check
 
   clippy:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@v2
       # Default members exclude the GUI (needs webkit system libraries;
@@ -35,8 +37,10 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
       # --locked fails the job if Cargo.lock is missing or would change,
       # enforcing the single committed root lockfile (PRD FR-127A).
@@ -45,8 +49,10 @@ jobs:
   netns-it:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
       # Netns-gated integration tests (NFR-31, IT-1 today, the M5 net
       # suite next): `cargo xtask netns-it` runs each gated target via
@@ -59,8 +65,11 @@ jobs:
   msrv:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.97.1
+      # rust-toolchain.toml outranks the action's `rustup default`;
+      # RUSTUP_TOOLCHAIN outranks the file, so the floor is really checked.
+      - run: echo RUSTUP_TOOLCHAIN=1.97.1 >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       # Floor = lowest VERIFIED toolchain (PRD NFR-42's 1.85 minimum is not
       # reachable: Proton registry crates need ~1.94+; 1.85/1.88/1.89/1.90/
@@ -71,8 +80,10 @@ jobs:
   xtask:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
       # Parity manifest + connection-group catalog + M49 snapshot +
       # dependency-graph + generated-schema validation (T-19, T-23, T-28,
@@ -82,7 +93,7 @@ jobs:
   audit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -98,8 +109,10 @@ jobs:
   doc:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --no-deps --document-private-items
         env:
@@ -108,9 +121,10 @@ jobs:
   gui:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install webkit2gtk and GTK system libraries

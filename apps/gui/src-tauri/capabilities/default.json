@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Milestone 1 baseline: window control only; every product operation goes through the typed daemon_state command.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:path:deny-resolve-external-bin"]
 }

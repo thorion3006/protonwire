@@ -99,7 +99,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # nonce makes RANDOM nonces safe without a counter.
 libc = "0.2" # in-graph via nix (its own dep); O_NOFOLLOW/ELOOP only
 chacha20poly1305 = "0.10"
-getrandom = "0.3" # already in-graph (ring/muon paths); OS randomness
+getrandom = "0.4" # already in-graph (rand 0.10 via protun/proton-boringtun); OS randomness
 # The EXACT predicate protun applies to server_name (rustls-pki-types
 # 1.15, in-graph via rustls — zero new copies): validating here keeps
 # an unparseable catalog Domain a typed refusal instead of protun's
@@ -109,7 +109,7 @@ rustls-pki-types = "1"
 # --- System ---------------------------------------------------------------
 # `poll` backs the ipc tests' deterministic readability checks (WO-R4).
 # `net` backs if_nametoindex in the netns-gated integration tests (IT-1).
-nix = { version = "0.31", features = ["socket", "user", "fs", "signal", "poll", "net"] } # re-exports its libc (in-graph)
+nix = { version = "0.32", features = ["socket", "user", "fs", "signal", "poll", "net"] } # re-exports its libc (in-graph)
 zeroize = "1"
 
 # --- Credential secret storage (M2 S5c spike; docs/spike-2026-08.md §S5c) --
@@ -150,7 +150,7 @@ protonwire-pf = { path = "crates/port-forwarding", version = "0.1.0" }
 protonwire-store = { path = "crates/store", version = "0.1.0" }
 proton-boringtun = { version = "=4.9.0", registry = "proton" } # the v3.0.5 train: pvpnclient 4.4.1 requires ^4 (4.x dropped the old `std` feature; default features carry it); the M4 exit IT's mocked peer. PROTON_TRAIN in xtask/src/deps.rs
 
-rtnetlink = "0.23"
+rtnetlink = "0.24"
 tokio = { version = "1", features = ["rt", "macros"] }
 futures-util = "0.3" # in-graph via rtnetlink; stream consumption in the executor + ITs
 rustables = "0.9.0"
