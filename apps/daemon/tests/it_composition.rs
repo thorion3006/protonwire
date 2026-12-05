@@ -57,7 +57,8 @@ impl log::Log for StderrLogger {
 static INSTALL_LOGGER: std::sync::Once = std::sync::Once::new();
 
 /// The peer-side answer to the engine's CONNECTION PROBE (protun
-/// v3.0.5 pings through the tunnel; Connected waits for the echo):
+/// pings through the tunnel since v3.0.5 — the current pin is v4.0.1;
+/// Connected waits for the echo):
 /// an IPv4 ICMP echo REQUEST becomes its REPLY — type 0, addresses
 /// swapped, both checksums recomputed. `None` for anything else.
 fn icmp_echo_reply(packet: &[u8]) -> Option<Vec<u8>> {
@@ -176,7 +177,7 @@ fn spawn_mocked_peer(stop: Arc<AtomicBool>) -> (String, std::net::SocketAddr) {
             last_peer = Some(peer);
             // The connection probe: decapsulated IP packets that are
             // ICMP echo requests get their REPLY encapsulated back —
-            // Connected waits for it (protun v3.0.5).
+            // Connected waits for it (protun v3.0.5+; pin v4.0.1).
             if let proton_boringtun::noise::TunnResult::WriteToTunnelV4(packet, _addr) =
                 tunnel.decapsulate(None, &buf[..len], &mut out)
             {

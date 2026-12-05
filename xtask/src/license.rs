@@ -2,9 +2,10 @@
 //! findings 2+3): the pinned Proton registry crates publish no `license`
 //! manifest field; distribution was blocked until the 2026-10-08
 //! clearance (docs/LICENSE-CLEARANCE.md, PRD NFR-35/OQ-2 RESOLVED —
-//! protun v3.0.5 bundles a GPLv3 LICENSE file (first verified at
+//! protun v4.0.1 bundles a GPLv3 LICENSE file (first verified at
 //! v3.0.1, re-verified per pin bump) and the train is cleared
-//! with it). The manifests still carry no field, so the unlicensed set
+//! with it; the clearance was extended to the v4.0.1 train by owner
+//! decision on 2026-12-05). The manifests still carry no field, so the unlicensed set
 //! stays recorded as a drift baseline: it may not grow, and a crate
 //! that gains a manifest license must shrink it.
 //!
@@ -34,9 +35,10 @@ use crate::Reporter;
 /// The recorded baseline of packages with no license field in the current
 /// resolution (all Proton registry/git crates; see docs/review-log.md and
 /// COPYING.md). Cleared 2026-10-08 (OQ-2 RESOLVED,
-/// docs/LICENSE-CLEARANCE.md): protun v3.0.5 bundles a GPLv3 LICENSE
-/// (first verified at v3.0.1) and the
-/// the train is cleared with it, while still publishing no manifest
+/// docs/LICENSE-CLEARANCE.md): protun v4.0.1 bundles a GPLv3 LICENSE
+/// (first verified at v3.0.1) and the train is cleared with it (the
+/// owner extended the clearance to the v4.0.1 train on 2026-12-05,
+/// adding the two new crates the train brought), while still publishing no manifest
 /// field — so the set stays recorded: it may not grow, and a crate that
 /// gains a manifest license must shrink it.
 const KNOWN_UNLICENSED: &[&str] = &[
@@ -49,10 +51,12 @@ const KNOWN_UNLICENSED: &[&str] = &[
     "proton-pfff-core",
     "proton-pfff-module",
     "proton-tls-parser",
+    "proton-vpn-captive-portal-prober",
     "proton-vpn-haproxyv2",
     "proton-vpn-local-agent",
     "proton-vpn-netstack",
     "proton-vpn-rcrl",
+    "proton-vpn-socks-proxy",
     "proton-vpn-toolkit",
     "proton-vpn-utils",
     "proton-vpn-yaourt",
@@ -497,10 +501,12 @@ mod tests {
     fn baseline_records_the_documented_blocked_set() {
         // The compliance review enumerated 17 unlicensed packages and the
         // 2026-10-08 clearance (OQ-2 RESOLVED) covered exactly that set;
+        // the 2026-12-05 owner decision extended it to the protun v4.0.1
+        // train (+ captive-portal-prober, socks-proxy = 19);
         // the manifests still publish no license field, so the pin stays.
         // Any change here must move in lockstep with
         // docs/LICENSE-CLEARANCE.md evidence.
-        assert_eq!(KNOWN_UNLICENSED.len(), 17);
+        assert_eq!(KNOWN_UNLICENSED.len(), 19);
     }
 
     #[test]

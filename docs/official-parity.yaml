@@ -32,24 +32,24 @@ client_contract:
 
 upstream:
   protun:
-    version: 3.0.5
-    revision: a498c38ae6ffb0e68e7190b2831ef985d73fa6da
-    source: https://github.com/ProtonVPN/protun/tree/v3.0.5
+    version: 4.0.1
+    revision: 4bdad7ae99b4f9247e944744857d7192f4abeebf
+    source: https://github.com/ProtonVPN/protun/tree/v4.0.1
     license: GPL-3.0-or-later
-    license_evidence: LICENSE file in source (GPLv3, first verified 2026-10-08 at v3.0.1; re-verified at v3.0.5 on 2026-10-29)
+    license_evidence: LICENSE file in source (GPLv3, first verified 2026-10-08 at v3.0.1; re-verified at v3.0.5 on 2026-10-29 and at v4.0.1 on 2026-12-05, byte-identical)
   muon:
     version: 3.0.0
     source: https://rust-registry.proton.me/downloads/muon@3.0.0.crate
     checksum_sha256: d06175b95acecae21bfaf373f98520ffd6c5fc0627e58d70e6a4a5edc93dc24c
     license: GPL-3.0-or-later
-    license_evidence: owner clearance with the protun v3 train (OQ-2, 2026-10-08); the archive publishes no license field or text (verified 2026-10-29)
+    license_evidence: owner clearance with the protun v3 train (OQ-2, 2026-10-08), extended to the v4.0.1 train (2026-12-05); the archive publishes no license field or text (verified 2026-10-29)
   pvpnclient:
-    version: 4.4.1
-    version_constraint_from_protun: ~4.4.1
-    source: https://rust-registry.proton.me/downloads/pvpnclient@4.4.1.crate
-    checksum_sha256: c4ef1cf71afb4aa861dddf4092784bdf8deea277b5ba2e27536555e059d50941
+    version: 6.0.0
+    version_constraint_from_protun: ~6.0.0
+    source: https://rust-registry.proton.me/downloads/pvpnclient@6.0.0.crate
+    checksum_sha256: f8f4eadfcf9ed2be3a498a099490cc1d542c309381dbfad163d3bf09631b5f02
     license: GPL-3.0-or-later
-    license_evidence: owner clearance with the protun v3 train (OQ-2, 2026-10-08); the archive publishes no license field or text (verified 2026-10-29)
+    license_evidence: owner clearance extended to the protun v4.0.1 train (OQ-2 follow-up, 2026-12-05); the archive publishes no license field or text (verified 2026-12-05)
   official_linux_cli:
     revision: a7c7abc8d3777f33b8d4c82279bd621258bd810d
     source: https://github.com/ProtonVPN/proton-vpn-cli

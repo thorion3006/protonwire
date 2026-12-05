@@ -19,13 +19,14 @@
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use protun::api::connection::IpAddress;
 use protun::api::connection::{
     Connection, ConnectionMode, ConnectivityEvent, MuonEnv, PersistentCache,
 };
-use protun::api::events::{ErrorEvent, Event, LocalAgentSettingType};
+use protun::api::events::{ErrorEvent, Event, LocalAgentSettingType, PvpnClientLocalServiceKind};
 use protun::api::local_agent::{AgentConnectionInfo, LocalAgentSettings, NetshieldLevel};
 use protun::api::state::{ConnectionState, InterfaceState, PeerConnectionInfo, Protocol, VpnState};
 
@@ -668,7 +669,9 @@ fn disconnect_reason_string(reason: &protun::api::state::DisconnectReason) -> St
 
 /// Translates one ProTUN event into zero or more engine events
 /// (pure; the unknown-to-us shapes translate to nothing rather than
-/// blocking the lane).
+/// blocking the lane). A local-service authorization request is
+/// answered (always DENY) inside this crate by the event callback and
+/// is never forwarded to consumers.
 pub fn translate_event(event: &Event) -> Vec<EngineEvent> {
     match event {
         Event::ConnectionStats {
@@ -732,6 +735,9 @@ pub fn translate_event(event: &Event) -> Vec<EngineEvent> {
             }],
         },
         Event::PacketCaptureStarted { .. } | Event::PacketCaptureStopped { .. } => Vec::new(),
+        // Answered (always DENY) by EngineCallbacks::on_event; never
+        // forwarded (no ProTUN-derived type on the public surface).
+        Event::LocalServiceAuthorizationRequested { .. } => Vec::new(),
     }
 }
 
@@ -905,6 +911,7 @@ impl ConnectionEngine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .epoch_handle();
         let recovery = Arc::new(RecoverySlots::default());
+        let local_service_deny: LocalServiceDeny = Arc::new(OnceLock::new());
         let callbacks = EngineCallbacks {
             event_tx,
             drops: drops.clone(),
@@ -912,6 +919,7 @@ impl ConnectionEngine {
             latest: latest.clone(),
             reconciliation: reconciliation.clone(),
             epoch,
+            local_service_deny: Arc::clone(&local_service_deny),
         };
 
         // protun-internal hazards noted for the record (PR-3's
@@ -930,6 +938,18 @@ impl ConnectionEngine {
             Some(Box::new(mark_callback)),
             cache,
         );
+        // Wire the deny only now that the Connection exists; a request
+        // arriving earlier finds the slot empty and pvpnclient denies
+        // it on its 1 s timeout. Weak: the callback never keeps the
+        // Connection alive, so teardown order is unchanged.
+        let connection = Arc::new(connection);
+        let weak = Arc::downgrade(&connection);
+        let _ = local_service_deny.set(Box::new(move |service, peer_ip, peer_port| {
+            if let Some(connection) = weak.upgrade() {
+                connection
+                    .local_service_decide_connection_accepted(service, peer_ip, peer_port, false);
+            }
+        }));
 
         Ok(ActiveConnection {
             connection,
@@ -991,7 +1011,18 @@ struct EngineCallbacks {
     /// callback ENTRY — answers queued before a settings change are
     /// discarded.
     epoch: Arc<AtomicU64>,
+    /// The ONLY answer to pvpnclient 6.0.0's local-service requests: deny.
+    local_service_deny: LocalServiceDeny,
 }
+
+/// Answers ProTUN's local-service authorization requests. Holds ONLY a
+/// deny: pvpnclient 6.0.0's captive-portal SOCKS proxy (the local
+/// service address, port 1080) relays over outside-the-tunnel sockets
+/// carrying the bypass mark the kill switch accepts, so an allow would
+/// defeat the kill switch (G-7, FR-61/62). Empty until `unix_connect`
+/// returns.
+type LocalServiceDeny =
+    Arc<OnceLock<Box<dyn Fn(PvpnClientLocalServiceKind, IpAddress, u16) + Send + Sync>>>;
 
 /// actionable controls are retained INDEPENDENTLY — one slot per
 /// class, so no obligation overwrites another.
@@ -1176,6 +1207,28 @@ impl protun::api::connection::StateChangedCallback for EngineCallbacks {
 
 impl protun::api::connection::EventCallback for EngineCallbacks {
     fn on_event(&self, event: Event) {
+        if let Event::LocalServiceAuthorizationRequested {
+            service,
+            peer_ip,
+            peer_port,
+        } = event
+        {
+            // No peer address in OUR log (T-32 hygiene; protun's own
+            // DEBUG `emitting event` line carries it — the client's
+            // tunnel address, not a destination).
+            if let Some(deny) = self.local_service_deny.get() {
+                deny(service, peer_ip, peer_port);
+                tracing::info!(
+                    "denied a local-service client: the out-of-tunnel proxy is never authorized"
+                );
+            } else {
+                tracing::info!(
+                    "a local-service client arrived before the connection was wired; \
+                     pvpnclient's 1 s timeout denies it"
+                );
+            }
+            return;
+        }
         // The ENTRY snapshot (the bot round-13 P2).
         let epoch = self.epoch.load(std::sync::atomic::Ordering::SeqCst);
         for mut translated in translate_event(&event) {
@@ -1251,7 +1304,7 @@ pub enum LatestStats {
 /// A live connection (FR-28/32C: atomically updatable without tearing
 /// down the frontend session).
 pub struct ActiveConnection {
-    connection: Connection,
+    connection: Arc<Connection>,
     if_name: std::cell::RefCell<String>,
     mark_health: Arc<MarkHealth>,
     events: Receiver<EngineEvent>,
@@ -1615,6 +1668,102 @@ mod tests {
         }
     }
 
+    fn proxy_request() -> Event {
+        Event::LocalServiceAuthorizationRequested {
+            service: PvpnClientLocalServiceKind::OutOfTunnelProxy,
+            peer_ip: IpAddress(IpAddr::V4(std::net::Ipv4Addr::new(10, 2, 0, 2))),
+            peer_port: 40000,
+        }
+    }
+
+    fn deny_test_callbacks(deny: LocalServiceDeny) -> (EngineCallbacks, Receiver<EngineEvent>) {
+        let (event_tx, event_rx) = std::sync::mpsc::sync_channel(8);
+        let reconciliation = Arc::new(Mutex::new(FeatureReconciliation::new(
+            EngineAgentSettings::default(),
+        )));
+        let callbacks = EngineCallbacks {
+            event_tx,
+            drops: Arc::new(EventDrops::default()),
+            recovery: Arc::new(RecoverySlots::default()),
+            latest: Arc::new(Mutex::new(None)),
+            epoch: reconciliation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .epoch_handle(),
+            reconciliation: Arc::clone(&reconciliation),
+            local_service_deny: deny,
+        };
+        (callbacks, event_rx)
+    }
+
+    /// pvpnclient 6's out-of-tunnel SOCKS proxy request is answered
+    /// inside this crate: no consumer ever sees it.
+    #[test]
+    fn local_service_authorization_translates_to_nothing() {
+        assert!(translate_event(&proxy_request()).is_empty());
+    }
+
+    /// Every local-service authorization request is DENIED at once:
+    /// the proxy relays over bypass-marked outside sockets, so an
+    /// allow would defeat the kill switch.
+    #[test]
+    fn local_service_authorization_is_denied_and_not_forwarded() {
+        use protun::api::connection::EventCallback as _;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let deny: LocalServiceDeny = Arc::new(OnceLock::new());
+        let record = Arc::clone(&seen);
+        assert!(
+            deny.set(Box::new(move |service, peer_ip, peer_port| {
+                record.lock().unwrap().push((service, peer_ip, peer_port));
+            }))
+            .is_ok()
+        );
+        let (callbacks, event_rx) = deny_test_callbacks(deny);
+        callbacks.on_event(proxy_request());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(
+                PvpnClientLocalServiceKind::OutOfTunnelProxy,
+                IpAddress(IpAddr::V4(std::net::Ipv4Addr::new(10, 2, 0, 2))),
+                40000
+            )]
+        );
+        assert!(matches!(
+            event_rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    /// Before `unix_connect` returns the deny slot is empty: the
+    /// request is dropped (pvpnclient's 1 s timeout denies it) and
+    /// nothing panics or reaches consumers.
+    #[test]
+    fn local_service_authorization_before_wiring_falls_back_to_timeout_deny() {
+        use protun::api::connection::EventCallback as _;
+        let (callbacks, event_rx) = deny_test_callbacks(Arc::new(OnceLock::new()));
+        callbacks.on_event(proxy_request());
+        assert!(matches!(
+            event_rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    /// The policy pin: the engine's ONLY answer to a local-service
+    /// request is `false`, and it never opens the out-of-tunnel DNS
+    /// path. Counts include this test's own literals.
+    #[test]
+    fn never_authorizes_out_of_tunnel_services() {
+        let src = include_str!("engine.rs");
+        let answer = concat!("local_service_decide_connection_accepted", "(");
+        assert_eq!(src.matches(answer).count(), 1, "one production answer site");
+        assert!(src.contains(concat!(
+            "local_service_decide_connection_accepted",
+            "(service, peer_ip, peer_port, false)"
+        )));
+        let dns = concat!("local_service_set_out_of_tunnel", "_dns_server");
+        assert_eq!(src.matches(dns).count(), 0);
+    }
+
     #[test]
     fn translate_event_refusal_and_fatal_shapes() {
         let refusal = Event::LocalAgentError {
@@ -1828,6 +1977,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .epoch_handle(),
             reconciliation: Arc::clone(&reconciliation),
+            local_service_deny: Arc::new(OnceLock::new()),
         };
         let stats = || Event::ConnectionStats {
             mono_timestamp_ms: 0,
@@ -1876,6 +2026,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .epoch_handle(),
             reconciliation: Arc::clone(&reconciliation),
+            local_service_deny: Arc::new(OnceLock::new()),
         };
 
         use protun::api::connection::EventCallback as _;
@@ -2008,6 +2159,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .epoch_handle(),
             reconciliation: Arc::clone(&reconciliation),
+            local_service_deny: Arc::new(OnceLock::new()),
         };
         // A retained refusal enters the recovery slot (via the full
         // queue path — the stamped event class is what the boundary
