@@ -218,16 +218,18 @@ impl RequestHandler for DaemonHandler {
             // request. An absent cache is the legitimate nothing-yet
             // state (all-None fields); a PRESENT cache that fails the
             // strict load fails closed.
-            Request::ServersList => match self.services.cached_catalog() {
+            Request::ServersList { offset } => match self.services.cached_catalog() {
                 Ok(Some(cached)) => Ok(RequestResult::Servers {
-                    etag: cached.etag,
+                    etag: cached.etag.clone(),
                     fetched_unix: Some(cached.fetched_unix),
-                    body: Some(cached.body),
+                    body: Some(services::servers_page(&cached.body, offset)?.to_owned()),
+                    body_len: Some(cached.body.len() as u64),
                 }),
                 Ok(None) => Ok(RequestResult::Servers {
                     etag: None,
                     fetched_unix: None,
                     body: None,
+                    body_len: None,
                 }),
                 Err(error) => Err(RpcError::new(
                     RpcErrorCode::ConfigInvalid,
@@ -365,7 +367,14 @@ impl DaemonHandler {
         call: impl FnOnce(&dyn protonwire_api::AuthenticationApi) -> Result<T, RpcError>,
     ) -> Result<T, RpcError> {
         match self.services.auth.current() {
-            Some(auth) => call(auth.as_ref()),
+            Some(auth) => {
+                let outcome = call(auth.as_ref());
+                // Every login-family request may have changed the
+                // session (login, logout, a refresh that found it
+                // revoked): the data adapters follow, success or not.
+                self.services.follow_session();
+                outcome
+            }
             None => Err(match self.services.session.unavailable_reason() {
                 Some(reason) => engine_unavailable(&reason),
                 None => no_engine_installed(),
@@ -1098,15 +1107,20 @@ mod tests {
     #[test]
     fn servers_list_with_no_cache_answers_all_none() {
         let (handler, _) = handler();
-        match handler.handle(&admin_ctx(), Request::ServersList).unwrap() {
+        match handler
+            .handle(&admin_ctx(), Request::ServersList { offset: 0 })
+            .unwrap()
+        {
             RequestResult::Servers {
                 etag,
                 fetched_unix,
                 body,
+                body_len,
             } => {
                 assert_eq!(etag, None);
                 assert_eq!(fetched_unix, None);
                 assert_eq!(body, None);
+                assert_eq!(body_len, None);
             }
             other => panic!("unexpected result: {other:?}"),
         }

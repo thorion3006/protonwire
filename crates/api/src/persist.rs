@@ -46,7 +46,7 @@ use muon::store::Store;
 use crate::ApiError;
 
 /// The `twofactor` scope Muon parks a pending second-factor login under.
-const TWO_FACTOR_SCOPE: &str = "twofactor";
+pub(crate) const TWO_FACTOR_SCOPE: &str = "twofactor";
 
 /// One durable-store instruction for the persistence worker.
 pub enum PersistOp {

@@ -319,6 +319,9 @@ const ENVELOPE_KEYS: &[&str] = &[
     "Delinquent",
     "Credit",
     "HasPaymentMethod",
+    // Seen in production by 2026-12-05; type-checked, not consumed.
+    "Currency",
+    "Warnings",
 ];
 
 /// The known VPN-object keys.
@@ -333,6 +336,17 @@ const VPN_KEYS: &[&str] = &[
     "GroupID",
     "IsBusiness",
     "NetShield",
+    // Seen in production by 2026-12-05; type-checked, not consumed.
+    "BasePlan",
+    "BrowserExtension",
+    "BrowserExtensionPlan",
+    "BusinessEvents",
+    "Groups",
+    "NeedConnectionAllocation",
+    "OnboardingCompletionTime",
+    // The VPN-protocol credential: type-checked in place, never
+    // copied, retained or logged.
+    "Password",
 ];
 
 /// The known NetShield-object keys (android `NetShieldConfig`).
@@ -354,7 +368,10 @@ impl VpnEntitlements {
         let root = value
             .as_object()
             .ok_or_else(|| EntitlementsError::Malformed("document root is not an object".into()))?;
-        reject_unknown_keys("envelope", root.keys(), ENVELOPE_KEYS)?;
+        // Every unknown key at every level, in ONE refusal: each retry
+        // is another upstream read, so the first refusal names the whole
+        // drift (key and JSON type, never a value: this is account data).
+        survey_unknown_keys(root)?;
 
         // The refusal envelope short-circuits before any field of the
         // success document is demanded: a Code != 1000 is the upstream's
@@ -390,7 +407,6 @@ impl VpnEntitlements {
             .ok_or_else(|| EntitlementsError::Malformed("missing required field VPN".into()))?
             .as_object()
             .ok_or_else(|| EntitlementsError::Malformed("field VPN must be an object".into()))?;
-        reject_unknown_keys("VPN", vpn.keys(), VPN_KEYS)?;
 
         let status = require_i64(vpn, "Status")?;
         let vpn_access = match status {
@@ -421,14 +437,11 @@ impl VpnEntitlements {
 
         let netshield = match vpn.get("NetShield").cloned() {
             None | Some(muon::json::Value::Null) => None,
-            Some(muon::json::Value::Object(object)) => {
-                reject_unknown_keys("NetShield", object.keys(), NETSHIELD_KEYS)?;
-                Some(NetShieldAllowance {
-                    malware: require_bool(&object, "Malware")?,
-                    ads_and_trackers: require_bool(&object, "AdsAndTrackers")?,
-                    adult_content: require_bool(&object, "AdultContent")?,
-                })
-            }
+            Some(muon::json::Value::Object(object)) => Some(NetShieldAllowance {
+                malware: require_bool(&object, "Malware")?,
+                ads_and_trackers: require_bool(&object, "AdsAndTrackers")?,
+                adult_content: require_bool(&object, "AdultContent")?,
+            }),
             Some(_) => {
                 return Err(EntitlementsError::Malformed(
                     "field NetShield must be null or an object".into(),
@@ -440,6 +453,30 @@ impl VpnEntitlements {
         // paid plan carries the parity manifest's `entitlement: paid`
         // surface, a free one demonstrably lacks it.
         let paid = plan_tier.map(|tier| tier == PlanTier::Paid);
+        // The keys production added by 2026-12-05: type-checked so a
+        // further change in their shape still fails loudly, never kept.
+        check_type(root, "Currency", &[JsonKind::Null, JsonKind::String])?;
+        check_type(root, "Warnings", &[JsonKind::Null, JsonKind::Array])?;
+        check_type(vpn, "BasePlan", &[JsonKind::Null, JsonKind::String])?;
+        check_type(vpn, "BrowserExtension", &[JsonKind::Null, JsonKind::Bool])?;
+        check_type(
+            vpn,
+            "BrowserExtensionPlan",
+            &[JsonKind::Null, JsonKind::String],
+        )?;
+        check_type(vpn, "BusinessEvents", &[JsonKind::Null, JsonKind::Bool])?;
+        check_type(vpn, "Groups", &[JsonKind::Null, JsonKind::Array])?;
+        check_type(
+            vpn,
+            "NeedConnectionAllocation",
+            &[JsonKind::Null, JsonKind::Bool],
+        )?;
+        check_type(
+            vpn,
+            "OnboardingCompletionTime",
+            &[JsonKind::Null, JsonKind::Number],
+        )?;
+        check_type(vpn, "Password", &[JsonKind::Null, JsonKind::String])?;
         let is_business = optional_bool(vpn, "IsBusiness")?;
         Ok(Self {
             vpn_access,
@@ -477,19 +514,49 @@ impl VpnEntitlements {
 // ---------------------------------------------------------------------------
 
 /// Fails naming `field` unless every key is in the recorded contract.
-fn reject_unknown_keys<'a>(
-    object: &str,
-    keys: impl Iterator<Item = &'a String>,
-    known: &[&str],
+/// Refuses a document carrying any key outside the recorded contract,
+/// naming EVERY unknown key across the envelope, `VPN` and `NetShield`
+/// objects with its JSON type, never its value.
+fn survey_unknown_keys(
+    root: &muon::json::Map<String, muon::json::Value>,
 ) -> Result<(), EntitlementsError> {
-    for key in keys {
-        if !known.contains(&key.as_str()) {
-            return Err(EntitlementsError::Malformed(format!(
-                "unknown {object} key {key:?} (upstream contract drift must be mapped deliberately)"
-            )));
+    fn json_type(value: &muon::json::Value) -> &'static str {
+        match value {
+            muon::json::Value::Null => "null",
+            muon::json::Value::Bool(_) => "bool",
+            muon::json::Value::Number(_) => "number",
+            muon::json::Value::String(_) => "string",
+            muon::json::Value::Array(_) => "array",
+            muon::json::Value::Object(_) => "object",
         }
     }
-    Ok(())
+    fn collect(
+        label: &str,
+        object: &muon::json::Map<String, muon::json::Value>,
+        known: &[&str],
+        out: &mut Vec<String>,
+    ) {
+        for (key, value) in object {
+            if !known.contains(&key.as_str()) {
+                out.push(format!("{label}{key:?} ({})", json_type(value)));
+            }
+        }
+    }
+    let mut unknown = Vec::new();
+    collect("envelope ", root, ENVELOPE_KEYS, &mut unknown);
+    if let Some(vpn) = root.get("VPN").and_then(muon::json::Value::as_object) {
+        collect("VPN ", vpn, VPN_KEYS, &mut unknown);
+        if let Some(netshield) = vpn.get("NetShield").and_then(muon::json::Value::as_object) {
+            collect("NetShield ", netshield, NETSHIELD_KEYS, &mut unknown);
+        }
+    }
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(EntitlementsError::Malformed(format!(
+        "unknown keys: {} (upstream contract drift must be mapped deliberately)",
+        unknown.join(", ")
+    )))
 }
 
 fn field_type_error(field: &str, expected: &str) -> EntitlementsError {
@@ -505,6 +572,48 @@ fn require_i64(
         .ok_or_else(|| EntitlementsError::Malformed(format!("missing required field {field}")))?
         .as_i64()
         .ok_or_else(|| field_type_error(field, "an integer"))
+}
+
+/// The JSON kinds [`check_type`] accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonKind {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+}
+
+/// Checks an optional field's JSON kind IN PLACE, copying nothing (the
+/// `Password` field is a credential). Absent is accepted; the error
+/// names the field and its kind, never the value.
+fn check_type(
+    object: &muon::json::Map<String, muon::json::Value>,
+    field: &str,
+    allowed: &[JsonKind],
+) -> Result<(), EntitlementsError> {
+    let kind = match object.get(field) {
+        None => return Ok(()),
+        Some(muon::json::Value::Null) => JsonKind::Null,
+        Some(muon::json::Value::Bool(_)) => JsonKind::Bool,
+        Some(muon::json::Value::Number(_)) => JsonKind::Number,
+        Some(muon::json::Value::String(_)) => JsonKind::String,
+        Some(muon::json::Value::Array(_)) => JsonKind::Array,
+        Some(muon::json::Value::Object(_)) => {
+            return Err(field_type_error(
+                field,
+                &format!("one of {allowed:?}, not an object"),
+            ));
+        }
+    };
+    if allowed.contains(&kind) {
+        Ok(())
+    } else {
+        Err(field_type_error(
+            field,
+            &format!("one of {allowed:?}, not {kind:?}"),
+        ))
+    }
 }
 
 fn optional_i64(
@@ -885,6 +994,59 @@ mod model_tests {
             }
             other => panic!("expected Malformed, got {other:?}"),
         }
+    }
+
+    /// One refusal names every unknown key at every level with its JSON
+    /// type, never a value (2026-12-05: production added `Currency`,
+    /// and each retry is another upstream read).
+    #[test]
+    fn every_unknown_key_is_named_in_one_refusal_without_values() {
+        let body = fixture_with(|value| {
+            value["Unmodelled"] = serde_json::json!("SECRET-EUR");
+            value["VPN"]["Seats"] = serde_json::json!(5);
+            value["VPN"]["NetShield"]["Extra"] = serde_json::json!(null);
+        });
+        let err = VpnEntitlements::from_wire_bytes(&body).expect_err("drift fails");
+        let report = err.to_string();
+        for named in [
+            "envelope \"Unmodelled\" (string)",
+            "VPN \"Seats\" (number)",
+            "NetShield \"Extra\" (null)",
+        ] {
+            assert!(report.contains(named), "{named} missing: {report}");
+        }
+        assert!(!report.contains("SECRET"), "values never leak: {report}");
+    }
+
+    /// The production key set of 2026-12-05 parses (synthetic values),
+    /// and the VPN-protocol `Password` is never retained: it appears in
+    /// neither the parsed snapshot nor a type-error message.
+    #[test]
+    fn the_production_key_set_parses_and_never_keeps_the_password() {
+        let body = fixture_with(|value| {
+            value["Currency"] = serde_json::json!("EUR");
+            value["Warnings"] = serde_json::json!([]);
+            let vpn = &mut value["VPN"];
+            vpn["BasePlan"] = serde_json::json!("vpn2022");
+            vpn["BrowserExtension"] = serde_json::json!(true);
+            vpn["BrowserExtensionPlan"] = serde_json::json!(null);
+            vpn["BusinessEvents"] = serde_json::json!(false);
+            vpn["Groups"] = serde_json::json!(["vpnplus"]);
+            vpn["NeedConnectionAllocation"] = serde_json::json!(false);
+            vpn["OnboardingCompletionTime"] = serde_json::json!(null);
+            vpn["Password"] = serde_json::json!("SECRET-VPN-PASSWORD");
+        });
+        let parsed = VpnEntitlements::from_wire_bytes(&body).expect("the production shape parses");
+        assert!(!format!("{parsed:?}").contains("SECRET"));
+
+        let wrong = fixture_with(|value| {
+            value["VPN"]["Password"] = serde_json::json!(["SECRET-VPN-PASSWORD"]);
+        });
+        let report = VpnEntitlements::from_wire_bytes(&wrong)
+            .expect_err("a changed shape still fails")
+            .to_string();
+        assert!(report.contains("Password"), "{report}");
+        assert!(!report.contains("SECRET"), "{report}");
     }
 
     #[test]

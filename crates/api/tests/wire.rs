@@ -605,6 +605,12 @@ fn challenge_with_no_submittable_arm_blocks() {
         step,
         LoginStep::Blocked(protonwire_api::BlockedReason::UnsupportedChallenge)
     );
+    // PR #43 review: the blocked login leaves its twofactor-scoped token
+    // stored, and that token never enables the data adapters.
+    assert!(
+        adapter.session_adapters().is_none(),
+        "a blocked second factor is not a session"
+    );
 }
 
 /// Second-factor submissions without a challenge in progress are state
@@ -746,6 +752,61 @@ fn logout_clears_local_state() {
     let requests = seen.lock().unwrap();
     assert_eq!(requests.last().unwrap().method, "DELETE");
     assert_eq!(requests.last().unwrap().path, "/auth/v4");
+}
+
+/// M6 session lane S2: the data adapters exist only for a completed
+/// login — not while logged out, not with a second factor pending —
+/// carry the account and the session epoch, fetch the catalog with the
+/// session's own credentials, and vanish on logout.
+#[test]
+fn session_adapters_follow_the_login_and_fetch_as_the_session() {
+    let (handle, port, seen) = spawn_scripted(
+        srp_login_steps(&["twofactor"], tfa_totp())
+            .into_iter()
+            .chain([
+                two_factor_step(),
+                Step::computed("GET", "/vpn/logicals", |_| {
+                    Response::empty("304 Not Modified")
+                }),
+                Step::computed("DELETE", "/auth/v4", |_| Response::empty("200 OK")),
+            ])
+            .collect(),
+    );
+    let adapter = adapter_on_port(port);
+    assert!(adapter.session_adapters().is_none(), "logged out");
+
+    adapter.begin_login(USERNAME, PASSWORD).expect("login");
+    assert!(
+        adapter.session_adapters().is_none(),
+        "a pending second factor is not a session"
+    );
+    adapter.submit_two_factor("123456").expect("2fa");
+    let adapters = adapter.session_adapters().expect("logged in");
+    assert_eq!(adapters.account, USER_ID);
+    let again = adapter.session_adapters().expect("still logged in");
+    assert_eq!(
+        again.epoch, adapters.epoch,
+        "an unchanged session keeps its epoch"
+    );
+
+    let fetched = adapters.catalog.fetch(Some("\"rev-1\"")).expect("catalog");
+    assert_eq!(fetched, protonwire_api::CatalogFetch::NotModified);
+
+    adapter.logout().expect("logout");
+    handle.join().expect("responder thread");
+    assert!(adapter.session_adapters().is_none(), "logged out again");
+
+    let requests = seen.lock().unwrap();
+    let catalog = requests
+        .iter()
+        .find(|r| r.path.starts_with("/vpn/logicals"))
+        .expect("the catalog request reached the server");
+    assert_eq!(
+        catalog.header("authorization"),
+        Some(format!("Bearer {ACCESS_TOKEN}").as_str()),
+        "the catalog fetch runs as the authenticated session"
+    );
+    assert_eq!(catalog.header("x-pm-uid"), Some(USER_UID));
 }
 
 /// Fork (`POST /auth/v4/sessions/forks`): the child identifier travels

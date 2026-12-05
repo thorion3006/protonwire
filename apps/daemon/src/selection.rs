@@ -194,10 +194,26 @@ pub struct EntitlementProvider {
     /// PR#9 round 5, P1 — mpsc is single-consumer; the first waiter
     /// consumed the only result and the rest read Disconnected).
     in_flight: Mutex<Option<EntitlementFetchSlot>>,
-    /// The last successfully composed snapshot (the network-free
-    /// listing's tier source — never initiating traffic).
-    cached: Mutex<Option<VpnEntitlements>>,
+    /// The last successfully composed snapshot and when it landed (the
+    /// network-free listing's tier source — never initiating traffic;
+    /// the S2 reuse window's age).
+    cached: Mutex<Option<(VpnEntitlements, Instant)>>,
+    /// When the last upstream fetch STARTED (M6 S2, the fetch floor):
+    /// at most one fetch per [`ENTITLEMENT_MIN_REFRESH`] whatever the
+    /// request pattern — the sequential-fetch rate-abuse item. Reset by
+    /// every adapter transition (a new account fetches at once).
+    last_attempt: Mutex<Option<Instant>>,
+    /// A forward offset on the monotonic clock the reuse window and
+    /// the floor read (always zero outside the interval tests).
+    skew: Mutex<Duration>,
 }
+
+/// The entitlement freshness window and fetch floor (M6 session lane
+/// S2, closing the sequential-fetch rate-abuse item): a snapshot younger
+/// than this serves every request without an upstream read, and no
+/// upstream read starts within this long of the previous one. The probe
+/// table's 60 s hammering guard is the in-repo precedent.
+pub const ENTITLEMENT_MIN_REFRESH: Duration = Duration::from_secs(60);
 
 /// The single-flight slot: the worker stores the result ONCE; every
 /// waiter takes a clone of the SAME outcome (broadcast semantics over
@@ -205,6 +221,13 @@ pub struct EntitlementProvider {
 /// RpcError (Clone) so variants survive the broadcast. The generation
 /// stamp binds the slot to the adapter it fetches FOR (round 10).
 type EntitlementFetchSlot = Arc<EntitlementFetchShared>;
+
+/// What [`EntitlementProvider::single_flight_slot`] hands a request: a
+/// fetch to wait on, or a snapshot that landed while it queued.
+enum SlotOrSnapshot {
+    Slot(EntitlementFetchSlot),
+    Snapshot(VpnEntitlements),
+}
 
 struct EntitlementFetchShared {
     /// The adapter generation this slot's worker fetches under.
@@ -229,12 +252,36 @@ impl EntitlementProvider {
     /// adapter under the old generation, or the old generation under
     /// the new adapter, mid-swap.
     pub fn install(&self, api: Arc<dyn EntitlementsApi>) {
+        self.transition_to(Some(api));
+    }
+
+    /// Clears the adapter (M6 S2: logout): the same serialized
+    /// transition as [`Self::install`] — the generation bump orphans
+    /// any in-flight worker, so no outcome fetched for the logged-out
+    /// account can serve or repopulate anything afterwards.
+    pub fn clear(&self) {
+        self.transition_to(None);
+    }
+
+    fn transition_to(&self, api: Option<Arc<dyn EntitlementsApi>>) {
         let _guard = self.transition.lock().expect("entitlement transition lock");
-        *self.inner.write().expect("entitlement provider lock") = Some(api);
+        *self.inner.write().expect("entitlement provider lock") = api;
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.in_flight.lock().expect("in-flight slot lock") = None;
         *self.cached.lock().expect("entitlement cache lock") = None;
+        *self.last_attempt.lock().expect("fetch floor lock") = None;
+    }
+
+    /// Advances the provider clock (tests: the reuse window and the
+    /// floor).
+    #[cfg(test)]
+    pub(crate) fn advance_clock(&self, by: Duration) {
+        *self.skew.lock().expect("clock skew lock") += by;
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now() + *self.skew.lock().expect("clock skew lock")
     }
 
     /// The current adapter, if the session lane has installed one.
@@ -251,7 +298,16 @@ impl EntitlementProvider {
     /// waiter observes the SAME outcome — the worker stores the
     /// result once and signals the condvar; each waiter clones it.
     /// At most one worker (and one upstream fetch) exists per instant.
-    fn single_flight_slot(&self) -> Result<EntitlementFetchSlot, RpcError> {
+    ///
+    /// A cached snapshot the request may reuse (see
+    /// [`SelectionEngine::entitlement_composition`]'s gating) is
+    /// rechecked HERE, under the transition lock, before the floor
+    /// (PR #43 review, P2): a concurrent selection that missed the
+    /// cache before a sibling's fetch published its snapshot reuses
+    /// that snapshot instead of refusing RateLimited. The composition
+    /// publishes the snapshot and clears the completed slot under the
+    /// same lock, so this check sees one or the other, never neither.
+    fn single_flight_slot(&self, gated: bool) -> Result<SlotOrSnapshot, RpcError> {
         // The generation, the adapter, and the slot are captured
         // under the TRANSITION lock (round 18, P2 — completing the
         // r10/r11 discipline): pre-fix the generation load preceded
@@ -264,6 +320,11 @@ impl EntitlementProvider {
         // in_flight, the same order install() takes — no cycle.
         let _transition = self.transition.lock().expect("entitlement transition lock");
         let current_generation = self.current_generation();
+        if let Some((snapshot, age)) = self.cached_with_age()
+            && (!gated || age < ENTITLEMENT_MIN_REFRESH)
+        {
+            return Ok(SlotOrSnapshot::Snapshot(snapshot));
+        }
         let mut slot = self.in_flight.lock().expect("in-flight slot lock");
         // A slot stamped for a PREVIOUS adapter generation never
         // serves this account (round 10, P1) — fall through and
@@ -271,7 +332,7 @@ impl EntitlementProvider {
         if let Some(existing) = slot.as_ref()
             && existing.generation == current_generation
         {
-            return Ok(Arc::clone(existing));
+            return Ok(SlotOrSnapshot::Slot(Arc::clone(existing)));
         }
         let Some(adapter) = self.current() else {
             return Err(RpcError::new(
@@ -279,6 +340,30 @@ impl EntitlementProvider {
                 "single-flight slot requested with no adapter installed",
             ));
         };
+        // THE FETCH FLOOR (M6 S2): a NEW upstream read never starts
+        // within ENTITLEMENT_MIN_REFRESH of the previous one — joining
+        // an in-flight worker (above) is always allowed. Statement-
+        // scoped lock under `transition` (the field discipline note).
+        let now = self.now();
+        {
+            let mut last = self.last_attempt.lock().expect("fetch floor lock");
+            if let Some(started) = *last {
+                let since = now.saturating_duration_since(started);
+                if since < ENTITLEMENT_MIN_REFRESH {
+                    let wait = ENTITLEMENT_MIN_REFRESH - since;
+                    return Err(RpcError::new(
+                        RpcErrorCode::RateLimited,
+                        format!(
+                            "the account entitlements were read {} s ago and the read did not \
+                             leave a usable snapshot; the next read is allowed in {} s",
+                            since.as_secs(),
+                            wait.as_secs().max(1)
+                        ),
+                    ));
+                }
+            }
+            *last = Some(now);
+        }
         let shared: EntitlementFetchSlot = Arc::new(EntitlementFetchShared {
             generation: current_generation,
             result: Mutex::new(None),
@@ -307,7 +392,7 @@ impl EntitlementProvider {
             worker_shared.done.notify_all();
         });
         *slot = Some(Arc::clone(&shared));
-        Ok(shared)
+        Ok(SlotOrSnapshot::Slot(shared))
     }
 
     /// Waits on the broadcast slot for the outcome, budget-bounded:
@@ -354,7 +439,18 @@ impl EntitlementProvider {
     /// surfaces' tier source — Codex PR#9 round 4, P2). None until
     /// the first successful composition.
     fn cached_snapshot(&self) -> Option<VpnEntitlements> {
-        self.cached.lock().expect("entitlement cache lock").clone()
+        self.cached_with_age().map(|(snapshot, _)| snapshot)
+    }
+
+    /// The cached snapshot with its age on the provider clock (M6 S2:
+    /// the reuse window). None when nothing is cached.
+    fn cached_with_age(&self) -> Option<(VpnEntitlements, Duration)> {
+        let now = self.now();
+        self.cached
+            .lock()
+            .expect("entitlement cache lock")
+            .as_ref()
+            .map(|(snapshot, stored)| (snapshot.clone(), now.saturating_duration_since(*stored)))
     }
 
     /// The CURRENT adapter generation (the post-wait re-check's
@@ -370,7 +466,7 @@ impl EntitlementProvider {
     /// Stores a successfully composed snapshot for the network-free
     /// surfaces.
     fn store_snapshot(&self, snapshot: VpnEntitlements) {
-        *self.cached.lock().expect("entitlement cache lock") = Some(snapshot);
+        *self.cached.lock().expect("entitlement cache lock") = Some((snapshot, self.now()));
     }
 
     /// Drops the cached snapshot (Codex PR#9 round 10, P2): an
@@ -492,6 +588,10 @@ fn tcp_connect(addr: SocketAddr, timeout: Duration) -> Option<Duration> {
         .map(|_| start.elapsed())
 }
 
+/// One cached-catalog read: the revision's `ETag`, its fetch time, and
+/// the parsed document (shared per revision).
+type CatalogRead = (Option<String>, u64, Arc<CatalogDocument>);
+
 /// The selection engine: everything a `select` request composes, over
 /// the daemon's own services. Constructed strictly at startup beside
 /// the scheduler; every request path through it is read-only against
@@ -525,7 +625,12 @@ pub struct SelectionEngine {
     /// document past the walk — the walk itself is pinned by the store
     /// suite and the S9 startup tests, the COMPOSITION is what these
     /// walls pin).
-    catalog_read: Box<dyn Fn() -> Result<Option<CachedCatalog>, CatalogCacheError> + Send + Sync>,
+    catalog_read:
+        Box<dyn Fn() -> Result<Option<Arc<CachedCatalog>>, CatalogCacheError> + Send + Sync>,
+    /// The parsed document of the last cache revision read (keyed by
+    /// that revision's shared `Arc`): selections parse the 13+ MB body
+    /// once per revision, not once per request.
+    parsed: Mutex<Option<(Arc<CachedCatalog>, Arc<CatalogDocument>)>>,
     /// The strict location read (same seam shape, same rationale).
     location_read:
         Box<dyn Fn() -> Result<Option<CachedLocation>, LocationCacheError> + Send + Sync>,
@@ -534,7 +639,14 @@ pub struct SelectionEngine {
 impl SelectionEngine {
     /// The production engine over the daemon's cache location and
     /// trust root.
-    pub fn new(config: Arc<SystemConfig>, cache_dir: &Path, trust_root: &Path) -> Self {
+    /// `catalog_memo` is the strict-load memo shared with the daemon's
+    /// other cache readers, so one revision is loaded once.
+    pub fn new(
+        config: Arc<SystemConfig>,
+        cache_dir: &Path,
+        trust_root: &Path,
+        catalog_memo: Arc<crate::services::CatalogMemo>,
+    ) -> Self {
         let cache_file = cache_dir.join("servers.json");
         let location_file = cache_dir.join("location.json");
         let trust_root = trust_root.to_path_buf();
@@ -547,8 +659,10 @@ impl SelectionEngine {
             now_ms: Box::new(uptime_now_ms),
             connect: Box::new(tcp_connect),
             catalog_read: Box::new(move || {
-                CatalogCache::new(&cache_file).load_strict(&catalog_trust_root)
+                CatalogCache::new(&cache_file)
+                    .load_strict_memoized(&catalog_trust_root, &catalog_memo)
             }),
+            parsed: Mutex::default(),
             location_read: Box::new(move || {
                 LocationCache::new(&location_file).load_strict(&trust_root)
             }),
@@ -587,9 +701,23 @@ impl SelectionEngine {
     /// The strict catalog read every selection runs against (FR-23R:
     /// a read of the daemon's cache, never a fetch). `Ok(None)` is
     /// the legitimate nothing-cached-yet state.
-    fn cached_catalog(&self) -> Result<Option<(Option<String>, u64, CatalogDocument)>, RpcError> {
+    ///
+    /// The parsed document is kept per revision: a repeat read of the
+    /// same cache revision (the same shared `Arc` from the memoized
+    /// strict load) reuses it instead of re-parsing 13+ MB.
+    fn cached_catalog(&self) -> Result<Option<CatalogRead>, RpcError> {
         match (self.catalog_read)() {
             Ok(Some(cached)) => {
+                let mut parsed = self.parsed.lock().expect("parsed catalog lock");
+                if let Some((revision, document)) = parsed.as_ref()
+                    && Arc::ptr_eq(revision, &cached)
+                {
+                    return Ok(Some((
+                        cached.etag.clone(),
+                        cached.fetched_unix,
+                        Arc::clone(document),
+                    )));
+                }
                 let document =
                     CatalogDocument::from_bytes(cached.body.as_bytes()).map_err(|error| {
                         RpcError::new(
@@ -600,7 +728,9 @@ impl SelectionEngine {
                             ),
                         )
                     })?;
-                Ok(Some((cached.etag, cached.fetched_unix, document)))
+                let document = Arc::new(document);
+                *parsed = Some((Arc::clone(&cached), Arc::clone(&document)));
+                Ok(Some((cached.etag.clone(), cached.fetched_unix, document)))
             }
             Ok(None) => Ok(None),
             Err(error) => Err(RpcError::new(
@@ -701,15 +831,28 @@ impl SelectionEngine {
     /// clamps to `request_deadline`'s REMAINDER (round 7): the
     /// configured budget only tightens it, never extends the wait
     /// past the deadline `resolve()` arms.
+    ///
+    /// GATING (M6 S2 — the sequential-fetch budget): a snapshot
+    /// younger than [`ENTITLEMENT_MIN_REFRESH`] serves every request;
+    /// an UNGATED request (see [`entitlement_gated`]) reuses any
+    /// cached snapshot; only a gated request with a stale (or no)
+    /// snapshot reads upstream, and the provider's fetch floor
+    /// refuses a new read inside the interval (RateLimited).
     fn entitlement_composition(
         &self,
         request_deadline: Instant,
+        gated: bool,
     ) -> Result<Option<VpnEntitlements>, RpcError> {
         if self.entitlement.current().is_none() {
             // No adapter installed = the login-free surface: no
             // session exists, no account, no tier — None is the
             // documented semantics (queryable without guessing).
             return Ok(None);
+        }
+        if let Some((snapshot, age)) = self.entitlement.cached_with_age()
+            && (!gated || age < ENTITLEMENT_MIN_REFRESH)
+        {
+            return Ok(Some(snapshot));
         }
         // SINGLE-FLIGHT (Codex PR#9 round 4, P1): concurrent callers
         // share one worker's channel — no thread-per-request
@@ -727,15 +870,14 @@ impl SelectionEngine {
         // gives up at the deadline's remainder (fail-closed), never
         // overruns it toward the IPC client's 10 s timeout.
         let budget = configured.min(request_deadline.saturating_duration_since(Instant::now()));
-        let slot = self.entitlement.single_flight_slot()?;
+        let slot = match self.entitlement.single_flight_slot(gated)? {
+            SlotOrSnapshot::Snapshot(snapshot) => return Ok(Some(snapshot)),
+            SlotOrSnapshot::Slot(slot) => slot,
+        };
         let outcome = self.entitlement.wait_for_outcome(&slot, budget);
-        // The slot clears only when the outcome LANDED for this waiter
-        // AND the cell still holds THIS slot (a racing waiter's clear +
-        // a new install must survive); a budget-timeout waiter leaves
-        // it (the landed result serves the next waiter — broadcast).
-        if outcome.is_some() {
-            self.entitlement.clear_single_flight(&slot);
-        }
+        // A budget-timeout waiter leaves the slot (the landed result
+        // serves the next waiter — broadcast); a landed outcome clears
+        // it below, AFTER the snapshot is published.
         let Some(result) = outcome else {
             tracing::warn!(
                 budget_ms = budget.as_millis() as u64,
@@ -770,6 +912,26 @@ impl SelectionEngine {
             .transition
             .lock()
             .expect("entitlement transition lock");
+        let composed = self.publish_outcome(&slot, result);
+        // The slot clears only once the outcome is PUBLISHED, still
+        // under the transition lock (PR #43 review, P2): a concurrent
+        // request entering single_flight_slot sees either the
+        // completed slot (and joins its landed result) or the stored
+        // snapshot — never the gap between them, where the floor
+        // refused RateLimited. Only THIS slot clears (a racing
+        // waiter's clear + a new install must survive).
+        self.entitlement.clear_single_flight(&slot);
+        composed
+    }
+
+    /// Checks a landed outcome against the current adapter generation
+    /// and publishes (or withdraws) the cached snapshot. The caller
+    /// holds the transition lock.
+    fn publish_outcome(
+        &self,
+        slot: &EntitlementFetchSlot,
+        result: Result<VpnEntitlements, RpcError>,
+    ) -> Result<Option<VpnEntitlements>, RpcError> {
         if slot.generation != self.entitlement.current_generation() {
             return Err(RpcError::new(
                 RpcErrorCode::EntitlementMissing,
@@ -989,7 +1151,7 @@ impl SelectionEngine {
         let budget = std::time::Duration::from_millis(
             self.config.server_selection.entitlement_fetch_budget_ms,
         );
-        let snapshot = self.entitlement_composition(Instant::now() + budget)?;
+        let snapshot = self.entitlement_composition(Instant::now() + budget, true)?;
         Ok(match Self::pf_entitlement(snapshot.as_ref()) {
             Some(paid) => crate::features::PortForwardingEntitlement::Known(paid),
             None => crate::features::PortForwardingEntitlement::Unknown,
@@ -1423,7 +1585,8 @@ impl SelectionEngine {
         // nothing; FR-23P's own stage ahead of online state). The
         // wait clamps to this request deadline's remainder (round 7)
         // — the configured budget only tightens it.
-        let entitlements = self.entitlement_composition(request_deadline)?;
+        let entitlements =
+            self.entitlement_composition(request_deadline, entitlement_gated(target, modifiers))?;
         let pf_entitled = Self::pf_entitlement(entitlements.as_ref());
         let account_tier = Self::account_tier(entitlements.as_ref());
         // The GATEWAY authorization (Codex PR#9 rounds 4+5, P1): a
@@ -1918,7 +2081,7 @@ impl SelectionEngine {
             .iter()
             .map(|entry| {
                 let availability = self.group_availability(
-                    cached.as_ref().map(|(_, _, document)| document),
+                    cached.as_ref().map(|(_, _, document)| document.as_ref()),
                     entry,
                     &weights,
                     snapshot.as_ref(),
@@ -2102,7 +2265,7 @@ impl SelectionEngine {
         let availability = self.group_availability(
             self.cached_catalog()?
                 .as_ref()
-                .map(|(_, _, document)| document),
+                .map(|(_, _, document)| document.as_ref()),
             entry,
             &weights,
             snapshot.as_ref(),
@@ -2244,6 +2407,32 @@ fn probe_endpoint(catalog: &CatalogDocument, logical_id: &str) -> Option<SocketA
 }
 
 /// Maps the wire feature vocabulary onto the core's.
+/// Whether a selection request is ENTITLEMENT-GATED (M6 S2): its
+/// answer can turn on a paid capability the cached snapshot may no
+/// longer reflect, so a stale snapshot is refreshed (inside the
+/// fetch floor). Ungated = a generic target (fastest, random,
+/// country, state, city) carrying no paid-feature constraint — any
+/// cached snapshot answers it, so the default connect path never
+/// adds an upstream read once the first snapshot exists. Named
+/// servers, special classes, gateways, Secure Core, groups and
+/// profiles are gated (conservative: the tier decides them).
+fn entitlement_gated(target: &ConnectTarget, modifiers: &SelectionModifiers) -> bool {
+    let generic = matches!(
+        target,
+        ConnectTarget::Fastest
+            | ConnectTarget::Random
+            | ConnectTarget::Country { .. }
+            | ConnectTarget::State { .. }
+            | ConnectTarget::City { .. }
+    );
+    let paid_feature = modifiers
+        .required_features
+        .iter()
+        .chain(modifiers.optional_features.iter())
+        .any(|feature| !matches!(feature, SelectionFeature::Ipv6));
+    !generic || paid_feature
+}
+
 fn wire_features(
     required: &[SelectionFeature],
     optional: &[SelectionFeature],
@@ -2789,16 +2978,17 @@ pub(crate) mod tests {
             Arc::new(config),
             Path::new("/hermetic-unused"),
             Path::new("/hermetic-unused"),
+            Arc::default(),
         );
         engine.now_ms = Box::new(move || now_ms);
         engine.connect = Box::new(connect);
         engine.catalog_read = Box::new(|| {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: catalog_body(),
-            }))
+            })))
         });
         engine.location_read = Box::new(|| Ok(None));
         engine
@@ -2841,12 +3031,12 @@ pub(crate) mod tests {
         let body = r#"{"Code":1000,"Error":"","StatusID":"t","LogicalServers":[{"ID":"id-CH#10","Name":"CH#10","City":null,"State":null,"EntryCountry":"CH","ExitCountry":"CH","Domain":null,"Tier":2,"Features":0,"Status":1,"Load":10,"Score":1.0,"HostCountry":null,"GatewayName":null,"Translations":null,"Servers":[{"ID":"p-online","EntryIP":null,"ExitIP":null,"Domain":"ch-10.protonvpn.net","Status":1,"Label":"","X25519PublicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","Signature":null,"Generation":null,"ServicesDownReason":null,"EntryPerProtocol":{"WireGuardUDP":{"IPv4":"192.0.2.10","Ports":null},"WireGuardTCP":{"IPv4":"192.0.2.10","Ports":[443]},"WireGuardTLS":null,"OpenVPNUDP":null,"OpenVPNTCP":null}},{"ID":"p-offline","EntryIP":null,"ExitIP":null,"Domain":"off.protonvpn.net","Status":0,"Label":"","X25519PublicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","Signature":null,"Generation":null,"ServicesDownReason":null,"EntryPerProtocol":null},{"ID":"p-keyless","EntryIP":"198.51.100.7","ExitIP":null,"Domain":"keyless.protonvpn.net","Status":1,"Label":"","X25519PublicKey":null,"Signature":null,"Generation":null,"ServicesDownReason":null,"EntryPerProtocol":null}]}]}"#.to_string();
         let mut engine = engine_over(SystemConfig::default(), 1_000_000, never_answers);
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"t\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
 
         let params = engine.tunnel_params("id-CH#10").expect("the join");
@@ -2889,12 +3079,12 @@ pub(crate) mod tests {
         let bare = r#"{"Code":1000,"Error":"","StatusID":"t","LogicalServers":[{"ID":"id-X#1","Name":"X#1","City":null,"State":null,"EntryCountry":"X","ExitCountry":"X","Domain":null,"Tier":0,"Features":0,"Status":1,"Load":1,"Score":1.0,"HostCountry":null,"GatewayName":null,"Translations":null,"Servers":[{"ID":"p","EntryIP":null,"ExitIP":null,"Domain":"x.example","Status":1,"Label":"","X25519PublicKey":null,"Signature":null,"Generation":null,"ServicesDownReason":null,"EntryPerProtocol":null}]}]}"#.to_string();
         let mut engine = engine_over(SystemConfig::default(), 1_000_000, never_answers);
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"t\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: bare.clone(),
-            }))
+            })))
         });
         let error = engine.tunnel_params("id-X#1").unwrap_err();
         assert!(
@@ -3151,7 +3341,7 @@ pub(crate) mod tests {
         let deadline = Instant::now() + Duration::from_millis(250);
         let start = Instant::now();
         let error = engine
-            .entitlement_composition(deadline)
+            .entitlement_composition(deadline, true)
             .expect_err("the deadline's remainder bounds the wait");
         assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
         let elapsed = start.elapsed();
@@ -3177,7 +3367,7 @@ pub(crate) mod tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         let start = Instant::now();
         let error = engine
-            .entitlement_composition(deadline)
+            .entitlement_composition(deadline, true)
             .expect_err("the configured budget still bounds the wait");
         assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
         let elapsed = start.elapsed();
@@ -3577,12 +3767,12 @@ pub(crate) mod tests {
         .to_string();
         let mut engine = default_engine();
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
         engine
             .entitlement()
@@ -3746,7 +3936,7 @@ pub(crate) mod tests {
             .entitlement()
             .install(Arc::new(NeverLandingEntitlements));
         let _ = engine
-            .entitlement_composition(Instant::now() + Duration::from_millis(100))
+            .entitlement_composition(Instant::now() + Duration::from_millis(100), true)
             .expect_err("account A never lands — the deadline refuses");
 
         engine
@@ -3905,8 +4095,10 @@ pub(crate) mod tests {
         engine
             .resolve(&country("GB"), &modifiers())
             .expect("the first fetch primes the paid cache");
+        // Past the reuse window a GATED read (the PF path) refetches.
+        engine.entitlement().advance_clock(ENTITLEMENT_MIN_REFRESH);
         let error = engine
-            .resolve(&country("GB"), &modifiers())
+            .port_forwarding_entitlement()
             .expect_err("the transport failure refuses the composition");
         assert_eq!(error.code, RpcErrorCode::NetworkUnavailable);
         let availability = availability_of(
@@ -3916,6 +4108,247 @@ pub(crate) mod tests {
         assert!(
             availability.available,
             "the last-known-good snapshot serves the listing: {availability:?}"
+        );
+    }
+
+    /// An adapter that counts its upstream reads (M6 S2: the gating and
+    /// floor pins assert on the fetch count, never on timing).
+    struct CountingEntitlements {
+        inner: Arc<dyn EntitlementsApi>,
+        fetches: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl EntitlementsApi for CountingEntitlements {
+        fn fetch(
+            &self,
+        ) -> Result<
+            protonwire_api::entitlements::VpnEntitlements,
+            protonwire_api::entitlements::EntitlementsError,
+        > {
+            self.fetches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.fetch()
+        }
+    }
+
+    fn counting(
+        engine: &SelectionEngine,
+        inner: impl EntitlementsApi + 'static,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        engine.entitlement().install(Arc::new(CountingEntitlements {
+            inner: Arc::new(inner),
+            fetches: Arc::clone(&fetches),
+        }));
+        fetches
+    }
+
+    fn fetched(counter: &std::sync::atomic::AtomicUsize) -> usize {
+        counter.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn with_feature(feature: SelectionFeature) -> SelectionModifiers {
+        SelectionModifiers {
+            required_features: vec![feature],
+            ..modifiers()
+        }
+    }
+
+    /// Selection parses a cache revision once: the same shared revision
+    /// serves the same parsed document; a new revision is parsed anew.
+    #[test]
+    fn a_cache_revision_is_parsed_once_across_selections() {
+        let revision = |etag: &str| {
+            Arc::new(CachedCatalog {
+                schema_version: 1,
+                etag: Some(etag.to_owned()),
+                fetched_unix: 1_771_000_000,
+                body: catalog_body(),
+            })
+        };
+        let current = Arc::new(Mutex::new(revision("\"rev-1\"")));
+        let mut engine = default_engine();
+        let source = Arc::clone(&current);
+        engine.catalog_read = Box::new(move || Ok(Some(Arc::clone(&source.lock().unwrap()))));
+        let (_, _, first) = engine.cached_catalog().unwrap().unwrap();
+        let (_, _, again) = engine.cached_catalog().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "one parse per revision");
+        engine
+            .resolve(&ConnectTarget::Fastest, &modifiers())
+            .expect("selection runs on the memoized document");
+        *current.lock().unwrap() = revision("\"rev-2\"");
+        let (etag, _, second) = engine.cached_catalog().unwrap().unwrap();
+        assert_eq!(etag.as_deref(), Some("\"rev-2\""));
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "a new revision is parsed anew"
+        );
+    }
+
+    /// M6 S2 gating matrix: once a snapshot exists, an UNGATED request
+    /// (generic target, no paid feature) never reads upstream again —
+    /// however stale the snapshot. Only gated requests refresh.
+    #[test]
+    fn ungated_requests_reuse_any_cached_snapshot() {
+        let engine = default_engine();
+        let fetches = counting(&engine, FakeEntitlements::paid());
+        engine
+            .resolve(&country("GB"), &modifiers())
+            .expect("the first request composes");
+        assert_eq!(fetched(&fetches), 1);
+        engine
+            .entitlement()
+            .advance_clock(ENTITLEMENT_MIN_REFRESH * 10);
+        for target in [ConnectTarget::Fastest, ConnectTarget::Random, country("GB")] {
+            let _ = engine.resolve(&target, &with_feature(SelectionFeature::Ipv6));
+            let _ = engine.resolve(&target, &modifiers());
+        }
+        assert_eq!(fetched(&fetches), 1, "no ungated request read upstream");
+    }
+
+    /// Gated requests inside the window reuse the snapshot; past it,
+    /// each gated shape refreshes (one read per window).
+    #[test]
+    fn gated_requests_refresh_a_stale_snapshot_once_per_window() {
+        let engine = default_engine();
+        let fetches = counting(&engine, FakeEntitlements::paid());
+        engine
+            .resolve(&country("GB"), &modifiers())
+            .expect("the first request composes");
+        let gated: Vec<(ConnectTarget, SelectionModifiers)> = vec![
+            (country("GB"), with_feature(SelectionFeature::P2p)),
+            (country("GB"), with_feature(SelectionFeature::Tor)),
+            (country("GB"), with_feature(SelectionFeature::SecureCore)),
+            (country("GB"), with_feature(SelectionFeature::Streaming)),
+            (
+                country("GB"),
+                with_feature(SelectionFeature::PortForwarding),
+            ),
+            (
+                ConnectTarget::Server {
+                    server: "GB#1".to_owned(),
+                },
+                modifiers(),
+            ),
+            (
+                ConnectTarget::Special {
+                    class: SpecialClass::P2p,
+                },
+                modifiers(),
+            ),
+        ];
+        for (target, request) in &gated {
+            let _ = engine.resolve(target, request);
+        }
+        assert_eq!(
+            fetched(&fetches),
+            1,
+            "a fresh snapshot serves gated requests"
+        );
+        for (round, (target, request)) in gated.iter().enumerate() {
+            engine
+                .entitlement()
+                .advance_clock(ENTITLEMENT_MIN_REFRESH + Duration::from_secs(1));
+            let _ = engine.resolve(target, request);
+            assert_eq!(
+                fetched(&fetches),
+                round + 2,
+                "{target:?} refreshed the stale snapshot"
+            );
+        }
+        engine
+            .entitlement()
+            .advance_clock(ENTITLEMENT_MIN_REFRESH + Duration::from_secs(1));
+        engine
+            .port_forwarding_entitlement()
+            .expect("the PF path composes");
+        assert_eq!(fetched(&fetches), gated.len() + 2, "the PF path is gated");
+    }
+
+    /// The fetch floor: a read that left no usable snapshot cannot be
+    /// retried upstream inside the interval — the request refuses
+    /// RateLimited without touching the adapter; past the interval the
+    /// next read goes out.
+    #[test]
+    fn the_fetch_floor_refuses_a_second_read_inside_the_interval() {
+        let engine = default_engine();
+        let fetches = counting(
+            &engine,
+            TransportFailingAfterFirstFetch {
+                served: std::sync::atomic::AtomicBool::new(true),
+            },
+        );
+        let error = engine
+            .port_forwarding_entitlement()
+            .expect_err("the transport failure refuses");
+        assert_eq!(error.code, RpcErrorCode::NetworkUnavailable);
+        for _ in 0..5 {
+            let error = engine
+                .resolve(&country("GB"), &modifiers())
+                .expect_err("the floor refuses the retry");
+            assert_eq!(error.code, RpcErrorCode::RateLimited, "{error}");
+        }
+        assert_eq!(fetched(&fetches), 1, "the floor held every retry");
+        engine.entitlement().advance_clock(ENTITLEMENT_MIN_REFRESH);
+        let _ = engine.resolve(&country("GB"), &modifiers());
+        assert_eq!(fetched(&fetches), 2, "the interval elapsed — one new read");
+    }
+
+    /// PR #43 review (P2): a gated request that missed the cache while
+    /// a sibling's fetch was landing reaches the slot step after the
+    /// snapshot is published and the slot cleared — it reuses the
+    /// snapshot instead of refusing RateLimited, and reads nothing.
+    #[test]
+    fn a_request_queued_behind_a_landed_fetch_reuses_its_snapshot() {
+        let engine = default_engine();
+        let fetches = counting(&engine, FakeEntitlements::paid());
+        engine
+            .resolve(&country("GB"), &with_feature(SelectionFeature::P2p))
+            .expect("the first request composes");
+        // The sibling's state at the slot step: the cache check it ran
+        // earlier missed, the fetch since published and cleared.
+        match engine
+            .entitlement()
+            .single_flight_slot(true)
+            .expect("a published snapshot is never rate limited")
+        {
+            SlotOrSnapshot::Snapshot(snapshot) => assert!(snapshot.max_tier.is_some()),
+            SlotOrSnapshot::Slot(_) => panic!("a fresh snapshot must not start a fetch"),
+        }
+        assert_eq!(fetched(&fetches), 1);
+    }
+
+    /// An adapter transition (login of another account) resets the
+    /// floor and the cache: the new account reads at once and never
+    /// sees the previous account's snapshot. clear() (logout) returns
+    /// the composition to the login-free None without a read.
+    #[test]
+    fn transitions_reset_the_floor_and_clear_returns_to_login_free() {
+        let engine = default_engine();
+        let first = counting(&engine, FakeEntitlements::paid());
+        engine
+            .resolve(&country("GB"), &modifiers())
+            .expect("composes");
+        let second = counting(&engine, FakeEntitlements::free());
+        let _ = engine.resolve(&country("GB"), &modifiers());
+        assert_eq!((fetched(&first), fetched(&second)), (1, 1));
+        engine.entitlement().clear();
+        assert!(engine.entitlement().current().is_none());
+        let deadline = Instant::now() + Duration::from_millis(100);
+        assert_eq!(
+            engine
+                .entitlement_composition(deadline, true)
+                .expect("login-free"),
+            None
+        );
+        let availability = availability_of(
+            &engine.groups_catalog().expect("the registry serves"),
+            "proton:max-security",
+        );
+        assert_eq!(
+            availability.reason.as_deref(),
+            Some("entitlement-composition-missing"),
+            "logout dropped the cached snapshot: {availability:?}"
         );
     }
 
@@ -3982,12 +4415,12 @@ pub(crate) mod tests {
             .entitlement()
             .install(Arc::new(FakeEntitlements::paid()));
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
         let result = engine
             .resolve(
@@ -4209,12 +4642,12 @@ pub(crate) mod tests {
             engine.catalog_read = Box::new(move || {
                 let etag = etag.lock().expect("etag holder").clone();
                 let fetched = *fetched_unix.lock().expect("fetched holder");
-                Ok(Some(CachedCatalog {
+                Ok(Some(Arc::new(CachedCatalog {
                     schema_version: 1,
                     etag: (!etag.is_empty()).then_some(etag),
                     fetched_unix: fetched,
                     body: body.clone(),
-                }))
+                })))
             });
         }
         let by_latency = SelectionModifiers {
@@ -4411,12 +4844,12 @@ pub(crate) mod tests {
         };
         let mut engine = engine_over(SystemConfig::default(), 1_000_000, answers);
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
         let error = engine
             .resolve(
@@ -4454,6 +4887,7 @@ pub(crate) mod tests {
             Arc::new(SystemConfig::default()),
             Path::new("/hermetic-unused"),
             Path::new("/hermetic-unused"),
+            Arc::default(),
         );
         let first = (engine.now_ms)();
         std::thread::sleep(Duration::from_millis(5));
@@ -4523,12 +4957,12 @@ pub(crate) mod tests {
             .entitlement()
             .install(Arc::new(FakeEntitlements::paid()));
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
         let result = engine
             .resolve(
@@ -4747,12 +5181,12 @@ pub(crate) mod tests {
                 if !parked.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(400));
                 }
-                Ok(Some(CachedCatalog {
+                Ok(Some(Arc::new(CachedCatalog {
                     schema_version: 1,
                     etag: Some(etag),
                     fetched_unix: fetched,
                     body: body.clone(),
-                }))
+                })))
             });
         }
         let engine = std::sync::Arc::new(bare_engine);
@@ -5149,12 +5583,12 @@ pub(crate) mod tests {
             let body = catalog_body();
             engine.catalog_read = Box::new(move || {
                 let (etag, fetched) = revision.lock().expect("revision holder").clone();
-                Ok(Some(CachedCatalog {
+                Ok(Some(Arc::new(CachedCatalog {
                     schema_version: 1,
                     etag: Some(etag),
                     fetched_unix: fetched,
                     body: body.clone(),
-                }))
+                })))
             });
         }
         engine

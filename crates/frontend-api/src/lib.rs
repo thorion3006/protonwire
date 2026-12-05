@@ -30,11 +30,11 @@ pub use proto::{
     Fido2ChallengeParams, GroupAvailability, GroupDetails, GroupProvenance, GroupSummary,
     GroupsCatalog, HardFiltersReport, HelloAck, HelloError, LoginBlockedReason, LoginOutcome,
     NatMode, PROTOCOL_VERSION, PersistenceHealth, PhysicalCountrySource, PhysicalCountryValue,
-    Request, RequestResult, ResolvedSelector, Response, RpcError, RpcErrorCode, SecretParam,
-    SelectedServer, SelectionCatalogProvenance, SelectionFeature, SelectionModifiers,
-    SelectionProtocol, SelectionResult, ServerMessage, ServersRefreshOutcome, ServersRefreshReport,
-    SessionStatus, SpecialClass, StageReport, WeightedBreakdownWire, WinnerSignals,
-    WritableStoreStatus,
+    Request, RequestResult, ResolvedSelector, Response, RpcError, RpcErrorCode,
+    SERVERS_LIST_CHUNK_BYTES, SecretParam, SelectedServer, SelectionCatalogProvenance,
+    SelectionFeature, SelectionModifiers, SelectionProtocol, SelectionResult, ServerMessage,
+    ServersRefreshOutcome, ServersRefreshReport, SessionStatus, SpecialClass, StageReport,
+    WeightedBreakdownWire, WinnerSignals, WritableStoreStatus,
 };
 pub use state::{
     AgentFeatures, DaemonState, FeatureSetting, FeaturesState, ForwardedPortPhase,

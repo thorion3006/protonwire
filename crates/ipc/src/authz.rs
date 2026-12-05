@@ -30,7 +30,7 @@ pub fn required_role(request: &Request) -> IpcRole {
         // and the daemon is the single-account privileged host
         // (per-UID account namespacing rides the per-UID overlay
         // milestone).
-        | Request::ServersList
+        | Request::ServersList { .. }
         | Request::ServersRefresh { .. }
         | Request::BeginLogin { .. }
         | Request::SubmitTwoFactor { .. }
@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn s9_surface_requests_allow_any_user() {
         for req in [
-            Request::ServersList,
+            Request::ServersList { offset: 0 },
             Request::ServersRefresh {
                 confirmation_token: None,
             },

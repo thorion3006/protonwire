@@ -53,6 +53,7 @@
 //! precedent (sibling temp file, fsync, rename) with size/count caps
 //! enforced both at parse time and at store time.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -62,13 +63,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::fs_trust::{self, MissingLeaf};
 
-/// Upper bound for the raw catalog document (16 MiB — the live catalog is
-/// a few MiB and grows slowly; anything larger is garbage or an attack).
-pub const MAX_CATALOG_BYTES: usize = 16 << 20;
+/// Upper bound for the raw catalog document (64 MiB). Raised from 16 MiB on
+/// 2026-12-05, when production carried 18,392 logicals: the cache file
+/// stores the body escaped and pretty-printed under the same cap, so the
+/// cap keeps several times the live size as headroom.
+pub const MAX_CATALOG_BYTES: usize = 64 << 20;
 
-/// Maximum logical servers in one document (the live catalog carries a
-/// few thousand logicals; five digits with headroom).
-pub const MAX_LOGICAL_SERVERS: usize = 16_384;
+/// Maximum logical servers in one document. Production carried 18,392 on
+/// 2026-12-05 (the earlier 16,384 cap assumed a few thousand); 65,536
+/// keeps over 3x headroom.
+pub const MAX_LOGICAL_SERVERS: usize = 65_536;
 
 /// Maximum total physical servers across the document (logical→physical
 /// fan-out is single digits; the cap bounds aggregate work per parse).
@@ -131,9 +135,10 @@ pub struct CatalogDocument {
     /// The API error-detail bag; empty on success, never feeds the model.
     #[serde(rename = "Details")]
     pub details: Option<ApiErrorDetails>,
-    /// Conditional-refresh status token (android `StatusID`).
+    /// Conditional-refresh status token (android `StatusID`). Absent from
+    /// the production response by 2026-12-05; nothing consumes it.
     #[serde(rename = "StatusID")]
-    pub status_id: String,
+    pub status_id: Option<String>,
     /// Response metadata; `None` when the API omits it.
     #[serde(rename = "ResponseMetadata")]
     pub response_metadata: Option<ResponseMetadata>,
@@ -149,8 +154,14 @@ impl CatalogDocument {
         if body.len() > MAX_CATALOG_BYTES {
             return Err(CatalogError::TooLarge(body.len()));
         }
-        let doc: Self =
-            serde_json::from_slice(body).map_err(|e| CatalogError::Malformed(e.to_string()))?;
+        let doc: Self = serde_json::from_slice(body).map_err(|e| {
+            let mut detail = e.to_string();
+            if let Some(survey) = survey_unknown_fields(body) {
+                detail.push_str("; ");
+                detail.push_str(&survey);
+            }
+            CatalogError::Malformed(detail)
+        })?;
         if doc.code != 1000 {
             return Err(CatalogError::Api {
                 code: doc.code,
@@ -170,6 +181,209 @@ impl CatalogDocument {
     }
 }
 
+/// The most unknown fields one drift survey names.
+const MAX_SURVEYED_FIELDS: usize = 32;
+
+/// One step from the document root to a modelled object.
+#[derive(Clone, Copy)]
+enum Step {
+    /// The value under an object key.
+    Key(&'static str),
+    /// Each element of an array.
+    Each,
+}
+
+/// The modelled object positions the drift survey checks, as paths from
+/// the document root. Every struct in the catalog model appears here.
+const SURVEYED_PATHS: &[&[Step]] = {
+    use Step::{Each, Key};
+    const LOGICAL: [Step; 2] = [Key("LogicalServers"), Each];
+    const PHYSICAL: [Step; 4] = [Key("LogicalServers"), Each, Key("Servers"), Each];
+    const EPP: [Step; 5] = [
+        Key("LogicalServers"),
+        Each,
+        Key("Servers"),
+        Each,
+        Key("EntryPerProtocol"),
+    ];
+    &[
+        &[],
+        &[Key("ResponseMetadata")],
+        &[Key("Details")],
+        &[Key("Details"), Key("Actions"), Each],
+        &LOGICAL,
+        &[Key("LogicalServers"), Each, Key("StatusReference")],
+        &[Key("LogicalServers"), Each, Key("EntryLocation")],
+        &[Key("LogicalServers"), Each, Key("ExitLocation")],
+        &[Key("LogicalServers"), Each, Key("Location")],
+        &PHYSICAL,
+        &EPP,
+        &[
+            Key("LogicalServers"),
+            Each,
+            Key("Servers"),
+            Each,
+            Key("EntryPerProtocol"),
+            Key("WireGuardUDP"),
+        ],
+        &[
+            Key("LogicalServers"),
+            Each,
+            Key("Servers"),
+            Each,
+            Key("EntryPerProtocol"),
+            Key("WireGuardTCP"),
+        ],
+        &[
+            Key("LogicalServers"),
+            Each,
+            Key("Servers"),
+            Each,
+            Key("EntryPerProtocol"),
+            Key("WireGuardTLS"),
+        ],
+        &[
+            Key("LogicalServers"),
+            Each,
+            Key("Servers"),
+            Each,
+            Key("EntryPerProtocol"),
+            Key("OpenVPNUDP"),
+        ],
+        &[
+            Key("LogicalServers"),
+            Each,
+            Key("Servers"),
+            Each,
+            Key("EntryPerProtocol"),
+            Key("OpenVPNTCP"),
+        ],
+    ]
+};
+
+/// The field names the model accepts at `path`, read from the model
+/// itself: a probe document holding one unknown key at that position
+/// fails with serde's "expected one of" list. No hand-kept copy to
+/// drift out of sync. `None` when the position does not reject the
+/// probe (the path is not a strict struct).
+fn modelled_fields(path: &[Step]) -> Option<BTreeSet<String>> {
+    let mut probe = serde_json::json!({ "\u{1}": 0 });
+    for step in path.iter().rev() {
+        probe = match step {
+            Step::Key(key) => serde_json::json!({ *key: probe }),
+            Step::Each => serde_json::json!([probe]),
+        };
+    }
+    let message = serde_json::from_value::<CatalogDocument>(probe)
+        .err()?
+        .to_string();
+    let expected = message.strip_prefix("unknown field `\u{1}`, ")?;
+    Some(
+        expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The objects at `path` in `value`.
+fn objects_at<'a>(
+    value: &'a serde_json::Value,
+    path: &[Step],
+    out: &mut Vec<&'a serde_json::Map<String, serde_json::Value>>,
+) {
+    match path.split_first() {
+        None => {
+            if let Some(map) = value.as_object() {
+                out.push(map);
+            }
+        }
+        Some((Step::Key(key), rest)) => {
+            if let Some(child) = value.get(*key) {
+                objects_at(child, rest, out);
+            }
+        }
+        Some((Step::Each, rest)) => {
+            for child in value.as_array().into_iter().flatten() {
+                objects_at(child, rest, out);
+            }
+        }
+    }
+}
+
+fn json_type(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "bool",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// Names EVERY unknown field in a drifted document, at every modelled
+/// position, not just the first one serde stops at, so one failed
+/// refresh shows the whole drift (each forced refresh spends the
+/// account's refresh budget). Diagnostic only: the document still
+/// fails. Reports each field's position, the JSON types it carried and
+/// how many objects held it, never a value. `None` when the body is not
+/// JSON or has no unknown field (the failure is then a type or value
+/// drift, which serde's own message names).
+fn survey_unknown_fields(body: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let mut found: BTreeMap<(String, String), (BTreeSet<&'static str>, usize)> = BTreeMap::new();
+    for path in SURVEYED_PATHS {
+        let Some(known) = modelled_fields(path) else {
+            continue;
+        };
+        let mut objects = Vec::new();
+        objects_at(&value, path, &mut objects);
+        let label = path
+            .iter()
+            .map(|step| match step {
+                Step::Key(key) => (*key).to_owned(),
+                Step::Each => "[]".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(".")
+            .replace(".[]", "[]");
+        for object in objects {
+            for (key, field) in object {
+                if !known.contains(key) {
+                    let entry = found
+                        .entry((label.clone(), key.clone()))
+                        .or_insert_with(|| (BTreeSet::new(), 0));
+                    entry.0.insert(json_type(field));
+                    entry.1 += 1;
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let total = found.len();
+    let mut listed: Vec<String> = found
+        .iter()
+        .take(MAX_SURVEYED_FIELDS)
+        .map(|((label, key), (types, count))| {
+            let at = if label.is_empty() {
+                String::new()
+            } else {
+                format!("{label}.")
+            };
+            let types: Vec<&str> = types.iter().copied().collect();
+            format!("`{at}{key}` ({}; in {count} objects)", types.join("|"))
+        })
+        .collect();
+    if total > MAX_SURVEYED_FIELDS {
+        listed.push(format!("and {} more", total - MAX_SURVEYED_FIELDS));
+    }
+    Some(format!("unknown fields: {}", listed.join(", ")))
+}
 /// Enforces the recorded VALUE domains — the drift doctrine applied to
 /// values, not just field names: a structurally valid field carrying a
 /// number the model has no representation for (`Status: 2` mapped to
@@ -291,6 +505,11 @@ pub struct LogicalServer {
     /// State or region where exposed; null outside a few countries.
     #[serde(rename = "State")]
     pub state: Option<String>,
+    /// A region label (added upstream by 2026-12-05; null or a string,
+    /// not modelled by the official Android or Python clients). Carried,
+    /// not yet consumed by selection.
+    #[serde(rename = "Region")]
+    pub region: Option<String>,
     /// Entry country code (Secure Core entry, else equals exit).
     #[serde(rename = "EntryCountry")]
     pub entry_country: String,
@@ -326,6 +545,16 @@ pub struct LogicalServer {
     /// data, never fabricated here.
     #[serde(rename = "GatewayName")]
     pub gateway_name: Option<String>,
+    /// The owning organization for business-dedicated logicals (added
+    /// upstream by 2026-12-05; null on the public fleet). Carried, not
+    /// consumed: gateway authorization stays S8 entitlement data.
+    #[serde(rename = "OrganizationID")]
+    pub organization_id: Option<String>,
+    /// The dedicated VPN gateway this logical belongs to (added upstream
+    /// by 2026-12-05; null on every public logical). Carried, not
+    /// consumed: gateway authorization stays S8 entitlement data.
+    #[serde(rename = "VPNGatewayID")]
+    pub vpn_gateway_id: Option<String>,
     /// Localized city/state names keyed by language code; values may be
     /// null (no translation).
     #[serde(rename = "Translations")]
@@ -459,6 +688,17 @@ pub struct LegacyLocation {
     pub long: f32,
 }
 
+/// A physical server's `Generation`: the recorded contract carried a
+/// string, production carries an integer (2026-12-05). Not consumed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum ServerGeneration {
+    /// The integer shape production serves.
+    Number(u64),
+    /// The recorded string shape.
+    Text(String),
+}
+
 /// One physical server: the network identity a connection lands on.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -491,12 +731,19 @@ pub struct PhysicalServer {
     /// authenticity to the connection layer).
     #[serde(rename = "Signature")]
     pub signature: Option<String>,
-    /// Server hardware generation.
+    /// Server hardware generation. Recorded as a string, served as an
+    /// integer by 2026-12-05 (0 on every server): both are accepted.
     #[serde(rename = "Generation")]
-    pub generation: Option<String>,
+    pub generation: Option<ServerGeneration>,
     /// Why services are down, when they are.
     #[serde(rename = "ServicesDownReason")]
     pub services_down_reason: Option<String>,
+    /// A bitmask of the physical server's services that are down (added
+    /// upstream by 2026-12-05; observed 0, 1, 32, 33, 35, with 0 on almost
+    /// every server). The bits are undocumented: carried, not consumed;
+    /// `Status` stays the availability gate.
+    #[serde(rename = "ServicesDown")]
+    pub services_down: Option<u32>,
     /// Per-protocol entry addresses; `None` on legacy entries that only
     /// carry [`Self::entry_ip`].
     #[serde(rename = "EntryPerProtocol")]
@@ -589,6 +836,15 @@ pub enum CatalogCacheError {
 /// precedent: concurrent writers get distinct siblings).
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// A cache file's identity for [`CatalogCache::load_strict_memoized`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheFileKey {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+}
+
 /// Atomic store for the server catalog under `/var/cache/protonwire`
 /// (typically `servers.json` inside
 /// [`crate::paths::ConfigPaths::cache_dir`]).
@@ -619,6 +875,60 @@ impl CatalogCache {
     ) -> Result<Option<CachedCatalog>, CatalogCacheError> {
         fs_trust::verify_trusted_path(&self.path, trust_root, MissingLeaf::Allow)?;
         self.load_validated()
+    }
+
+    /// [`Self::load_strict`] memoized by the cache file's identity
+    /// (device, inode, size, modification time): a repeat read of an
+    /// unchanged file returns the document already validated instead of
+    /// re-parsing it (the production catalog is over 13 MB). The path
+    /// trust walk runs on every call. The store replaces the file by
+    /// rename, so every new revision has a new identity and reloads.
+    pub fn load_strict_memoized(
+        &self,
+        trust_root: &Path,
+        memo: &std::sync::Mutex<Option<(CacheFileKey, std::sync::Arc<CachedCatalog>)>>,
+    ) -> Result<Option<std::sync::Arc<CachedCatalog>>, CatalogCacheError> {
+        fs_trust::verify_trusted_path(&self.path, trust_root, MissingLeaf::Allow)?;
+        self.load_memoized(memo)
+    }
+
+    /// The memo step of [`Self::load_strict_memoized`], after the trust
+    /// walk.
+    fn load_memoized(
+        &self,
+        memo: &std::sync::Mutex<Option<(CacheFileKey, std::sync::Arc<CachedCatalog>)>>,
+    ) -> Result<Option<std::sync::Arc<CachedCatalog>>, CatalogCacheError> {
+        use std::os::unix::fs::MetadataExt as _;
+        let mut memo = memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let meta = match std::fs::metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *memo = None;
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let key = CacheFileKey {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+        };
+        if let Some((known, doc)) = memo.as_ref()
+            && *known == key
+        {
+            return Ok(Some(std::sync::Arc::clone(doc)));
+        }
+        // Stat before read: a replacement racing this read is stored
+        // under the OLD identity, so the next call sees a new identity
+        // and reloads.
+        let Some(doc) = self.load_validated()? else {
+            *memo = None;
+            return Ok(None);
+        };
+        let doc = std::sync::Arc::new(doc);
+        *memo = Some((key, std::sync::Arc::clone(&doc)));
+        Ok(Some(doc))
     }
 
     /// The read+validate body of the load, after a caller has established
@@ -688,6 +998,50 @@ impl CatalogCache {
         Ok(())
     }
 
+    /// Where [`Self::store_rejected`] keeps the last rejected body: the
+    /// cache path with a `.rejected` suffix.
+    #[must_use]
+    pub fn rejected_path(&self) -> PathBuf {
+        let mut name = self
+            .path
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string)
+            .unwrap_or_else(|| "catalog".into());
+        name.push(".rejected");
+        self.path.with_file_name(name)
+    }
+
+    /// Keeps a fetched body the live model REJECTED (upstream drift) for
+    /// offline diagnosis, so mapping the drift never needs another
+    /// upstream fetch. Root-only (0600), written atomically, replaced by
+    /// the next rejection; the strict loader never reads it, so it can
+    /// never serve as a catalog. Bounded by [`MAX_CATALOG_BYTES`].
+    pub fn store_rejected(&self, body: &[u8]) -> Result<PathBuf, CatalogCacheError> {
+        if body.len() > MAX_CATALOG_BYTES {
+            return Err(CatalogCacheError::TooLarge(body.len()));
+        }
+        let target = self.rejected_path();
+        let parent = target.parent().unwrap_or(Path::new(".")).to_path_buf();
+        create_cache_dir(&parent)?;
+        let tmp = parent.join(format!(
+            ".catalog-rejected.tmp-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            file.write_all(body)?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&tmp, &target)?;
+        Ok(target)
+    }
+
     /// FR-13E: a not-modified response updates freshness without
     /// rewriting catalog data. The caller supplies the currently cached
     /// document (as strictly loaded); the stored body bytes are carried
@@ -730,6 +1084,49 @@ mod tests {
     /// module deserializes. See the module documentation for provenance.
     const FIXTURE: &str = include_str!("catalog_fixture.json");
 
+    /// A drifted document still fails, but the error names EVERY
+    /// unknown field across levels with its JSON types and object
+    /// count, never a value (2026-12-05: production added `Region` and
+    /// `OrganizationID`; serde alone names only the first).
+    #[test]
+    fn drift_names_every_unknown_field_without_values() {
+        let mut value: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let logicals = value["LogicalServers"].as_array_mut().unwrap();
+        let total = logicals.len();
+        for (index, logical) in logicals.iter_mut().enumerate() {
+            let region = if index == 0 {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!("SECRET-LABEL")
+            };
+            logical["FutureLabel"] = region;
+            logical["Servers"][0]["NewPhysicalFlag"] = serde_json::json!(7);
+        }
+        let body = serde_json::to_vec(&value).unwrap();
+        let error = CatalogDocument::from_bytes(&body).expect_err("drift still fails");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "`LogicalServers[].FutureLabel` (null|string; in {total} objects)"
+            )),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "`LogicalServers[].Servers[].NewPhysicalFlag` (number; in {total} objects)"
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("SECRET"), "values never leak: {message}");
+    }
+
+    /// Ordinary malformed input gets no survey suffix.
+    #[test]
+    fn a_non_drift_failure_has_no_survey() {
+        let error = CatalogDocument::from_bytes(b"{not json").expect_err("malformed");
+        assert!(!error.to_string().contains("unknown fields"), "{error}");
+    }
+
     fn find<'a>(catalog: &'a CatalogDocument, name: &str) -> &'a LogicalServer {
         catalog
             .logical_servers
@@ -745,7 +1142,8 @@ mod tests {
         let catalog = CatalogDocument::from_bytes(FIXTURE.as_bytes()).unwrap();
         assert_eq!(catalog.code, 1000);
         assert_eq!(
-            catalog.status_id, "logicals-status-token-1a2b3c",
+            catalog.status_id.as_deref(),
+            Some("logicals-status-token-1a2b3c"),
             "the status token (conditional-refresh revision) must be preserved"
         );
         assert_eq!(catalog.logical_servers.len(), 8);
@@ -1162,7 +1560,10 @@ mod tests {
         let doc = padded_catalog(MAX_CATALOG_BYTES - base);
         assert_eq!(doc.len(), MAX_CATALOG_BYTES);
         let parsed = CatalogDocument::from_bytes(doc.as_bytes()).unwrap();
-        assert_eq!(parsed.status_id.len(), MAX_CATALOG_BYTES - base);
+        assert_eq!(
+            parsed.status_id.as_deref().map(str::len),
+            Some(MAX_CATALOG_BYTES - base)
+        );
         let err =
             CatalogDocument::from_bytes(padded_catalog(MAX_CATALOG_BYTES - base + 1).as_bytes())
                 .unwrap_err();
@@ -1432,5 +1833,78 @@ mod tests {
             0,
             "cache dir must not be group/world writable, got {dir_mode:o}"
         );
+    }
+
+    /// Every surveyed position resolves to a strict modelled struct (a
+    /// renamed or removed field breaks this, never the survey silently).
+    #[test]
+    fn every_surveyed_path_reads_its_fields_from_the_model() {
+        for path in SURVEYED_PATHS {
+            let fields = modelled_fields(path).expect("a strict struct at every surveyed path");
+            assert!(!fields.is_empty());
+        }
+        let logical = modelled_fields(&[Step::Key("LogicalServers"), Step::Each]).unwrap();
+        assert!(logical.contains("Region") && logical.contains("Servers"));
+    }
+
+    /// A rejected body is kept root-only beside the cache, never where the
+    /// strict loader reads, and the next rejection replaces it.
+    #[test]
+    fn a_rejected_body_is_kept_root_only_and_never_loaded() {
+        let dir = cache_dir();
+        let path = dir.path().join("servers.json");
+        let cache = CatalogCache::new(path.clone());
+        let kept = cache.store_rejected(b"{\"first\":1}").unwrap();
+        assert_eq!(kept, dir.path().join("servers.json.rejected"));
+        cache.store_rejected(b"{\"second\":2}").unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"{\"second\":2}");
+        let mode = std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!path.exists(), "the cache itself is untouched");
+    }
+
+    /// The memoized load returns the SAME document for an unchanged
+    /// file and reloads after the store replaces it (a new identity);
+    /// a removed file clears the memo.
+    #[test]
+    fn the_memoized_load_reuses_an_unchanged_revision_and_reloads_a_new_one() {
+        let dir = cache_dir();
+        let path = dir.path().join("servers.json");
+        let cache = CatalogCache::new(path.clone());
+        let memo = std::sync::Mutex::default();
+        assert!(cache.load_memoized(&memo).unwrap().is_none());
+        cache.store(&cached(Some("\"rev-1\""), FIXTURE)).unwrap();
+        let first = cache.load_memoized(&memo).unwrap().unwrap();
+        let again = cache.load_memoized(&memo).unwrap().unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &again),
+            "an unchanged file is not re-read"
+        );
+        cache.store(&cached(Some("\"rev-2\""), FIXTURE)).unwrap();
+        let second = cache.load_memoized(&memo).unwrap().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &second));
+        assert_eq!(second.etag.as_deref(), Some("\"rev-2\""));
+        std::fs::remove_file(&path).unwrap();
+        assert!(cache.load_memoized(&memo).unwrap().is_none());
+        assert!(memo.lock().unwrap().is_none());
+    }
+
+    /// Parses a captured production body (for example the
+    /// `servers.json.rejected` a drift left behind) against the live
+    /// model: `PROTONWIRE_CATALOG_SAMPLE=<path> cargo test -p
+    /// protonwire-store -- --ignored captured_production`. Never run by
+    /// default: no production body is committed.
+    #[test]
+    #[ignore = "needs PROTONWIRE_CATALOG_SAMPLE"]
+    fn a_captured_production_body_parses() {
+        let path = std::env::var("PROTONWIRE_CATALOG_SAMPLE").expect("PROTONWIRE_CATALOG_SAMPLE");
+        let body = std::fs::read(path).unwrap();
+        let doc = CatalogDocument::from_bytes(&body).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!doc.logical_servers.is_empty());
+        let dir = cache_dir();
+        let cache = CatalogCache::new(dir.path().join("servers.json"));
+        cache
+            .store(&cached(None, std::str::from_utf8(&body).unwrap()))
+            .expect("the cache stores the production body under its cap");
     }
 }

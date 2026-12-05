@@ -1242,8 +1242,19 @@ fn adopt_fetched_revision(
     fetched_unix: u64,
 ) -> RevisionVerdict {
     if let Err(error) = CatalogDocument::from_bytes(body) {
+        // Keep the rejected body for offline diagnosis (best effort):
+        // mapping the drift must not cost further upstream fetches.
+        let kept = cache.as_ref().map(|state| state.cache.store_rejected(body));
+        let note = match kept {
+            Some(Ok(path)) => format!("; the rejected body is kept at {}", path.display()),
+            Some(Err(write)) => {
+                tracing::warn!(%write, "could not keep the rejected catalog body");
+                String::new()
+            }
+            None => String::new(),
+        };
         return RevisionVerdict::Unusable(format!(
-            "fetched catalog body rejected by the live model (drift fails loudly): {error}"
+            "fetched catalog body rejected by the live model (drift fails loudly): {error}{note}"
         ));
     }
     let Some(state) = cache else {

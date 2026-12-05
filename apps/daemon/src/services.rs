@@ -58,6 +58,21 @@ impl CatalogService {
         *self.provider.write().expect("catalog provider lock") = Some(api);
     }
 
+    /// Empties the cell (logout): fetches refuse typed until the next
+    /// login installs an adapter.
+    pub fn clear(&self) {
+        *self.provider.write().expect("catalog provider lock") = None;
+    }
+
+    /// Whether an adapter is installed.
+    #[must_use]
+    pub fn is_installed(&self) -> bool {
+        self.provider
+            .read()
+            .expect("catalog provider lock")
+            .is_some()
+    }
+
     /// One scheduler-seam fetch through the current adapter, bridged.
     pub fn fetch(&self, etag: Option<&str>) -> Result<FetchOutcome, FetchFailure> {
         let guard = self.provider.read().expect("catalog provider lock");
@@ -77,6 +92,32 @@ impl CatalogService {
     }
 }
 
+/// The session data-adapter cell (M6 session lane S2): the engine's
+/// [`AdapterSource`](crate::session::AdapterSource) plus the
+/// `(account, epoch)` of the adapters currently installed into the
+/// catalog and entitlement cells. [`DaemonServices::follow_session`]
+/// reconciles the two after every login-family request.
+#[derive(Default)]
+pub struct SessionAdapterCell {
+    source: RwLock<Option<crate::session::AdapterSource>>,
+    installed: std::sync::Mutex<Option<(String, u64)>>,
+}
+
+impl SessionAdapterCell {
+    /// Records the running engine's adapter source.
+    pub fn install_source(&self, source: crate::session::AdapterSource) {
+        *self.source.write().expect("adapter source lock") = Some(source);
+    }
+
+    /// Whether data adapters are installed (tests and diagnostics).
+    #[must_use]
+    pub fn installed(&self) -> bool {
+        self.installed
+            .lock()
+            .expect("installed adapters lock")
+            .is_some()
+    }
+}
 /// The authentication-adapter provider cell (the login family's twin of
 /// [`CatalogService`]): the session lane INSTALLS the live
 /// `&dyn AuthenticationApi` once the engine wiring lands. An empty cell
@@ -432,6 +473,36 @@ pub fn resolve_credential_input_in(
     })
 }
 
+pub type CatalogMemo = std::sync::Mutex<
+    Option<(
+        protonwire_store::catalog::CacheFileKey,
+        Arc<protonwire_store::catalog::CachedCatalog>,
+    )>,
+>;
+
+/// One `ServersList` page of `body` from byte `offset`: at most
+/// [`protonwire_frontend_api::SERVERS_LIST_CHUNK_BYTES`], ending on a UTF-8
+/// boundary. An offset past the end or inside a character is
+/// `InvalidParams` (a client only ever sends offsets this function
+/// produced).
+pub fn servers_page(body: &str, offset: u64) -> Result<&str, protonwire_frontend_api::RpcError> {
+    let invalid = || {
+        protonwire_frontend_api::RpcError::new(
+            protonwire_frontend_api::RpcErrorCode::InvalidParams,
+            format!("servers list offset {offset} is not a page boundary of the cached catalog"),
+        )
+    };
+    let start = usize::try_from(offset).map_err(|_| invalid())?;
+    if start > body.len() || !body.is_char_boundary(start) {
+        return Err(invalid());
+    }
+    let mut end = (start + protonwire_frontend_api::SERVERS_LIST_CHUNK_BYTES).min(body.len());
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok(&body[start..end])
+}
+
 /// The live daemon services the request handler dispatches into.
 pub struct DaemonServices {
     /// The single-flight catalog scheduler (FR-13C: one per process).
@@ -443,6 +514,9 @@ pub struct DaemonServices {
     /// The session engine's persistence worker, or why the engine did
     /// not start (M6 session lane S1).
     pub session: crate::session::SessionCell,
+    /// The session data adapters (M6 S2): installed on login or
+    /// restore, cleared on logout.
+    pub adapters: SessionAdapterCell,
     /// The connection-lane cell (M6 1b: the Connect/Disconnect
     /// family's provider — installed at startup after the mark
     /// allocation).
@@ -462,6 +536,9 @@ pub struct DaemonServices {
     /// production, the hermetic root in tests (the same opt-in the
     /// construction takes).
     trust_root: std::path::PathBuf,
+    /// The last strictly loaded cache document, keyed by the file's
+    /// identity: `ServersList` pages read it without re-parsing.
+    catalog_memo: Arc<CatalogMemo>,
     /// The U6 selection engine (the `Select`/`GroupsList`/`GroupShow`
     /// body): the cached-catalog read, the FR-23Q composition, the S8
     /// entitlement cell, and the bounded on-demand prober.
@@ -539,19 +616,70 @@ impl DaemonServices {
             credentials_directory.as_deref().map(Path::new),
             Arc::clone(&credentials),
         )?;
+        let catalog_memo = Arc::new(CatalogMemo::default());
         Ok(Self {
             scheduler,
             catalog,
             auth: AuthProvider::default(),
             session: crate::session::SessionCell::default(),
+            adapters: SessionAdapterCell::default(),
             lane: LaneProvider::default(),
             credentials,
             credential_input,
             config: Arc::clone(&config),
             cache_file: paths.cache_dir.join("servers.json"),
             trust_root: trust_root.to_path_buf(),
-            selection: crate::selection::SelectionEngine::new(config, &paths.cache_dir, trust_root),
+            selection: crate::selection::SelectionEngine::new(
+                config,
+                &paths.cache_dir,
+                trust_root,
+                Arc::clone(&catalog_memo),
+            ),
+            catalog_memo,
         })
+    }
+
+    /// Reconciles the session data adapters with the auth adapter's
+    /// current session (M6 session lane S2): a completed login or a
+    /// restore of a NEW `(account, epoch)` installs the catalog and
+    /// entitlement adapters (the entitlement install resets its cache
+    /// and fetch floor); no authenticated session clears both. A no-op
+    /// before the engine starts and while nothing changed. Serialized
+    /// under the cell's lock, so two racing login-family requests
+    /// cannot interleave an install with a clear.
+    pub fn follow_session(&self) {
+        let Some(source) = self
+            .adapters
+            .source
+            .read()
+            .expect("adapter source lock")
+            .clone()
+        else {
+            return;
+        };
+        let mut installed = self
+            .adapters
+            .installed
+            .lock()
+            .expect("installed adapters lock");
+        match source() {
+            Some(adapters) => {
+                let key = (adapters.account, adapters.epoch);
+                if installed.as_ref() != Some(&key) {
+                    self.catalog.install(adapters.catalog);
+                    self.selection.entitlement().install(adapters.entitlements);
+                    *installed = Some(key);
+                    tracing::info!("session data adapters installed");
+                }
+            }
+            None => {
+                if installed.take().is_some() {
+                    self.catalog.clear();
+                    self.selection.entitlement().clear();
+                    tracing::info!("session data adapters cleared");
+                }
+            }
+        }
     }
 
     /// Serves the cached catalog revision for `ServersList` (FR-10: the
@@ -566,8 +694,9 @@ impl DaemonServices {
     /// legitimate nothing-cached-yet state and yields `Ok(None)`.
     pub fn cached_catalog(
         &self,
-    ) -> Result<Option<protonwire_store::catalog::CachedCatalog>, CatalogCacheError> {
-        CatalogCache::new(&self.cache_file).load_strict(&self.trust_root)
+    ) -> Result<Option<Arc<protonwire_store::catalog::CachedCatalog>>, CatalogCacheError> {
+        CatalogCache::new(&self.cache_file)
+            .load_strict_memoized(&self.trust_root, &self.catalog_memo)
     }
 
     /// Assembles the `GetAccount` snapshot (FR-7H): login status through
@@ -775,6 +904,148 @@ pub(crate) mod testkit {
 mod tests {
     use super::*;
     use crate::services::testkit::{FakeAuth, FakeCatalog};
+
+    /// `ServersList` pages: every page fits the chunk size, ends on a
+    /// UTF-8 boundary, and the pages concatenate to the body; an offset
+    /// inside a character or past the end refuses.
+    #[test]
+    fn servers_pages_cover_the_body_on_char_boundaries() {
+        use protonwire_frontend_api::SERVERS_LIST_CHUNK_BYTES;
+        // A multi-byte character straddles the first page boundary.
+        let mut body = "a".repeat(SERVERS_LIST_CHUNK_BYTES - 1);
+        body.push('é');
+        body.push_str(&"b".repeat(SERVERS_LIST_CHUNK_BYTES + 7));
+        let mut rebuilt = String::new();
+        loop {
+            let page = servers_page(&body, rebuilt.len() as u64).expect("a page boundary");
+            assert!(page.len() <= SERVERS_LIST_CHUNK_BYTES);
+            if page.is_empty() {
+                break;
+            }
+            rebuilt.push_str(page);
+        }
+        assert_eq!(rebuilt, body);
+        let inside = SERVERS_LIST_CHUNK_BYTES as u64; // the second byte of `é`
+        assert_eq!(
+            servers_page(&body, inside).unwrap_err().code,
+            protonwire_frontend_api::RpcErrorCode::InvalidParams
+        );
+        assert!(servers_page(&body, body.len() as u64 + 1).is_err());
+        // A worst-case page (every byte escaped) still fits one frame.
+        let quotes = "\"".repeat(SERVERS_LIST_CHUNK_BYTES);
+        let framed = serde_json::to_vec(&protonwire_frontend_api::RequestResult::Servers {
+            etag: Some("\"rev\"".into()),
+            fetched_unix: Some(1),
+            body: Some(servers_page(&quotes, 0).unwrap().to_owned()),
+            body_len: Some(quotes.len() as u64),
+        })
+        .unwrap();
+        assert!(
+            framed.len() < protonwire_ipc::frame::MAX_FRAME_LEN,
+            "{}",
+            framed.len()
+        );
+    }
+
+    /// The catalog adapter's identity, read back through the installed
+    /// cell: each fake refuses with its own tag.
+    fn installed_catalog_tag(services: &DaemonServices) -> Option<String> {
+        match services.catalog.fetch(None) {
+            Err(FetchFailure::Transport(detail)) if detail.contains("tag=") => {
+                Some(detail.split("tag=").nth(1).unwrap_or_default().to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// M6 S2: the data adapters follow the session. A login installs
+    /// both cells; an unchanged `(account, epoch)` keeps the installed
+    /// adapters; a new epoch (re-login, same account) or another account
+    /// replaces them; a logout clears both; before the engine starts the
+    /// reconcile is a no-op.
+    #[test]
+    fn the_session_adapters_follow_login_relogin_switch_and_logout() {
+        let dir = std::env::temp_dir().join(format!(
+            "protonwire-daemon-s2-follow-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = ConfigPaths::rooted(&dir);
+        let services =
+            DaemonServices::build_with_trust_root(Arc::new(SystemConfig::default()), &paths, &dir)
+                .expect("first boot");
+        services.follow_session();
+        assert!(
+            !services.adapters.installed(),
+            "no engine: nothing to follow"
+        );
+
+        let session: Arc<std::sync::Mutex<Option<(String, u64)>>> = Arc::default();
+        let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source: crate::session::AdapterSource = {
+            let session = Arc::clone(&session);
+            let builds = Arc::clone(&builds);
+            Arc::new(move || {
+                let (account, epoch) = session.lock().expect("script").clone()?;
+                let build = builds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let tag = format!("{account}/{epoch}/{build}");
+                Some(protonwire_api::SessionAdapters {
+                    account,
+                    epoch,
+                    catalog: Arc::new(FakeCatalog::always(move || {
+                        Err(ApiError::Transport(format!("tag={tag}")))
+                    })),
+                    entitlements: Arc::new(crate::selection::tests::FakeEntitlements::paid()),
+                })
+            })
+        };
+        services.adapters.install_source(source);
+
+        // Logged out at start: nothing installed.
+        services.follow_session();
+        assert!(!services.adapters.installed());
+        assert!(!services.catalog.is_installed());
+        assert!(services.selection.entitlement().current().is_none());
+
+        // Login.
+        *session.lock().expect("script") = Some(("alice".to_owned(), 1));
+        services.follow_session();
+        assert!(services.adapters.installed());
+        assert_eq!(
+            installed_catalog_tag(&services).as_deref(),
+            Some("alice/1/0")
+        );
+        assert!(services.selection.entitlement().current().is_some());
+
+        // Unchanged session (a refresh): the installed adapters stay.
+        services.follow_session();
+        assert_eq!(
+            installed_catalog_tag(&services).as_deref(),
+            Some("alice/1/0")
+        );
+
+        // Re-login of the same account over a new handle: rebuilt.
+        *session.lock().expect("script") = Some(("alice".to_owned(), 2));
+        services.follow_session();
+        assert_eq!(
+            installed_catalog_tag(&services).as_deref(),
+            Some("alice/2/2")
+        );
+
+        // Another account: replaced.
+        *session.lock().expect("script") = Some(("bob".to_owned(), 3));
+        services.follow_session();
+        assert_eq!(installed_catalog_tag(&services).as_deref(), Some("bob/3/3"));
+
+        // Logout: both cells empty.
+        *session.lock().expect("script") = None;
+        services.follow_session();
+        assert!(!services.adapters.installed());
+        assert!(!services.catalog.is_installed());
+        assert!(services.selection.entitlement().current().is_none());
+        assert_eq!(installed_catalog_tag(&services), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// S9 (c), the named obligation: begin_login at a NON-logged-out
     /// status refuses with `ApiError::InvalidState` and NEVER reaches
