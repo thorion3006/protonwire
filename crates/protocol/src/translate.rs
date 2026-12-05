@@ -104,6 +104,12 @@ pub fn translate_with_policy(
         pcap_file: None,
         connection_mode,
         sni_strategy,
+        // No outside-the-connection certificate refresh runs in this
+        // daemon (no CertificateManager), so the connection takes no
+        // part in protun v4's refresh coordination and ProTUN's
+        // LocalAgent refresh stays in charge. None is v3.0.5's
+        // behaviour (no idle wait before the connection starts).
+        coordination: None,
     })
 }
 
@@ -389,6 +395,15 @@ mod tests {
         assert_eq!(config.peers[0].udp_ports, vec![443, 1194]);
         assert_eq!(config.peers[0].exit_label.as_deref(), Some("CH#10"));
         assert!(config.network_available);
+    }
+
+    /// protun v4's certificate-refresh coordination stays OFF: this
+    /// daemon runs no outside-the-connection refresh, so the
+    /// connection keeps v3.0.5's behaviour (no idle wait at start).
+    #[test]
+    fn the_connection_takes_no_part_in_refresh_coordination() {
+        let config = translate(&params(vec![peer("a", 0)])).unwrap();
+        assert!(config.coordination.is_none());
     }
 
     /// T-38 (the M6 gate condition, review-log 2026-10-29): the

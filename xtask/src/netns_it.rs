@@ -45,7 +45,8 @@ const GATED_TARGETS: &[(&str, &str)] = &[
     // ("protonwire-daemon", "it_composition"), — M6 1b: WRITTEN but
     // PARKED (the mocked peer vs protun v3.0.5's connection probe:
     // ICMP echo implemented; the simultaneous-open retry exchange
-    // still flakes — harness fidelity, tracked in PR #32's body).
+    // still flakes — harness fidelity, tracked in PR #32's body; still
+    // parked at the current protun v4.0.1 pin).
 ];
 
 /// `unshare` flags creating the isolated user + network namespace, plus

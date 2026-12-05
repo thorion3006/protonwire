@@ -414,9 +414,12 @@ pub(crate) fn find_lock_files(dir: &Path) -> Vec<PathBuf> {
 
 /// The proton-registry TRAIN: every package the Proton sparse registry
 /// contributes to the lockfile, at the versions the current protun tag
-/// resolves (the 2026-10-29 sweep; anchored by protun v3.0.5, which
-/// requires pvpnclient ~4.4.1, proton-boringtun ^4, and local-agent
-/// ^0.13, with muon ^3 — 3.0.0 is the only 3.x release). The subtree
+/// resolves (the 2026-12-05 sweep; anchored by protun v4.0.1, which
+/// requires pvpnclient ~6.0.0, proton-pfff-module =0.8.12 (an upstream
+/// FIXME pin), proton-vpn-rcrl ^2 and muon ^3 — 3.0.0 is still the only
+/// 3.x release, so muon cannot move; pvpnclient 6.0.0 brings
+/// proton-boringtun ^4.9 (disable-queuing), local-agent ^0.13,
+/// netstack ^0.9.1, socks-proxy ^0.2.2 and captive-portal-prober ^0.1). The subtree
 /// is a COORDINATED train: drifting ANY entry piecemeal (a bare
 /// `cargo update`) splits the graph across proton-os-interface copies
 /// and the trait impls stop compiling. The train moves as ONE unit,
@@ -426,21 +429,23 @@ pub(crate) const PROTON_TRAIN: &[(&str, &str)] = &[
     ("muon", "3.0.0"),
     ("muon-rest", "0.1.0"),
     ("proton-boringtun", "4.9.0"),
-    ("proton-os-interface", "0.3.5"),
-    ("proton-pfff", "0.13.2"),
+    ("proton-os-interface", "0.3.10"),
+    ("proton-pfff", "0.13.3"),
     ("proton-pfff-config", "0.1.0"),
-    ("proton-pfff-core", "0.1.4"),
-    ("proton-pfff-module", "0.8.11"),
+    ("proton-pfff-core", "0.1.8"),
+    ("proton-pfff-module", "0.8.12"),
     ("proton-srp", "0.8.4"),
     ("proton-tls-parser", "0.4.0"),
+    ("proton-vpn-captive-portal-prober", "0.1.0"),
     ("proton-vpn-haproxyv2", "0.1.0"),
     ("proton-vpn-local-agent", "0.13.0"),
-    ("proton-vpn-netstack", "0.8.1"),
-    ("proton-vpn-rcrl", "2.0.0"),
+    ("proton-vpn-netstack", "0.9.1"),
+    ("proton-vpn-rcrl", "2.1.0"),
+    ("proton-vpn-socks-proxy", "0.2.2"),
     ("proton-vpn-toolkit", "0.1.0"),
     ("proton-vpn-utils", "0.2.4"),
     ("proton-vpn-yaourt", "0.2.4"),
-    ("pvpnclient", "4.4.1"),
+    ("pvpnclient", "6.0.0"),
 ];
 
 /// The sparse-index source prefix identifying a proton-registry

@@ -315,6 +315,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-compat"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3293517e7da05b02ea72ba703bf2acc2906a53b2addf2c08fb65de7a90530891"
+dependencies = [
+ "futures-core",
+ "futures-io",
+ "once_cell",
+ "pin-project-lite",
+ "tokio",
+]
+
+[[package]]
 name = "async-executor"
 version = "1.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5042,12 +5055,14 @@ dependencies = [
 
 [[package]]
 name = "proton-os-interface"
-version = "0.3.5"
+version = "0.3.10"
 source = "sparse+https://rust-registry.proton.me/index/"
-checksum = "2d072e412deeb21cb2d6f98a497989227b34fd8ac7900de85522d3cf933b16ed"
+checksum = "b7be7e72968ae2eeab9d4a15e4d151ef7b7b28fbba41bc381acc6119dd50a312"
 dependencies = [
  "derive_more 1.0.0",
  "futures",
+ "hyper",
+ "pin-project",
  "rand 0.10.4",
  "rand 0.9.5",
  "rand_core 0.6.4",
@@ -5057,9 +5072,9 @@ dependencies = [
 
 [[package]]
 name = "proton-pfff"
-version = "0.13.2"
+version = "0.13.3"
 source = "sparse+https://rust-registry.proton.me/index/"
-checksum = "e89bac2a35e6cb9a4a7a625030b171e76f6a6ad9d1e33a90daf203a33e102258"
+checksum = "706a667e2493b6406a0ea51a38b9928a7123c6753178d2f83d2536be9e15613c"
 dependencies = [
  "proton-pfff-config",
  "proton-pfff-core",
@@ -5080,9 +5095,9 @@ dependencies = [
 
 [[package]]
 name = "proton-pfff-core"
-version = "0.1.4"
+version = "0.1.8"
 source = "sparse+https://rust-registry.proton.me/index/"
-checksum = "84ae010a2ed27299c59b4071d116c0e7d915e5ba12ffc92101ab7dca7b1709c6"
+checksum = "d93ea82b2880d7ed26535d25483a47b369a0a78876f52d2faafecdc974736906"
 dependencies = [
  "derive_more 1.0.0",
  "dyn-clone",
@@ -5098,9 +5113,9 @@ dependencies = [
 
 [[package]]
 name = "proton-pfff-module"
-version = "0.8.11"
+version = "0.8.12"
 source = "sparse+https://rust-registry.proton.me/index/"
-checksum = "ca008b367eee2dfe961dacd47a79c51e35cb33f5befc75146064fb0d89d6961d"
+checksum = "08ba34ca19ae691f61f2e7c61eaf2dc2b899254e1cf613a987627a124c25851e"
 dependencies = [
  "derive_more 2.1.1",
  "futures",
@@ -5151,6 +5166,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "proton-vpn-captive-portal-prober"
+version = "0.1.0"
+source = "sparse+https://rust-registry.proton.me/index/"
+checksum = "c7ec5cfb9d02c8cccc4dcd9a38c0b71e6f46a34ffa0eeb2a113dbf3139c9f4d3"
+dependencies = [
+ "derive_more 2.1.1",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "proton-os-interface",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "proton-vpn-haproxyv2"
 version = "0.1.0"
 source = "sparse+https://rust-registry.proton.me/index/"
@@ -5179,9 +5209,9 @@ dependencies = [
 
 [[package]]
 name = "proton-vpn-netstack"
-version = "0.8.1"
+version = "0.9.1"
 source = "sparse+https://rust-registry.proton.me/index/"
-checksum = "0389ec13eb10e822b5fea5533382d9ba327940005ffad62a4c04b9f81d6ed394"
+checksum = "e3c3f97dd7f8452c0bcf7211113d789f2fbfdcd0d326407c6864c74586bb84f8"
 dependencies = [
  "derive_more 2.1.1",
  "futures",
@@ -5194,9 +5224,9 @@ dependencies = [
 
 [[package]]
 name = "proton-vpn-rcrl"
-version = "2.0.0"
+version = "2.1.0"
 source = "sparse+https://rust-registry.proton.me/index/"
-checksum = "c07f202f57226124d264b7cd5fe048b4f08b108e362cddb2417ec9322fbf34ca"
+checksum = "e33f122cce0f5fc5b83f036569481e69b86172b0786a039eca0e5397b500cf29"
 dependencies = [
  "derive_more 2.1.1",
  "futures",
@@ -5206,6 +5236,23 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "proton-vpn-socks-proxy"
+version = "0.2.2"
+source = "sparse+https://rust-registry.proton.me/index/"
+checksum = "520d2a86d9fe33386c30bf9eff8a42efc5154ef4ec393985bbd483847ed09b61"
+dependencies = [
+ "derive_more 2.1.1",
+ "futures",
+ "futures-util",
+ "pin-project",
+ "proton-os-interface",
+ "proton-vpn-toolkit",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -5453,20 +5500,25 @@ dependencies = [
 
 [[package]]
 name = "protun"
-version = "3.0.5"
-source = "git+https://github.com/ProtonVPN/protun?rev=caaf2620d9f93fe0fd1a9c5c836fe5627a0a2bd9#a498c38ae6ffb0e68e7190b2831ef985d73fa6da"
+version = "4.0.1"
+source = "git+https://github.com/ProtonVPN/protun?rev=4decc6211a9be61d488273b16f4658fa3c9583d0#4bdad7ae99b4f9247e944744857d7192f4abeebf"
 dependencies = [
+ "async-compat",
  "derive_more 2.1.1",
+ "futures",
  "itertools 0.15.0",
  "libc",
  "log",
  "mio",
  "muon",
+ "proton-pfff-module",
+ "proton-vpn-rcrl",
  "pvpnclient",
  "rand 0.10.4",
  "rustls-pki-types",
  "smallvec",
  "socket2",
+ "tokio",
  "uniffi",
 ]
 
@@ -5507,9 +5559,9 @@ dependencies = [
 
 [[package]]
 name = "pvpnclient"
-version = "4.4.1"
+version = "6.0.0"
 source = "sparse+https://rust-registry.proton.me/index/"
-checksum = "c4ef1cf71afb4aa861dddf4092784bdf8deea277b5ba2e27536555e059d50941"
+checksum = "f8f4eadfcf9ed2be3a498a099490cc1d542c309381dbfad163d3bf09631b5f02"
 dependencies = [
  "base64 0.13.1",
  "cookie_store",
@@ -5524,9 +5576,11 @@ dependencies = [
  "proton-boringtun",
  "proton-os-interface",
  "proton-pfff",
+ "proton-vpn-captive-portal-prober",
  "proton-vpn-local-agent",
  "proton-vpn-netstack",
  "proton-vpn-rcrl",
+ "proton-vpn-socks-proxy",
  "proton-vpn-toolkit",
  "proton-vpn-utils",
  "rand_chacha 0.10.0",

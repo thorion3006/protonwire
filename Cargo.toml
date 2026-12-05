@@ -56,19 +56,25 @@ unsafe_code = "deny"
 
 [workspace.dependencies]
 # --- Pinned Proton engines ------------------------------------------------
-# ProTUN pin (tag v3.0.5 — GPLv3 LICENSE, the OQ-2 clearance; the tag
-# object caaf2620… peels to commit a498c38a…). The tag carries no
-# upstream lockfile; the committed root Cargo.lock of this repository is
-# the resolution authority (PRD 6.5). The v3.0.5 train: muon 3 (the only
-# 3.x release; required ^3 by protun and pvpnclient alike), pvpnclient
-# ~4.4.1, proton-boringtun ^4, local-agent ^0.13 — proton-os-interface
-# unifies at 0.3.5 (single copy; the 0.2/0.3 split died with the
-# boringtun-3 workaround).
-protun = { git = "https://github.com/ProtonVPN/protun", rev = "caaf2620d9f93fe0fd1a9c5c836fe5627a0a2bd9", features = [
+# ProTUN pin (tag v4.0.1 — GPLv3 LICENSE, byte-identical to v3.0.5's;
+# the OQ-2 clearance, extended to the v4.0.1 train by owner decision
+# 2026-12-05; the tag object 4decc621… peels to commit 4bdad7ae…). The
+# tag carries no upstream lockfile; the committed root Cargo.lock of
+# this repository is the resolution authority (PRD 6.5). The v4.0.1
+# train: muon 3 (still the only 3.x release; required ^3 by protun and
+# pvpnclient alike; muon 4+ needs a newer protun), pvpnclient ~6.0.0,
+# proton-boringtun ^4.9 (feature disable-queuing), local-agent ^0.13,
+# proton-pfff-module =0.8.12 (protun's upstream FIXME pin) —
+# proton-os-interface unifies at 0.3.10 (single copy; the 0.2/0.3
+# split died with the boringtun-3 workaround). pvpnclient 6 brings
+# proton-vpn-socks-proxy and proton-vpn-captive-portal-prober; the
+# protocol adapter denies every local-service authorization request.
+protun = { git = "https://github.com/ProtonVPN/protun", rev = "4decc6211a9be61d488273b16f4658fa3c9583d0", features = [
     "linux",
     "local-agent",
 ] }
-# Muon 3 (the v3 train; protun v3 requires muon ^3). GPLv3-cleared.
+# Muon 3 (protun v4.0.1 and pvpnclient 6.0.0 both require muon ^3;
+# 3.0.0 is the only 3.x). GPLv3-cleared with the train.
 muon = { version = "=3.0.0", registry = "proton", default-features = false, features = [
     "transport-hyper",
     "lenient",
@@ -148,7 +154,7 @@ protonwire-net = { path = "crates/net", version = "0.1.0" }
 protonwire-policy = { path = "crates/policy", version = "0.1.0" }
 protonwire-pf = { path = "crates/port-forwarding", version = "0.1.0" }
 protonwire-store = { path = "crates/store", version = "0.1.0" }
-proton-boringtun = { version = "=4.9.0", registry = "proton" } # the v3.0.5 train: pvpnclient 4.4.1 requires ^4 (4.x dropped the old `std` feature; default features carry it); the M4 exit IT's mocked peer. PROTON_TRAIN in xtask/src/deps.rs
+proton-boringtun = { version = "=4.9.0", registry = "proton" } # the v4.0.1 train: pvpnclient 6.0.0 requires ^4.9 with feature disable-queuing (4.x dropped the old `std` feature; default features carry it); the M4 exit IT's mocked peer. PROTON_TRAIN in xtask/src/deps.rs
 
 rtnetlink = "0.24"
 tokio = { version = "1", features = ["rt", "macros"] }

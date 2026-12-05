@@ -299,8 +299,9 @@ impl muon::rt::Spawn for TokioSpawner {
 
 /// The transport PRNG seed source: the OS CSPRNG (`getrandom` — already
 /// a lockfile transitive and the plan's chosen promotion for M2 RNG
-/// needs), seeding muon 3's rand (the proton-os-interface 0.3.5
-/// re-export of rand 0.10's core traits — the v3 train's adapter
+/// needs), seeding muon 3's rand (the proton-os-interface re-export of
+/// rand 0.10's core traits — 0.3.10 on the current protun v4.0.1
+/// train, first adopted at 0.3.5 in the v3 train's adapter
 /// migration; the old rand_chacha 0.3's ChaCha20Rng implements the
 /// pre-0.10 traits and does not satisfy muon 3's CryptoRng bound).
 ///
