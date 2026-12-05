@@ -1888,7 +1888,11 @@ mod tests {
                 &Mutex<Vec<EngineEvent>>,
             ) -> Option<mpsc::Sender<EngineEvent>>,
         ) {
-            let (_runtime, net) = crate::netctx::test_context();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime");
+            let net = crate::netctx::test_context(&runtime, false, None);
             let sender = rig.events.take().expect("events");
             sender
                 .send(EngineEvent::State(connected_with_pf()))

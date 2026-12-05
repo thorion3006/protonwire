@@ -4080,7 +4080,7 @@ Slice 3 was begun by a GLM-5.3 agent (zcode) and taken over mid-slice.
 6886** (response offsets wrong, the requested port in the INTERNAL-port
 field, TCP-only mapping), with fixtures encoding the same wrong layout.
 Superseded inside 3a (c41aa53): byte-literal golden vectors, Proton's
-UDP+TCP pair on internal port 1, an expiry-aware lease FSM (T-40), the
+UDP+TCP pair on internal port 0 (suggested external 1 — `natpmpc -a 1 0`, corrected in the 3a review round), an expiry-aware lease FSM (T-40), the
 FD-walking FR-94A publisher. The slice split into three stacked PRs
 (docs/m6-plan.md amendments, 2026-12-04).
 
