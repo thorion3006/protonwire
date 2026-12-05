@@ -300,7 +300,9 @@ impl Session<'_> {
                 if matches!(error, protonwire_pf::ExchangeError::Io { .. }) {
                     self.gateway = None; // reopen on the next attempt
                 }
-                Event::Failed
+                // A split-port pair was ANSWERED (it replaced the held
+                // mapping): Invalidated, not a miss.
+                error.lease_event()
             }
         }
     }
@@ -758,6 +760,33 @@ pub(crate) mod tests {
         );
         // The renewal suggested the HELD port.
         assert!(env.seen().contains(&map_request(Protocol::Udp, 41234)));
+    }
+
+    /// The bot round's split-port P2: a renewal granting UDP and TCP on
+    /// DIFFERENT ports already replaced the held mapping, so the worker
+    /// unpublishes at once (Lost) — not at the old 4 s horizon, as a
+    /// transport miss would.
+    #[test]
+    fn a_split_port_renewal_unpublishes_at_once() {
+        let [udp, tcp] = short_pair(41234);
+        let env = FakeEnv::with_answers(vec![
+            udp,
+            tcp,
+            granted_for(Protocol::Udp, 41234, 4),
+            granted_for(Protocol::Tcp, 50000, 4),
+        ]);
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        let published = Instant::now();
+        env.wait_for(|w| w.seen.contains(&Seen::Unpublished));
+        let held_for = published.elapsed();
+        // Renewal is due at 2 s; a miss would keep the file to 4 s.
+        assert!(
+            held_for < Duration::from_millis(3500),
+            "the split pair lost the port at once, not at the horizon ({held_for:?})"
+        );
+        cell.close(false);
     }
 
     /// The 3b rust gate's P2: a publication that failed (no runtime dir
