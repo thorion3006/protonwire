@@ -35,13 +35,14 @@ pub use overlay::{
 };
 pub use sections::{
     AccountSection, AutoConnectRetry, AutoConnectSection, BalancedWeights, ConnectionGroupsSection,
-    ConnectionSection, ConnectionType, CredentialInputSource, DaemonSection, DnsLeakProtection,
-    DnsMode, DnsPolicy, DnsSection, FeaturesSection, Ipv6Mode, Ipv6Section, KillSwitchMode,
-    LanPolicy, LanSection, LatencyProbeSection, MetadataCacheSection, NatMode, NetShieldLevel,
-    NetworkIntegrationMode, ProbeTransport, ProfileDefault, ProfileRanking, ProfileSelection,
-    ProfilesSection, ProtocolMode, ProtunSection, RegionTaxonomy, RegionalRanking,
-    SecureCoreSection, ServerSelectionSection, SplitRuleAction, SplitTunnelDomainRule,
-    SplitTunnelDomains, SplitTunnelMode, SplitTunnelSection, WritableSessionStore,
+    ConnectionSection, ConnectionType, CredentialInputSource, DEFAULT_API_APP_VERSION,
+    DaemonSection, DnsLeakProtection, DnsMode, DnsPolicy, DnsSection, FeaturesSection, Ipv6Mode,
+    Ipv6Section, KillSwitchMode, LanPolicy, LanSection, LatencyProbeSection, MetadataCacheSection,
+    NatMode, NetShieldLevel, NetworkIntegrationMode, ProbeTransport, ProfileDefault,
+    ProfileRanking, ProfileSelection, ProfilesSection, ProtocolMode, ProtunSection, RegionTaxonomy,
+    RegionalRanking, SecureCoreSection, ServerSelectionSection, SplitRuleAction,
+    SplitTunnelDomainRule, SplitTunnelDomains, SplitTunnelMode, SplitTunnelSection,
+    WritableSessionStore,
 };
 
 /// Who may set a field (PRD section 10).
@@ -420,6 +421,7 @@ impl SystemConfig {
             ("account.prefer_token_storage", Authority::System),
             ("account.encrypted_local_fallback", Authority::System),
             ("account.systemd_credential_names", Authority::System),
+            ("account.api_app_version", Authority::System),
             (
                 "server_selection.metadata_cache.refresh_interval_hours",
                 Authority::System,

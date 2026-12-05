@@ -437,8 +437,81 @@ fn muon_err(err: muon::Error) -> ApiError {
 /// codes live at the arms that produce them; everything upstream reports
 /// (transport, status, SRP) is transport-class with the upstream detail
 /// preserved in the message.
-fn flow_error(err: impl std::fmt::Display) -> ApiError {
-    ApiError::Transport(format!("muon auth flow failure: {err}"))
+///
+/// Muon's `AuthErr` Display ("non-existent session") hides the API
+/// response that caused it, and our FR-7P filter drops the
+/// `muon::common::auth` logs that would name it — so the HTTP status
+/// and Proton's body code/message are appended here (found by the S1
+/// production login test, 2026-12-05). Neither carries a secret: the
+/// body's `Code` and `Error` fields only, never `Details`.
+fn flow_error<E: std::error::Error + 'static>(err: E) -> ApiError {
+    match upstream_status(&err) {
+        // The API no longer accepts this client's app identity: not a
+        // network fault and not retryable — fail closed with the
+        // operator's remedy (the S1 production login test, 2026-12-05).
+        Some(status) if status.code == Some(PROTON_CODE_APP_VERSION_RETIRED) => {
+            ApiError::BlockedUpstream(APP_VERSION_RETIRED)
+        }
+        Some(status) => ApiError::Transport(format!(
+            "muon auth flow failure: {err} ({})",
+            status.render()
+        )),
+        None => ApiError::Transport(format!("muon auth flow failure: {err}")),
+    }
+}
+
+/// Proton's "this version of the app is no longer supported".
+const PROTON_CODE_APP_VERSION_RETIRED: i64 = 5003;
+
+/// The [`ApiError::BlockedUpstream`] reason for a retired app identity.
+pub const APP_VERSION_RETIRED: &str = "the Proton API no longer supports the configured app \
+     version (code 5003); set account.api_app_version to a current official release";
+
+/// An API status response found in an error's source chain.
+struct UpstreamStatus {
+    http: String,
+    code: Option<i64>,
+    message: Option<String>,
+}
+
+impl UpstreamStatus {
+    /// `HTTP <status>, Proton code <code>: <message>`.
+    fn render(&self) -> String {
+        match (&self.code, &self.message) {
+            (Some(code), Some(message)) => {
+                format!("HTTP {}, Proton code {code}: {message}", self.http)
+            }
+            _ => format!("HTTP {}", self.http),
+        }
+    }
+}
+
+/// The first API status response in `err`'s source chain.
+fn upstream_status(err: &(dyn std::error::Error + 'static)) -> Option<UpstreamStatus> {
+    let mut current = Some(err);
+    while let Some(error) = current {
+        let status = match error.downcast_ref::<muon::common::AuthErr>() {
+            Some(
+                muon::common::AuthErr::Session(Some(status))
+                | muon::common::AuthErr::Refresh(Some(status)),
+            ) => Some(status),
+            _ => error.downcast_ref::<muon::http::StatusErr>(),
+        };
+        if let Some(status) = status {
+            let info = status.error_info();
+            let (code, message) = match info.maybe_body_error {
+                Some(body) => (Some(body.code), Some(body.error)),
+                None => (None, None),
+            };
+            return Some(UpstreamStatus {
+                http: info.http_code.to_string(),
+                code,
+                message,
+            });
+        }
+        current = error.source();
+    }
+    None
 }
 
 impl<B, S, IP> AuthenticationApi for MuonAuth<B, S, IP>
