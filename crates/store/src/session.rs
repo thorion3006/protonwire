@@ -351,6 +351,25 @@ impl SessionEnvelopeStore {
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
     }
+
+    /// Removes the envelope (logout, M6 session lane): a missing file is
+    /// already the cleared state. The parent directory is fsynced so the
+    /// removal survives a crash — a logged-out session must not come
+    /// back at the next start.
+    ///
+    /// # Errors
+    /// [`SessionEnvelopeError::Io`] when the unlink or the directory
+    /// sync fails.
+    pub fn remove(&self) -> Result<(), SessionEnvelopeError> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let parent = self.path.parent().unwrap_or(Path::new("."));
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

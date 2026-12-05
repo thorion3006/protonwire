@@ -1441,3 +1441,143 @@ impl protonwire_core::redact::canary::CanaryEmitter for RealMuonCanaryEmitter {
 fn t32_real_muon_arm_no_secret_class_reaches_any_writer() {
     protonwire_core::redact::canary::assert_no_secrets_reach_logs(&RealMuonCanaryEmitter);
 }
+
+// ===========================================================================
+// M6 session lane S1: the durable store over the real transport
+// ===========================================================================
+
+/// A recording persistence sink: what the daemon's worker would receive.
+fn recording_sink() -> (
+    protonwire_api::persist::PersistSink,
+    Arc<Mutex<Vec<protonwire_api::persist::PersistOp>>>,
+) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink_seen = Arc::clone(&seen);
+    let sink: protonwire_api::persist::PersistSink =
+        Arc::new(move |op| sink_seen.lock().unwrap().push(op));
+    (sink, seen)
+}
+
+fn durable_adapter(
+    port: u16,
+    store: protonwire_api::persist::DurableSessionStore,
+) -> MuonAuth<TokioBridge, protonwire_api::persist::DurableSessionStore> {
+    let app = muon::App::new("linux-vpn@1.0.0").expect("app version");
+    MuonAuth::connect_durable(app, loopback_env(port), "protonwire", store).expect("adapter")
+}
+
+/// The saved credentials, or a panic naming what arrived instead.
+fn only_save(ops: &[protonwire_api::persist::PersistOp]) -> Value {
+    match ops {
+        [protonwire_api::persist::PersistOp::Save(value)] => value.clone(),
+        other => panic!("expected exactly one save, got {other:?}"),
+    }
+}
+
+/// Login → exactly one durable save of the logged-in credentials (the
+/// anonymous mint before it saves nothing); a NEW adapter preloaded with
+/// that value resumes LoggedIn without touching the wire (FR-7JB: the
+/// store is read once at construction); its logout clears the envelope.
+#[test]
+fn a_durable_login_survives_a_restart_and_logout_clears_it() {
+    let (handle, port, _seen) = spawn_scripted(srp_login_steps(&["loggedin", "full"], tfa_none()));
+    let (sink, ops) = recording_sink();
+    let adapter = durable_adapter(
+        port,
+        protonwire_api::persist::DurableSessionStore::new("protonwire", sink),
+    );
+    adapter.begin_login(USERNAME, PASSWORD).expect("login");
+    handle.join().expect("responder thread");
+    let saved = only_save(&ops.lock().unwrap());
+    assert_eq!(saved["AccessToken"], ACCESS_TOKEN);
+    assert_eq!(saved["RefreshToken"], REFRESH_TOKEN);
+    assert_eq!(saved["UserID"], USER_ID);
+    drop(adapter);
+
+    // The restart: a fresh responder that only answers the logout.
+    let (handle, port, seen) =
+        spawn_scripted(vec![Step::computed("DELETE", "/auth/v4", move |_| {
+            Response::empty("200 OK")
+        })]);
+    let (sink, ops) = recording_sink();
+    let restored = durable_adapter(
+        port,
+        protonwire_api::persist::DurableSessionStore::preloaded("protonwire", saved, sink)
+            .expect("preload"),
+    );
+    assert_eq!(restored.login_status().unwrap(), LoginStatus::LoggedIn);
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "resuming a persisted session must not touch the wire"
+    );
+    restored.logout().expect("logout");
+    handle.join().expect("responder thread");
+    assert_eq!(restored.login_status().unwrap(), LoginStatus::LoggedOut);
+    let ops = ops.lock().unwrap();
+    assert!(
+        matches!(ops.as_slice(), [protonwire_api::persist::PersistOp::Clear]),
+        "logout must clear the durable envelope exactly once, got {ops:?}"
+    );
+    // The logout authorized with the RESTORED token.
+    assert_eq!(
+        seen.lock().unwrap()[0].header("authorization"),
+        Some(format!("Bearer {ACCESS_TOKEN}").as_str())
+    );
+}
+
+/// A login parked at the second factor writes NOTHING; completing it
+/// writes the full session once.
+#[test]
+fn a_pending_second_factor_is_not_durable_until_completed() {
+    let (handle, port, _seen) = spawn_scripted(
+        srp_login_steps(&["twofactor"], tfa_totp())
+            .into_iter()
+            .chain([two_factor_step()])
+            .collect(),
+    );
+    let (sink, ops) = recording_sink();
+    let adapter = durable_adapter(
+        port,
+        protonwire_api::persist::DurableSessionStore::new("protonwire", sink),
+    );
+    adapter.begin_login(USERNAME, PASSWORD).expect("login");
+    assert!(
+        ops.lock().unwrap().is_empty(),
+        "a half-finished login must never reach the durable store"
+    );
+    adapter.submit_two_factor("123456").expect("2fa");
+    handle.join().expect("responder thread");
+    let saved = only_save(&ops.lock().unwrap());
+    assert_eq!(saved["UserID"], USER_ID);
+}
+
+/// A token refresh rewrites the envelope with the new tokens.
+#[test]
+fn a_token_refresh_rewrites_the_durable_session() {
+    let (handle, port, _seen) = spawn_scripted(
+        srp_login_steps(&["loggedin", "full"], tfa_none())
+            .into_iter()
+            .chain([Step::static_json(
+                "POST",
+                "/auth/v4/refresh",
+                "200 OK",
+                refresh_response("access-token-NEW", "refresh-token-NEW"),
+            )])
+            .collect(),
+    );
+    let (sink, ops) = recording_sink();
+    let adapter = durable_adapter(
+        port,
+        protonwire_api::persist::DurableSessionStore::new("protonwire", sink),
+    );
+    adapter.begin_login(USERNAME, PASSWORD).expect("login");
+    adapter.refresh().expect("refresh");
+    handle.join().expect("responder thread");
+    let ops = ops.lock().unwrap();
+    let last = match ops.last() {
+        Some(protonwire_api::persist::PersistOp::Save(value)) => value.clone(),
+        other => panic!("the refresh must end in a save, got {other:?}"),
+    };
+    assert_eq!(last["AccessToken"], "access-token-NEW");
+    assert_eq!(last["RefreshToken"], "refresh-token-NEW");
+}

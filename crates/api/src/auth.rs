@@ -67,6 +67,7 @@ use crate::ForkSelector;
 use crate::LoginStatus;
 use crate::LoginStep;
 use crate::SessionInfo;
+use crate::persist::DurableSessionStore;
 use crate::runtime::EngineBridge;
 use crate::runtime::TokioBridge;
 use crate::runtime::TokioOs;
@@ -230,6 +231,26 @@ impl MuonAuth {
             MemorySessionStore::new(),
             muon::NoInfo,
         )
+    }
+}
+
+impl MuonAuth<TokioBridge, DurableSessionStore> {
+    /// The daemon's production constructor (M6 session lane S1): a
+    /// dedicated engine runtime over a [`DurableSessionStore`] the
+    /// caller has ALREADY preloaded from the writable store (FR-7JB —
+    /// Muon reads the store once, here). The session key is the store's.
+    ///
+    /// # Errors
+    /// As [`MuonAuth::connect`].
+    pub fn connect_durable(
+        app: muon::App,
+        env: muon::Environment,
+        session_key: impl Into<String>,
+        store: DurableSessionStore,
+    ) -> Result<Self, ApiError> {
+        let bridge = TokioBridge::dedicated()
+            .map_err(|e| ApiError::Transport(format!("engine runtime: {e}")))?;
+        Self::build(app, env, session_key.into(), bridge, store, muon::NoInfo)
     }
 }
 

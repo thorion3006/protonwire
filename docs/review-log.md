@@ -4298,6 +4298,74 @@ RUSTSEC-2024-0370 ignore was dead and is dropped.
 
 Gate reviews and CI results are recorded by the PR.
 
+## 2026-12-05 — M6 session lane S1: the account session engine
+
+Owner decision (this session): the session lane goes ahead of slice 4
+(docs/m6-plan.md, "the session lane" amendment). S1 makes the daemon
+build and install the Muon authentication adapter at startup, so the
+login family (BeginLogin, 2FA, refresh, logout) no longer answers the
+empty-cell refusal in production.
+
+What landed:
+
+- `crates/api/src/persist.rs` — `DurableSessionStore`, a Muon `Store`
+  that keeps the auth map in memory (the FR-7JB preloaded facade) and
+  reports the daemon key's durable state to an injected sink. Saves only
+  a full logged-in `Internal` auth; a login parked at the second factor
+  (`twofactor` scope) and a refresh-only auth write nothing; an
+  anonymous/removed auth clears only what was durable; repeats are
+  coalesced. `MuonAuth::connect_durable` builds the adapter over it.
+- `apps/daemon/src/session.rs` — the startup order (resolve the
+  writable store with the Secret Service `Unavailable` to the root
+  daemon, strict-load its envelope BEFORE the Muon client exists,
+  preload, build) and the serialized persistence worker (one slot,
+  latest wins; health `Pending` from enqueue until the write lands —
+  FR-7J; value-free `Failed` reasons; bounded shutdown flush). Any
+  startup refusal leaves the auth cell empty and is reported as
+  `CredentialBackendUnavailable` with the reason; a corrupt or
+  untrusted envelope is left in place, never overwritten.
+- FR-7F/7JC: the systemd startup read now hands its envelope to the
+  engine (read once). On an EMPTY writable store the engine starts from
+  it ephemerally — nothing copied into the writable store, refreshed
+  tokens not written, health warns — until a logout; a non-empty
+  writable store is authoritative and the provisioned envelope is
+  ignored.
+- `crates/store`: `clear()` on every writable-store arm (file unlink
+  with a directory fsync, keyring entry delete, memory reset) and
+  `is_restart_persistent()`.
+- `account --json`: `persistence_health` now comes from the worker.
+
+Tests: persist unit tests (9); wire tests over the real Muon transport
+— login saves once, a preloaded adapter resumes LoggedIn with zero wire
+calls and its logout clears, a pending 2FA writes nothing until
+completed, a token refresh rewrites (3); daemon worker/startup tests
+(13, including the envelope file written 0600, restorable, and removed
+on logout); store `clear` arms (2 + the `none` arm); the handler's
+unavailable-engine refusal and account health (1).
+
+Parity: `account.login` → `implemented`. NOT flipped, correcting the
+plan's list: `account.session` promises encrypted-at-rest persistence
+(the encrypted-local store is still the plain 0600 envelope — m2-plan
+decision 2), `account.credential-lifecycle` needs the keyring agent
+(IT-29) and TPM2, `account.two-factor` includes the VPN-level 2FA/jail
+states (S3).
+
+Open items carried:
+
+- **Production acceptance is unverified (staging).** The app identity is
+  `linux-vpn@<build version>` on `Environment::new_prod()`. The S6 spike
+  recorded that Proton refuses unversioned clients (422/5003) and
+  anonymous-session minting without a device fingerprint (422/8004);
+  the adapter runs with `muon::NoInfo`, so a production login may be
+  refused upstream until an info provider exists. No fingerprint is
+  forged (the spike's bound stands). E2E-1 needs a staging account.
+- The explicit administrator import of a provisioned session into the
+  writable store (FR-7JC/FR-7I) and username/password systemd bootstrap
+  credentials (FR-7F) are not in S1.
+- The catalog/entitlement/location adapters still sit uninstalled (S2).
+
+Gate reviews and CI results are recorded by the PR.
+
 ## 2026-12-05 — the nftables mark survey tolerates concatenations
 
 - **Found by:** the S1 manual login test. On a real NixOS host the daemon exited at startup with `bypass-mark allocation: nftables survey: Error while processing an incoming netlink message`.

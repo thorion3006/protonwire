@@ -243,3 +243,93 @@ fallback the same way, and silenced an abandoned worker's late side
 effects. The engine-death call-site tests, the daemon-start stale-file sweep and
 the `it_m4_exit` repair followed on 2026-12-05 (review log). Parity: `options.port-forwarding`
 → `implemented` with the reachability caveat recorded in the review log.
+
+## Plan amendments (2026-12-05, the session lane, slotted before slice 4)
+
+Owner decision (2026-12-05): the session lane goes next, ahead of
+slice 4. Today the production daemon fills none of the three provider
+cells (`AuthProvider`, `CatalogService`, `EntitlementProvider`), so
+login, `servers refresh`, entitlement-gated connects (port forwarding
+included) and the automatic refresh driver all refuse with their typed
+empty-cell errors. The adapters themselves exist (`MuonAuth`,
+`MuonCatalog`, `MuonEntitlements`, `MuonLocation` in crates/api), and
+so do the FR-7C envelope (crates/store/src/session.rs) and the writable
+store resolution (writable_store.rs). The lane is the wiring and
+lifecycle between them. Four stacked PRs:
+
+### S1 — m6/session-engine (login works end to end)
+The daemon builds `MuonAuth` at startup over a durable session store:
+the resolved writable store is read BEFORE the client is built (FR-7JB:
+Muon reads its `Store` once, synchronously), callbacks write into a
+bounded in-memory facade, and a serialized persistence worker flushes
+the FR-7C envelope (generation bump + source digest). A failed or
+timed-out flush is surfaced as persistence health; the session is never
+reported restart-persistent before the durable write succeeds (FR-7J).
+The systemd input is a read-only bootstrap into an empty store only
+(FR-7F/7JC: no replay of an older envelope over refreshed state).
+Install into `AuthProvider`; `account --json` carries the FR-7H fields.
+Files: apps/daemon/src/session.rs (new), main.rs, lib.rs (the login
+family loses its `no_engine_installed` path in production),
+crates/api/src/auth.rs (a `Store` over the facade), crates/store
+session/writable_store glue.
+Tests: unit tests for the facade + worker on an injected clock (flush
+failure, timeout, shutdown order); an IT with the loopback Muon
+responder (crates/api test_util): login → 2FA → restart → session
+restored → logout clears the envelope; FR-7P canary pass on the
+daemon's log output.
+Parity flips: account.login (`implemented`, staging-gated). Corrected
+at landing: account.session waits for at-rest encryption,
+account.credential-lifecycle for the keyring agent, account.two-factor
+for S3's jail states (review log, 2026-12-05).
+Gates: sec-auditor (credential persistence, logs), rust-reviewer,
+qa-engineer.
+
+### S2 — m6/session-adapters (catalog + entitlements follow the session)
+Login (and restore at startup) builds `MuonCatalog`,
+`MuonEntitlements` and `MuonLocation` over the authenticated session
+and installs them; logout or an account change CLEARS them through the
+existing adapter generations (selection.rs already re-checks the
+generation after every wait). Closes the long-tracked sec P2: the
+entitlement fetch runs only when a request carries a capability-gated
+constraint (PF, Secure Core, plan features), against a cached snapshot
+with a minimum refresh interval, which also closes the
+sequential-fetch rate-abuse item. The automatic refresh driver starts
+serving real windows.
+Files: daemon session.rs, services.rs, selection.rs (gating), main.rs.
+Tests: install/clear on login/logout/account switch; gating matrix
+(no PF constraint ⇒ no fetch); interval floor; an IT that refreshes the
+catalog through the installed adapter.
+Parity flips: servers.catalog-and-search,
+servers.metadata-refresh-budget, account.entitlements-and-jails
+(the jail half needs S3's LocalAgent states).
+Gates: sec-auditor, rust-reviewer, qa-engineer.
+
+### S3 — m6/session-fork (the engine gets its API session)
+`ActiveConnection` gains a `provide_fork_selector` wrapper over protun's
+`Connection::provide_api_fork_selector(ForkSelectorInfo)`. The pump
+routes `ForkSelectorNeeded` (live or retained) to `MuonAuth::fork` and
+hands the selector back; the selector and cookies stay in redacted,
+zeroizing storage and never reach a log. `ApiError {
+refresh_token_invalid: true }` moves the account to a typed
+reauthentication-required state (the kill switch stays armed, FR-7M);
+the LocalAgent wait/jail states surface in status. Logout drops the
+engine's cached `ApiSession` entry so a new account never inherits it.
+Files: crates/protocol/src/engine.rs, apps/daemon/src/connect.rs,
+session.rs, frontend-api status.
+Tests: pump arms for both events (the `pump_arms` pattern); redaction
+canary for selectors; logout clears the cache entry.
+Gates: sec-auditor, rust-reviewer, qa-engineer.
+
+### S4 — m6/session-close
+IT-33 (a mid-session feature change rides the reconcile epoch, the
+re-slotted slice-2 test), the parity records, the port-forwarding
+reachability caveat retired in the review log, and the review-log
+entry for the lane.
+
+### Out of scope for this lane
+- The keyring backend through `protonwire-credential-agent` (FR-7JA,
+  IT-29): auto skips it with its recorded reason until the agent
+  protocol lands, as it does today.
+- At-rest encryption for `encrypted-local` (m2-plan decision 2) and
+  TPM2: the file stays mode 0600 under /var/lib/protonwire.
+- Free change-server (OQ-3) stays with slice 5.

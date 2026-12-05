@@ -31,6 +31,10 @@ rand = "0.10"
 getrandom = { workspace = true, features = ["std"] } # os_prng's `?` needs From<Error> for io::Error
 # Fido2Payload zeroize-on-drop (S0 deferral landed with S4).
 zeroize = { workspace = true }
+# The durable session store (M6 session lane S1): the serialized
+# SessionCredentials travel to the FR-7C envelope as a JSON value.
+# Already a workspace dependency and lockfile package.
+serde_json = { workspace = true }
 
 [dev-dependencies]
 # Test-only, for the S6 wire seam: drives the real muon hyper transport
@@ -46,4 +50,3 @@ proton-srp = { version = "0.8", registry = "proton", default-features = false, f
 # FR-7C envelope bridge: the adapter's observed credentials round-trip
 # through the store-side versioned envelope.
 protonwire-store = { workspace = true }
-serde_json = { workspace = true }

@@ -129,7 +129,7 @@ sources:
 capabilities:
   - id: account.login
     area: account
-    status: required
+    status: implemented
     behavior: Proton account login through Muon without persisting a raw password by default.
     owner: protonwire-api
     entitlement: all-authenticated-plans
