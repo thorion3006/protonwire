@@ -258,7 +258,7 @@ pub fn draw_jitter(max_seconds: u64) -> u64 {
         // getrandom cannot fail on supported platforms; a failure means a
         // broken CSPRNG, and refusing to jitter (0) is the safe default —
         // the floor, not the jitter, is what protects Proton.
-        if getrandom::getrandom(&mut bytes).is_err() {
+        if getrandom::fill(&mut bytes).is_err() {
             return 0;
         }
         let value = u64::from_ne_bytes(bytes);
@@ -1291,7 +1291,7 @@ fn adopt_fetched_revision(
 /// string, which a caller could "redeem" by echoing `""` back,
 /// converting a broken RNG into a confirmation bypass.
 fn mint_confirmation_token() -> Option<String> {
-    mint_confirmation_token_from(|bytes| getrandom::getrandom(bytes).is_ok())
+    mint_confirmation_token_from(|bytes| getrandom::fill(bytes).is_ok())
 }
 
 /// The mint over an injectable fill (`true` = the bytes were filled).

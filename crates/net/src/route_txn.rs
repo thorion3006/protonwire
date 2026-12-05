@@ -309,7 +309,7 @@ pub async fn plan_with<E: NetlinkExecutor>(
 }
 
 // ---------------------------------------------------------------------------
-// The live executor: rtnetlink 0.23 over netlink-packet-route 0.33
+// The live executor: rtnetlink 0.24 over netlink-packet-route 0.34
 // messages. v4-scoped for this slice (v6 leak prevention is FR-37's
 // lane with its own proof surface).
 // ---------------------------------------------------------------------------

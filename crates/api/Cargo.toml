@@ -27,7 +27,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 # rand_chacha 0.3 implements the PRE-0.10 traits and does not
 # satisfy muon 3's bounds (the v3 adapter migration).
 rand = "0.10"
-getrandom = "0.3"
+getrandom = { workspace = true, features = ["std"] } # os_prng's `?` needs From<Error> for io::Error
 # Fido2Payload zeroize-on-drop (S0 deferral landed with S4).
 zeroize = { workspace = true }
 
