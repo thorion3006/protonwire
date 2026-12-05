@@ -4386,3 +4386,21 @@ Gate reviews and CI results are recorded by the PR.
   - **Unresolved:** the mark is read through an expression the survey does not model (a set or map lookup, a concatenation, `ct mark set meta mark`, a range compare, a shift), or set from a non-constant (`meta mark set ct mark`, a map). These do not block startup. `mark::allocate` returns them with their family, table, chain and handle, and the daemon logs one WARN for each.
   - Zero (unmarked traffic) constrains nothing. The re-check at session time uses exact and masked marks only.
   - IT-31 `it31_the_nft_survey_reads_real_firewall_shapes` covers every category on a real kernel, plus the allocator avoiding a masked class.
+
+## 2026-12-05 — S1 production login: the app identity
+
+- **Found by:** the S1 manual login test against production, after the nftables fix. Login failed with an opaque "non-existent session". Two things combined to hide the cause. Muon's `AuthErr` Display drops the API response. FR-7P drops every `muon::common::auth` log.
+- **Diagnosis:**
+  - `flow_error` now walks the source chain to the `StatusErr` and appends `HTTP <status>, Proton code <code>: <message>`. It takes the body's `Code` and `Error` fields only, never `Details`.
+  - The production answer was `HTTP 422, Proton code 5003: This version of the app is no longer supported`. This confirms the risk the S1 entry carried.
+- **Owner decision (2026-12-05): claim the official app version.**
+  - New system key `account.api_app_version` (System authority). It defaults to `DEFAULT_API_APP_VERSION = "linux-vpn-gui@6.2.0"`, the exact shape the official Linux GUI sends: `linux-vpn-<client type>@<api-core semver>` (python-proton-vpn-api-core `session_holder.py`; `ClientTypeMetadata.version` defaults to the core library's version, not the GUI's). GUI v4.20.0 needs api-core `>= 6.1.3, < 7`; v6.2.0 is the newest core tag. Two earlier attempts were also refused with 5003: `linux-vpn@4.20.0` (no client type) and `linux-vpn-gui@4.20.0` (the GUI's own version).
+  - The daemon passes it to `connect_production`. It is overridable, so a retired version is fixed without a rebuild.
+  - Still out of bounds: forging a device fingerprint. If production then refuses the anonymous session with 422/8004, that stays an open blocker.
+- **Classification:** code 5003 now maps to `ApiError::BlockedUpstream(APP_VERSION_RETIRED)`, which reaches the wire as `upstream-capability-blocked` and names the config key as the remedy. Before, it reached the wire as `network-unavailable`.
+  - Still open for S2: other API refusals (a wrong password among them) remain transport-class, i.e. `network-unavailable`.
+- **Tests:**
+  - wire: `a_refused_session_reports_the_api_status_and_code` (8004) and `a_retired_app_version_is_blocked_upstream_with_the_remedy` (5003).
+  - store: `account_api_app_version_parses_and_defaults_to_the_official_app`.
+  - daemon: `the_default_app_version_is_a_valid_muon_identity`.
+- **Production acceptance (2026-12-05, owner's own account, manual).** All four steps passed against production with `linux-vpn-gui@6.2.0`: login, `account` while logged in, a daemon restart that restored the session with no network call, and logout (remote session deleted and local envelope cleared). The open risk the S1 entry carried (5003/8004) is resolved for 5003. 8004 did not occur: the API minted the unauth session without a fingerprint body.

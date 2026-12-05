@@ -165,6 +165,18 @@ impl From<NetworkIntegrationMode> for protonwire_frontend_api::NetworkIntegratio
     }
 }
 
+/// The default [`AccountSection::api_app_version`], in the exact shape
+/// the official Linux GUI app sends (python-proton-vpn-api-core
+/// `session_holder.py`): `linux-vpn-<client type>@<version>`, where the
+/// version is the **api-core library's** semver
+/// (`ClientTypeMetadata.version` defaults to
+/// `get_core_api_semver_version()`), not the GUI's own. GUI v4.20.0
+/// requires api-core `>= 6.1.3, < 7`; v6.2.0 is the newest core tag
+/// (2026-12). The app's optional `+<arch>` build metadata is not sent.
+/// Refused with 5003, both: a bare `linux-vpn@…` (no client type) and
+/// `linux-vpn-gui@4.20.0` (the GUI's version, unknown to the API).
+pub const DEFAULT_API_APP_VERSION: &str = "linux-vpn-gui@6.2.0";
+
 /// Account credential section.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -186,6 +198,14 @@ pub struct AccountSection {
     pub encrypted_local_fallback: bool,
     /// systemd credential names.
     pub systemd_credential_names: BTreeMap<String, String>,
+    /// The app identity sent to the Proton API (`x-pm-appversion`,
+    /// `<product>@<major.minor.patch>`). Proton accepts only the
+    /// versions of its own apps that it still supports (older or
+    /// unknown ones are refused with 422 / code 5003), so this claims
+    /// the official Linux app at a supported version — the owner
+    /// decision of 2026-12-05. Bump it when Proton retires the
+    /// version; the `linux-vpn` product also selects the VPN API host.
+    pub api_app_version: String,
 }
 
 impl Default for AccountSection {
@@ -207,6 +227,7 @@ impl Default for AccountSection {
             prefer_token_storage: true,
             encrypted_local_fallback: false,
             systemd_credential_names,
+            api_app_version: DEFAULT_API_APP_VERSION.to_owned(),
         }
     }
 }
@@ -1493,6 +1514,28 @@ mod tests {
             Some("protonwire"),
             "the whole-document default must carry the section default"
         );
+    }
+
+    /// `account.api_app_version` defaults to the official Linux app's
+    /// identity and is overridable (Proton retires versions; the
+    /// operator bumps it without a rebuild).
+    #[test]
+    fn account_api_app_version_parses_and_defaults_to_the_official_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "schema_version: 2\naccount:\n  api_app_version: linux-vpn@9.9.9\n",
+        )
+        .unwrap();
+        let config = SystemConfig::load(&path).unwrap().config;
+        config.validate().unwrap();
+        assert_eq!(config.account.api_app_version, "linux-vpn@9.9.9");
+        assert_eq!(
+            SystemConfig::default().account.api_app_version,
+            DEFAULT_API_APP_VERSION
+        );
+        assert!(DEFAULT_API_APP_VERSION.starts_with("linux-vpn-gui@6."));
     }
 
     /// R9-1: the missing-file soft path hands the built-in defaults to the

@@ -383,11 +383,12 @@ fn wire_session_engine(
 ) {
     use protonwire_daemon::session;
     let provisioned = services.credential_input.take_provisioned_session();
+    let app_version = config.account.api_app_version.clone();
     match session::start(
         config,
         paths,
         provisioned,
-        Box::new(session::connect_production),
+        Box::new(move |store| session::connect_production(&app_version, store)),
     ) {
         Ok(engine) => {
             services.auth.install(engine.auth);

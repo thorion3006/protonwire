@@ -414,6 +414,52 @@ fn srp_wrong_password_fails_with_transport_error() {
     }
 }
 
+/// Login against a scripted refusal of the unauth session
+/// (`POST /auth/v4/sessions`).
+fn login_against_refused_session(code: i64, message: &str) -> protonwire_api::ApiError {
+    let (handle, port, _seen) = spawn_scripted(vec![Step::static_json(
+        "POST",
+        "/auth/v4/sessions",
+        "422 Unprocessable Entity",
+        json!({"Code": code, "Error": message}),
+    )]);
+    let adapter = adapter_on_port(port);
+    let err = adapter
+        .begin_login(USERNAME, PASSWORD)
+        .expect_err("a refused session must fail");
+    handle.join().expect("responder thread");
+    err
+}
+
+/// A refused unauth session surfaces the API's HTTP status and Proton
+/// code/message. Muon's own Display says only "non-existent session",
+/// and FR-7P drops the muon logs that would name the cause (the S1
+/// production login test, 2026-12-05).
+#[test]
+fn a_refused_session_reports_the_api_status_and_code() {
+    match login_against_refused_session(8004, "Operation not allowed") {
+        protonwire_api::ApiError::Transport(report) => {
+            assert!(report.contains("HTTP 422"), "{report}");
+            assert!(report.contains("Proton code 8004"), "{report}");
+            assert!(report.contains("Operation not allowed"), "{report}");
+        }
+        other => panic!("expected Transport failure, got {other:?}"),
+    }
+}
+
+/// A retired app identity (code 5003) is not a network fault: it fails
+/// closed as blocked-upstream, naming the config key that fixes it.
+#[test]
+fn a_retired_app_version_is_blocked_upstream_with_the_remedy() {
+    match login_against_refused_session(5003, "This version of the app is no longer supported") {
+        protonwire_api::ApiError::BlockedUpstream(reason) => {
+            assert_eq!(reason, protonwire_api::auth::APP_VERSION_RETIRED);
+            assert!(reason.contains("account.api_app_version"));
+        }
+        other => panic!("expected BlockedUpstream, got {other:?}"),
+    }
+}
+
 /// The 2FA challenge → TOTP round trip: the challenge descriptors are
 /// Muon's typed `TFA`, reduced to the client-facing shape; the submitted
 /// code travels as the `TwoFactorCode` arm; the completion reports the

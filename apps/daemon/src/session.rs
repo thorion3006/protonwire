@@ -524,17 +524,20 @@ pub fn start(
 }
 
 /// The production adapter: `MuonAuth` over the Proton production
-/// environment. The app version names this client's VPN product
-/// (`linux-vpn`, which selects the VPN API host) at this build's
-/// version.
+/// environment, identified as `app_version` (`account.api_app_version`:
+/// the official Linux app's identity — Proton refuses unknown or
+/// retired versions with 422 / code 5003, found by the S1 production
+/// login test; the owner chose to claim the official version,
+/// 2026-12-05).
 ///
 /// # Errors
 /// The app identity or the adapter construction failed.
 pub fn connect_production(
+    app_version: &str,
     store: DurableSessionStore,
 ) -> Result<Arc<dyn AuthenticationApi>, ApiError> {
-    let app = protonwire_api::muon::App::new(format!("linux-vpn@{}", env!("CARGO_PKG_VERSION")))
-        .map_err(|error| ApiError::Transport(format!("app identity: {error}")))?;
+    let app = protonwire_api::muon::App::new(app_version)
+        .map_err(|error| ApiError::Transport(format!("app identity `{app_version}`: {error}")))?;
     let auth = protonwire_api::auth::MuonAuth::connect_durable(
         app,
         protonwire_api::muon::Environment::new_prod(),
@@ -548,6 +551,16 @@ pub fn connect_production(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The shipped default identity is one Muon accepts (the app
+    /// version is parsed offline; a malformed default would leave the
+    /// session engine unavailable on every install).
+    #[test]
+    fn the_default_app_version_is_a_valid_muon_identity() {
+        let _app =
+            protonwire_api::muon::App::new(protonwire_store::config::DEFAULT_API_APP_VERSION)
+                .expect("the default app version parses");
+    }
 
     /// A scripted backend: records every envelope generation it was
     /// handed and can be told to fail or to block.
