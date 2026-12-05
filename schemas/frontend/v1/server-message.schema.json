@@ -556,7 +556,7 @@
           ]
         },
         "refused": {
-          "description": "The settings the server explicitly refused.",
+          "description": "The settings the server explicitly refused. Omitted from the wire\nwhen empty, so a missing key deserializes as \"nothing refused\".",
           "type": "array",
           "items": {
             "$ref": "#/$defs/FeatureSetting"
@@ -568,8 +568,7 @@
         }
       },
       "required": [
-        "requested",
-        "refused"
+        "requested"
       ]
     },
     "Fido2ChallengeParams": {

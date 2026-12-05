@@ -201,8 +201,9 @@ pub struct FeaturesState {
     /// What the server applied, once confirmed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<AgentFeatures>,
-    /// The settings the server explicitly refused.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// The settings the server explicitly refused. Omitted from the wire
+    /// when empty, so a missing key deserializes as "nothing refused".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<FeatureSetting>,
 }
 
@@ -253,5 +254,29 @@ mod tests {
         });
         let state: DaemonState = serde_json::from_value(legacy).unwrap();
         assert_eq!(state.latest_event_seq, None);
+    }
+
+    /// PR #34 review: `refused` is omitted from the wire when empty, so the
+    /// daemon's own GetState document (no refusals) must deserialize back —
+    /// a missing `refused` key means "nothing refused", not a parse error.
+    #[test]
+    fn features_state_round_trips_with_no_refusals() {
+        let state = DaemonState {
+            protocol_version: PROTOCOL_VERSION,
+            daemon_version: "0.1.0".into(),
+            vpn_state: VpnState::Disconnected,
+            network_integration: NetworkIntegration::Auto,
+            active_owner_uid: None,
+            latest_event_seq: None,
+            features: Some(FeaturesState {
+                requested: AgentFeatures::default(),
+                applied: None,
+                refused: Vec::new(),
+            }),
+        };
+        let json = serde_json::to_value(&state).unwrap();
+        assert!(json["features"].get("refused").is_none());
+        let back: DaemonState = serde_json::from_value(json).unwrap();
+        assert_eq!(back.features, state.features);
     }
 }
