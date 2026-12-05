@@ -144,6 +144,10 @@ struct WorkerState {
     busy: bool,
     stop: bool,
     mode: PersistenceMode,
+    /// What the backend itself provides (`Durable` or
+    /// `NotRestartPersistent`): the mode a logout returns to from
+    /// `Ephemeral`.
+    backend_mode: PersistenceMode,
     health: Health,
 }
 
@@ -171,12 +175,16 @@ impl SessionPersistence {
     /// Starts the worker over `backend`. `last` is the envelope the
     /// store held at startup (its generation is the floor the next write
     /// continues from); `has_session` says whether a session was
-    /// preloaded.
+    /// preloaded. `backend_mode` is what the backend itself provides
+    /// (`Durable` or `NotRestartPersistent`); it differs from `mode`
+    /// only for a provisioned session, which starts `Ephemeral` and
+    /// returns to `backend_mode` on logout.
     #[must_use]
     pub fn start(
         backend: Arc<dyn EnvelopeBackend>,
         last: Option<SessionEnvelope>,
         mode: PersistenceMode,
+        backend_mode: PersistenceMode,
         has_session: bool,
     ) -> Arc<Self> {
         let health = match mode {
@@ -191,6 +199,7 @@ impl SessionPersistence {
                 busy: false,
                 stop: false,
                 mode,
+                backend_mode,
                 health,
             }),
             wake: Condvar::new(),
@@ -219,8 +228,21 @@ impl SessionPersistence {
                 tracing::warn!("a session persistence change arrived after shutdown; not written");
                 return;
             }
-            if matches!(op, PersistOp::Save(_)) && state.mode != PersistenceMode::Ephemeral {
-                state.health = Health::Pending;
+            match op {
+                // A logout ends the provisioned-session mode HERE, at
+                // enqueue time, not when the worker runs the clear: a
+                // new login's save can replace the queued clear before
+                // the worker takes it, and the transition must survive
+                // that coalescing. The mode returns to what the backend
+                // provides — `NotRestartPersistent` for the `none` store,
+                // never a durability it does not have.
+                PersistOp::Clear if state.mode == PersistenceMode::Ephemeral => {
+                    state.mode = state.backend_mode;
+                }
+                PersistOp::Save(_) if state.mode != PersistenceMode::Ephemeral => {
+                    state.health = Health::Pending;
+                }
+                _ => {}
             }
             state.queued = Some(op);
             shared.wake.notify_all();
@@ -302,10 +324,9 @@ fn run_worker(shared: &Shared, backend: &dyn EnvelopeBackend, mut last: Option<S
                 None => return, // stop with nothing queued
             }
         };
-        let (health, next_mode) = apply(backend, &mut last, op, mode);
+        let health = apply(backend, &mut last, op, mode);
         let mut state = shared.lock();
         state.busy = false;
-        state.mode = next_mode;
         // A newer op queued while this one ran keeps the Pending mark.
         if !(state.queued.is_some() && state.health == Health::Pending) {
             state.health = health;
@@ -314,15 +335,16 @@ fn run_worker(shared: &Shared, backend: &dyn EnvelopeBackend, mut last: Option<S
     }
 }
 
-/// One op against the backend: the resulting health and mode.
+/// One op against the backend under the mode the worker took it with:
+/// the resulting health. Mode changes happen in the sink.
 fn apply(
     backend: &dyn EnvelopeBackend,
     last: &mut Option<SessionEnvelope>,
     op: PersistOp,
     mode: PersistenceMode,
-) -> (Health, PersistenceMode) {
+) -> Health {
     match op {
-        PersistOp::Save(_) if mode == PersistenceMode::Ephemeral => (Health::Ephemeral, mode),
+        PersistOp::Save(_) if mode == PersistenceMode::Ephemeral => Health::Ephemeral,
         PersistOp::Save(credentials) => {
             let envelope = match last {
                 Some(previous) => previous.regenerate(credentials),
@@ -330,43 +352,35 @@ fn apply(
             };
             let envelope = match envelope {
                 Ok(envelope) => envelope,
-                Err(error) => return (Health::Failed(error.to_string()), mode),
+                Err(error) => return Health::Failed(error.to_string()),
             };
             match backend.save(&envelope) {
                 Ok(()) => {
                     *last = Some(envelope);
-                    let health = match mode {
+                    match mode {
                         PersistenceMode::NotRestartPersistent => Health::NotRestartPersistent,
                         _ => Health::Durable,
-                    };
-                    (health, mode)
+                    }
                 }
                 Err(reason) => {
                     tracing::error!(%reason, "the durable session write failed");
-                    (Health::Failed(reason), mode)
+                    Health::Failed(reason)
                 }
             }
         }
         PersistOp::Clear => {
-            // A logout ends the provisioned-session mode: the next
-            // login is an ordinary one and persists.
-            let mode = match mode {
-                PersistenceMode::Ephemeral => PersistenceMode::Durable,
-                other => other,
-            };
+            // The sink already ended any provisioned-session mode, so
+            // `mode` is the backend's own.
             // `last` stays: its generation keeps the next write above
             // every envelope this process ever wrote.
             match backend.clear() {
-                Ok(()) => {
-                    let health = match mode {
-                        PersistenceMode::NotRestartPersistent => Health::NotRestartPersistent,
-                        _ => Health::NoSession,
-                    };
-                    (health, mode)
-                }
+                Ok(()) => match mode {
+                    PersistenceMode::NotRestartPersistent => Health::NotRestartPersistent,
+                    _ => Health::NoSession,
+                },
                 Err(reason) => {
                     tracing::error!(%reason, "removing the durable session failed");
-                    (Health::Failed(reason), mode)
+                    Health::Failed(reason)
                 }
             }
         }
@@ -501,7 +515,8 @@ pub fn start(
         (None, None) => (None, durable_mode, None),
     };
     let has_session = preload.is_some();
-    let persistence = SessionPersistence::start(Arc::new(store), last, mode, has_session);
+    let persistence =
+        SessionPersistence::start(Arc::new(store), last, mode, durable_mode, has_session);
     let sink = persistence.sink();
     let muon_store = match preload {
         Some(credentials) => DurableSessionStore::preloaded(SESSION_KEY, credentials, sink),
@@ -628,6 +643,7 @@ mod tests {
             Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
             None,
             PersistenceMode::Durable,
+            PersistenceMode::Durable,
             false,
         );
         assert_eq!(persistence.health(), Health::NoSession);
@@ -651,6 +667,7 @@ mod tests {
         let persistence = SessionPersistence::start(
             Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
             Some(on_disk),
+            PersistenceMode::Durable,
             PersistenceMode::Durable,
             true,
         );
@@ -681,6 +698,7 @@ mod tests {
             Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
             None,
             PersistenceMode::Durable,
+            PersistenceMode::Durable,
             false,
         );
         let sink = persistence.sink();
@@ -710,6 +728,7 @@ mod tests {
             Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
             None,
             PersistenceMode::Durable,
+            PersistenceMode::Durable,
             false,
         );
         (persistence.sink())(PersistOp::Save(creds("SECRET-ACCESS")));
@@ -731,6 +750,7 @@ mod tests {
             Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
             None,
             PersistenceMode::Ephemeral,
+            PersistenceMode::Durable,
             true,
         );
         let sink = persistence.sink();
@@ -750,12 +770,76 @@ mod tests {
         persistence.shutdown(WAIT);
     }
 
+    /// PR #42 review (P2): a logout's clear followed at once by a new
+    /// login's save may coalesce in the single queued slot — the save
+    /// replaces the clear before the worker takes it. The end of the
+    /// provisioned-session mode must survive that, or the new
+    /// account's saves are all dropped as ephemeral. Enqueued back to
+    /// back with no flush between them (the coalescing window).
+    #[test]
+    fn a_save_coalescing_over_a_logout_still_ends_the_ephemeral_mode() {
+        let backend = Arc::new(Scripted::default());
+        let persistence = SessionPersistence::start(
+            Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
+            None,
+            PersistenceMode::Ephemeral,
+            PersistenceMode::Durable,
+            true,
+        );
+        let sink = persistence.sink();
+        sink(PersistOp::Clear);
+        sink(PersistOp::Save(creds("acc-new-login")));
+        assert!(persistence.flush(WAIT));
+        assert_eq!(persistence.health(), Health::Durable);
+        assert_eq!(
+            *backend.saved.lock().unwrap(),
+            [(1, "acc-new-login".to_owned())]
+        );
+        sink(PersistOp::Save(creds("acc-refreshed")));
+        assert!(persistence.flush(WAIT));
+        assert_eq!(
+            backend.saved.lock().unwrap().len(),
+            2,
+            "refreshes persist too"
+        );
+        persistence.shutdown(WAIT);
+    }
+
+    /// PR #42 review (P2): a provisioned session over the `none` store
+    /// returns to the store's own mode on logout — the next login
+    /// reports not-restart-persistent, never a durability the memory
+    /// store does not have.
+    #[test]
+    fn an_ephemeral_logout_on_the_none_store_never_reports_durable() {
+        let backend = Arc::new(Scripted::default());
+        let persistence = SessionPersistence::start(
+            Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
+            None,
+            PersistenceMode::Ephemeral,
+            PersistenceMode::NotRestartPersistent,
+            true,
+        );
+        let sink = persistence.sink();
+        sink(PersistOp::Clear);
+        assert!(persistence.flush(WAIT));
+        assert_eq!(persistence.health(), Health::NotRestartPersistent);
+        sink(PersistOp::Save(creds("acc-new-login")));
+        assert!(persistence.flush(WAIT));
+        assert_eq!(persistence.health(), Health::NotRestartPersistent);
+        assert!(matches!(
+            persistence.health().to_wire(),
+            PersistenceHealth::Unhealthy { .. }
+        ));
+        persistence.shutdown(WAIT);
+    }
+
     #[test]
     fn the_none_store_never_reports_durable() {
         let backend = Arc::new(Scripted::default());
         let persistence = SessionPersistence::start(
             Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
             None,
+            PersistenceMode::NotRestartPersistent,
             PersistenceMode::NotRestartPersistent,
             false,
         );
@@ -777,6 +861,7 @@ mod tests {
         let persistence = SessionPersistence::start(
             Arc::clone(&backend) as Arc<dyn EnvelopeBackend>,
             None,
+            PersistenceMode::Durable,
             PersistenceMode::Durable,
             false,
         );
