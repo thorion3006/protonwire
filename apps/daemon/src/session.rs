@@ -431,18 +431,34 @@ impl SessionCell {
     }
 }
 
-/// A started engine: the adapter to install and its persistence worker.
+/// Builds the CURRENT session's data adapters on demand (M6 session
+/// lane S2): `None` while no completed login is observed.
+pub type AdapterSource = Arc<dyn Fn() -> Option<protonwire_api::SessionAdapters> + Send + Sync>;
+
+/// What the connect seam hands back: the auth adapter and the source
+/// of the data adapters scoped to its session.
+pub struct ConnectedAuth {
+    /// The authentication adapter.
+    pub auth: Arc<dyn AuthenticationApi>,
+    /// The session-scoped data adapters' source.
+    pub adapters: AdapterSource,
+}
+
+/// A started engine: the adapter to install, its persistence worker,
+/// and the source of the session-scoped data adapters.
 pub struct SessionEngine {
     /// The authentication adapter (the auth provider cell's content).
     pub auth: Arc<dyn AuthenticationApi>,
     /// The persistence worker behind the adapter's store.
     pub persistence: Arc<SessionPersistence>,
+    /// The session-scoped data adapters' source.
+    pub adapters: AdapterSource,
 }
 
 /// Builds the adapter over a preloaded store (production:
 /// `MuonAuth::connect_durable` against the Proton environment).
 pub type ConnectAdapter<'a> =
-    dyn FnOnce(DurableSessionStore) -> Result<Arc<dyn AuthenticationApi>, ApiError> + 'a;
+    dyn FnOnce(DurableSessionStore) -> Result<ConnectedAuth, ApiError> + 'a;
 
 /// Starts the session engine over the configured writable store — see
 /// the module docs for the order and the refusal rules. `provisioned`
@@ -530,7 +546,11 @@ pub fn start(
         }
     };
     match connect(muon_store) {
-        Ok(auth) => Ok(SessionEngine { auth, persistence }),
+        Ok(ConnectedAuth { auth, adapters }) => Ok(SessionEngine {
+            auth,
+            persistence,
+            adapters,
+        }),
         Err(error) => {
             persistence.shutdown(Duration::ZERO);
             Err(format!("the session engine did not start: {error}"))
@@ -550,7 +570,7 @@ pub fn start(
 pub fn connect_production(
     app_version: &str,
     store: DurableSessionStore,
-) -> Result<Arc<dyn AuthenticationApi>, ApiError> {
+) -> Result<ConnectedAuth, ApiError> {
     let app = protonwire_api::muon::App::new(app_version)
         .map_err(|error| ApiError::Transport(format!("app identity `{app_version}`: {error}")))?;
     let auth = protonwire_api::auth::MuonAuth::connect_durable(
@@ -559,7 +579,12 @@ pub fn connect_production(
         SESSION_KEY,
         store,
     )?;
-    Ok(Arc::new(auth))
+    let auth = Arc::new(auth);
+    let source = Arc::clone(&auth);
+    Ok(ConnectedAuth {
+        auth,
+        adapters: Arc::new(move || source.session_adapters()),
+    })
 }
 
 #[cfg(test)]
@@ -905,9 +930,12 @@ mod tests {
         let slot = Arc::clone(slot);
         Box::new(move |store| {
             *slot.lock().unwrap() = Some(store);
-            Ok(Arc::new(crate::services::testkit::FakeAuth::new(
-                protonwire_api::LoginStatus::LoggedOut,
-            )) as Arc<dyn AuthenticationApi>)
+            Ok(ConnectedAuth {
+                auth: Arc::new(crate::services::testkit::FakeAuth::new(
+                    protonwire_api::LoginStatus::LoggedOut,
+                )),
+                adapters: Arc::new(|| None),
+            })
         })
     }
 

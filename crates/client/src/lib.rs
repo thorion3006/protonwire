@@ -105,6 +105,10 @@ pub enum ClientEvent {
     },
 }
 
+/// How many times [`ProtonwireClient::servers_list`] restarts a paged read
+/// when the catalog revision changes under it.
+pub const SERVERS_LIST_MAX_RESTARTS: usize = 3;
+
 /// The cached server catalog as served by
 /// [`ProtonwireClient::servers_list`] (FR-10: the raw upstream body
 /// byte-for-byte, never rewritten). Every field is `None` when nothing
@@ -306,20 +310,71 @@ impl ProtonwireClient {
     /// Serves the cached server catalog (FR-9/FR-10): the revision the
     /// daemon reads strictly from its cache — no upstream request, no
     /// fabrication; every field `None` when nothing is cached yet.
+    ///
+    /// The body arrives in pages (it exceeds one IPC frame); this
+    /// reassembles them. A page from a different revision (a refresh
+    /// landed mid-read) restarts the read, at most
+    /// [`SERVERS_LIST_MAX_RESTARTS`] times.
     pub fn servers_list(&mut self) -> Result<ServersSnapshot, ClientError> {
-        match self.ipc.request(Request::ServersList) {
-            Ok(RequestResult::Servers {
-                etag,
-                fetched_unix,
-                body,
-            }) => Ok(ServersSnapshot {
-                etag,
-                fetched_unix,
-                body,
-            }),
-            Ok(other) => Err(unexpected_result("servers list", other)),
-            Err(error) => Err(map_request_error(error)),
+        let protocol = |detail: &str| {
+            ClientError::Rpc(RpcError::new(
+                RpcErrorCode::Internal,
+                format!("servers list paging: {detail}"),
+            ))
+        };
+        'restart: for _ in 0..SERVERS_LIST_MAX_RESTARTS {
+            let mut body = String::new();
+            let mut revision: Option<(Option<String>, Option<u64>)> = None;
+            loop {
+                let offset = u64::try_from(body.len()).map_err(|_| protocol("offset overflow"))?;
+                let (etag, fetched_unix, page, body_len) =
+                    match self.ipc.request(Request::ServersList { offset }) {
+                        Ok(RequestResult::Servers {
+                            etag,
+                            fetched_unix,
+                            body,
+                            body_len,
+                        }) => (etag, fetched_unix, body, body_len),
+                        Ok(other) => return Err(unexpected_result("servers list", other)),
+                        Err(error) => return Err(map_request_error(error)),
+                    };
+                let this = (etag.clone(), fetched_unix);
+                match &revision {
+                    None => revision = Some(this),
+                    Some(first) if *first != this => continue 'restart,
+                    Some(_) => {}
+                }
+                let (Some(page), Some(total)) = (page, body_len) else {
+                    if offset == 0 {
+                        // Nothing cached.
+                        return Ok(ServersSnapshot {
+                            etag,
+                            fetched_unix,
+                            body: None,
+                        });
+                    }
+                    continue 'restart; // the cache vanished mid-read
+                };
+                if page.is_empty() && offset < total {
+                    return Err(protocol("an empty page before the end"));
+                }
+                body.push_str(&page);
+                let read = u64::try_from(body.len()).map_err(|_| protocol("length overflow"))?;
+                if read > total {
+                    return Err(protocol("pages exceed the announced length"));
+                }
+                if read == total {
+                    return Ok(ServersSnapshot {
+                        etag,
+                        fetched_unix,
+                        body: Some(body),
+                    });
+                }
+            }
         }
+        Err(protocol(
+            "the catalog changed on every attempt; retry once the refresh settles",
+        ))
     }
 
     /// Refreshes the server catalog through the single-flight scheduler
@@ -772,11 +827,18 @@ mod tests {
                 // replies for the SDK wrapper suite. The refresh arm
                 // REFUSES without a token and answers with the report
                 // when one is replayed — the ceremony's wire shape.
-                Request::ServersList => Ok(RequestResult::Servers {
-                    etag: Some("\"rev-7\"".into()),
-                    fetched_unix: Some(1_771_000_000),
-                    body: Some("{\"Code\":1000}".into()),
-                }),
+                // Paged in 5-byte pages, so the SDK must reassemble.
+                Request::ServersList { offset } => {
+                    let body = "{\"Code\":1000}";
+                    let start = usize::try_from(offset).unwrap().min(body.len());
+                    let end = (start + 5).min(body.len());
+                    Ok(RequestResult::Servers {
+                        etag: Some("\"rev-7\"".into()),
+                        fetched_unix: Some(1_771_000_000),
+                        body: Some(body[start..end].to_owned()),
+                        body_len: Some(body.len() as u64),
+                    })
+                }
                 Request::ServersRefresh { confirmation_token } => match confirmation_token {
                     None => Err(RpcError::confirmation_required(
                         "the server list is still fresh",

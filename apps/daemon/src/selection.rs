@@ -194,10 +194,26 @@ pub struct EntitlementProvider {
     /// PR#9 round 5, P1 — mpsc is single-consumer; the first waiter
     /// consumed the only result and the rest read Disconnected).
     in_flight: Mutex<Option<EntitlementFetchSlot>>,
-    /// The last successfully composed snapshot (the network-free
-    /// listing's tier source — never initiating traffic).
-    cached: Mutex<Option<VpnEntitlements>>,
+    /// The last successfully composed snapshot and when it landed (the
+    /// network-free listing's tier source — never initiating traffic;
+    /// the S2 reuse window's age).
+    cached: Mutex<Option<(VpnEntitlements, Instant)>>,
+    /// When the last upstream fetch STARTED (M6 S2, the fetch floor):
+    /// at most one fetch per [`ENTITLEMENT_MIN_REFRESH`] whatever the
+    /// request pattern — the sequential-fetch rate-abuse item. Reset by
+    /// every adapter transition (a new account fetches at once).
+    last_attempt: Mutex<Option<Instant>>,
+    /// A forward offset on the monotonic clock the reuse window and
+    /// the floor read (always zero outside the interval tests).
+    skew: Mutex<Duration>,
 }
+
+/// The entitlement freshness window and fetch floor (M6 session lane
+/// S2, closing the sequential-fetch rate-abuse item): a snapshot younger
+/// than this serves every request without an upstream read, and no
+/// upstream read starts within this long of the previous one. The probe
+/// table's 60 s hammering guard is the in-repo precedent.
+pub const ENTITLEMENT_MIN_REFRESH: Duration = Duration::from_secs(60);
 
 /// The single-flight slot: the worker stores the result ONCE; every
 /// waiter takes a clone of the SAME outcome (broadcast semantics over
@@ -229,12 +245,36 @@ impl EntitlementProvider {
     /// adapter under the old generation, or the old generation under
     /// the new adapter, mid-swap.
     pub fn install(&self, api: Arc<dyn EntitlementsApi>) {
+        self.transition_to(Some(api));
+    }
+
+    /// Clears the adapter (M6 S2: logout): the same serialized
+    /// transition as [`Self::install`] — the generation bump orphans
+    /// any in-flight worker, so no outcome fetched for the logged-out
+    /// account can serve or repopulate anything afterwards.
+    pub fn clear(&self) {
+        self.transition_to(None);
+    }
+
+    fn transition_to(&self, api: Option<Arc<dyn EntitlementsApi>>) {
         let _guard = self.transition.lock().expect("entitlement transition lock");
-        *self.inner.write().expect("entitlement provider lock") = Some(api);
+        *self.inner.write().expect("entitlement provider lock") = api;
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.in_flight.lock().expect("in-flight slot lock") = None;
         *self.cached.lock().expect("entitlement cache lock") = None;
+        *self.last_attempt.lock().expect("fetch floor lock") = None;
+    }
+
+    /// Advances the provider clock (tests: the reuse window and the
+    /// floor).
+    #[cfg(test)]
+    pub(crate) fn advance_clock(&self, by: Duration) {
+        *self.skew.lock().expect("clock skew lock") += by;
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now() + *self.skew.lock().expect("clock skew lock")
     }
 
     /// The current adapter, if the session lane has installed one.
@@ -279,6 +319,30 @@ impl EntitlementProvider {
                 "single-flight slot requested with no adapter installed",
             ));
         };
+        // THE FETCH FLOOR (M6 S2): a NEW upstream read never starts
+        // within ENTITLEMENT_MIN_REFRESH of the previous one — joining
+        // an in-flight worker (above) is always allowed. Statement-
+        // scoped lock under `transition` (the field discipline note).
+        let now = self.now();
+        {
+            let mut last = self.last_attempt.lock().expect("fetch floor lock");
+            if let Some(started) = *last {
+                let since = now.saturating_duration_since(started);
+                if since < ENTITLEMENT_MIN_REFRESH {
+                    let wait = ENTITLEMENT_MIN_REFRESH - since;
+                    return Err(RpcError::new(
+                        RpcErrorCode::RateLimited,
+                        format!(
+                            "the account entitlements were read {} s ago and the read did not \
+                             leave a usable snapshot; the next read is allowed in {} s",
+                            since.as_secs(),
+                            wait.as_secs().max(1)
+                        ),
+                    ));
+                }
+            }
+            *last = Some(now);
+        }
         let shared: EntitlementFetchSlot = Arc::new(EntitlementFetchShared {
             generation: current_generation,
             result: Mutex::new(None),
@@ -354,7 +418,18 @@ impl EntitlementProvider {
     /// surfaces' tier source — Codex PR#9 round 4, P2). None until
     /// the first successful composition.
     fn cached_snapshot(&self) -> Option<VpnEntitlements> {
-        self.cached.lock().expect("entitlement cache lock").clone()
+        self.cached_with_age().map(|(snapshot, _)| snapshot)
+    }
+
+    /// The cached snapshot with its age on the provider clock (M6 S2:
+    /// the reuse window). None when nothing is cached.
+    fn cached_with_age(&self) -> Option<(VpnEntitlements, Duration)> {
+        let now = self.now();
+        self.cached
+            .lock()
+            .expect("entitlement cache lock")
+            .as_ref()
+            .map(|(snapshot, stored)| (snapshot.clone(), now.saturating_duration_since(*stored)))
     }
 
     /// The CURRENT adapter generation (the post-wait re-check's
@@ -370,7 +445,7 @@ impl EntitlementProvider {
     /// Stores a successfully composed snapshot for the network-free
     /// surfaces.
     fn store_snapshot(&self, snapshot: VpnEntitlements) {
-        *self.cached.lock().expect("entitlement cache lock") = Some(snapshot);
+        *self.cached.lock().expect("entitlement cache lock") = Some((snapshot, self.now()));
     }
 
     /// Drops the cached snapshot (Codex PR#9 round 10, P2): an
@@ -701,15 +776,28 @@ impl SelectionEngine {
     /// clamps to `request_deadline`'s REMAINDER (round 7): the
     /// configured budget only tightens it, never extends the wait
     /// past the deadline `resolve()` arms.
+    ///
+    /// GATING (M6 S2 — the sequential-fetch budget): a snapshot
+    /// younger than [`ENTITLEMENT_MIN_REFRESH`] serves every request;
+    /// an UNGATED request (see [`entitlement_gated`]) reuses any
+    /// cached snapshot; only a gated request with a stale (or no)
+    /// snapshot reads upstream, and the provider's fetch floor
+    /// refuses a new read inside the interval (RateLimited).
     fn entitlement_composition(
         &self,
         request_deadline: Instant,
+        gated: bool,
     ) -> Result<Option<VpnEntitlements>, RpcError> {
         if self.entitlement.current().is_none() {
             // No adapter installed = the login-free surface: no
             // session exists, no account, no tier — None is the
             // documented semantics (queryable without guessing).
             return Ok(None);
+        }
+        if let Some((snapshot, age)) = self.entitlement.cached_with_age()
+            && (!gated || age < ENTITLEMENT_MIN_REFRESH)
+        {
+            return Ok(Some(snapshot));
         }
         // SINGLE-FLIGHT (Codex PR#9 round 4, P1): concurrent callers
         // share one worker's channel — no thread-per-request
@@ -989,7 +1077,7 @@ impl SelectionEngine {
         let budget = std::time::Duration::from_millis(
             self.config.server_selection.entitlement_fetch_budget_ms,
         );
-        let snapshot = self.entitlement_composition(Instant::now() + budget)?;
+        let snapshot = self.entitlement_composition(Instant::now() + budget, true)?;
         Ok(match Self::pf_entitlement(snapshot.as_ref()) {
             Some(paid) => crate::features::PortForwardingEntitlement::Known(paid),
             None => crate::features::PortForwardingEntitlement::Unknown,
@@ -1423,7 +1511,8 @@ impl SelectionEngine {
         // nothing; FR-23P's own stage ahead of online state). The
         // wait clamps to this request deadline's remainder (round 7)
         // — the configured budget only tightens it.
-        let entitlements = self.entitlement_composition(request_deadline)?;
+        let entitlements =
+            self.entitlement_composition(request_deadline, entitlement_gated(target, modifiers))?;
         let pf_entitled = Self::pf_entitlement(entitlements.as_ref());
         let account_tier = Self::account_tier(entitlements.as_ref());
         // The GATEWAY authorization (Codex PR#9 rounds 4+5, P1): a
@@ -2244,6 +2333,32 @@ fn probe_endpoint(catalog: &CatalogDocument, logical_id: &str) -> Option<SocketA
 }
 
 /// Maps the wire feature vocabulary onto the core's.
+/// Whether a selection request is ENTITLEMENT-GATED (M6 S2): its
+/// answer can turn on a paid capability the cached snapshot may no
+/// longer reflect, so a stale snapshot is refreshed (inside the
+/// fetch floor). Ungated = a generic target (fastest, random,
+/// country, state, city) carrying no paid-feature constraint — any
+/// cached snapshot answers it, so the default connect path never
+/// adds an upstream read once the first snapshot exists. Named
+/// servers, special classes, gateways, Secure Core, groups and
+/// profiles are gated (conservative: the tier decides them).
+fn entitlement_gated(target: &ConnectTarget, modifiers: &SelectionModifiers) -> bool {
+    let generic = matches!(
+        target,
+        ConnectTarget::Fastest
+            | ConnectTarget::Random
+            | ConnectTarget::Country { .. }
+            | ConnectTarget::State { .. }
+            | ConnectTarget::City { .. }
+    );
+    let paid_feature = modifiers
+        .required_features
+        .iter()
+        .chain(modifiers.optional_features.iter())
+        .any(|feature| !matches!(feature, SelectionFeature::Ipv6));
+    !generic || paid_feature
+}
+
 fn wire_features(
     required: &[SelectionFeature],
     optional: &[SelectionFeature],
@@ -3151,7 +3266,7 @@ pub(crate) mod tests {
         let deadline = Instant::now() + Duration::from_millis(250);
         let start = Instant::now();
         let error = engine
-            .entitlement_composition(deadline)
+            .entitlement_composition(deadline, true)
             .expect_err("the deadline's remainder bounds the wait");
         assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
         let elapsed = start.elapsed();
@@ -3177,7 +3292,7 @@ pub(crate) mod tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         let start = Instant::now();
         let error = engine
-            .entitlement_composition(deadline)
+            .entitlement_composition(deadline, true)
             .expect_err("the configured budget still bounds the wait");
         assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
         let elapsed = start.elapsed();
@@ -3746,7 +3861,7 @@ pub(crate) mod tests {
             .entitlement()
             .install(Arc::new(NeverLandingEntitlements));
         let _ = engine
-            .entitlement_composition(Instant::now() + Duration::from_millis(100))
+            .entitlement_composition(Instant::now() + Duration::from_millis(100), true)
             .expect_err("account A never lands — the deadline refuses");
 
         engine
@@ -3905,8 +4020,10 @@ pub(crate) mod tests {
         engine
             .resolve(&country("GB"), &modifiers())
             .expect("the first fetch primes the paid cache");
+        // Past the reuse window a GATED read (the PF path) refetches.
+        engine.entitlement().advance_clock(ENTITLEMENT_MIN_REFRESH);
         let error = engine
-            .resolve(&country("GB"), &modifiers())
+            .port_forwarding_entitlement()
             .expect_err("the transport failure refuses the composition");
         assert_eq!(error.code, RpcErrorCode::NetworkUnavailable);
         let availability = availability_of(
@@ -3916,6 +4033,192 @@ pub(crate) mod tests {
         assert!(
             availability.available,
             "the last-known-good snapshot serves the listing: {availability:?}"
+        );
+    }
+
+    /// An adapter that counts its upstream reads (M6 S2: the gating and
+    /// floor pins assert on the fetch count, never on timing).
+    struct CountingEntitlements {
+        inner: Arc<dyn EntitlementsApi>,
+        fetches: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl EntitlementsApi for CountingEntitlements {
+        fn fetch(
+            &self,
+        ) -> Result<
+            protonwire_api::entitlements::VpnEntitlements,
+            protonwire_api::entitlements::EntitlementsError,
+        > {
+            self.fetches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.fetch()
+        }
+    }
+
+    fn counting(
+        engine: &SelectionEngine,
+        inner: impl EntitlementsApi + 'static,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        engine.entitlement().install(Arc::new(CountingEntitlements {
+            inner: Arc::new(inner),
+            fetches: Arc::clone(&fetches),
+        }));
+        fetches
+    }
+
+    fn fetched(counter: &std::sync::atomic::AtomicUsize) -> usize {
+        counter.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn with_feature(feature: SelectionFeature) -> SelectionModifiers {
+        SelectionModifiers {
+            required_features: vec![feature],
+            ..modifiers()
+        }
+    }
+
+    /// M6 S2 gating matrix: once a snapshot exists, an UNGATED request
+    /// (generic target, no paid feature) never reads upstream again —
+    /// however stale the snapshot. Only gated requests refresh.
+    #[test]
+    fn ungated_requests_reuse_any_cached_snapshot() {
+        let engine = default_engine();
+        let fetches = counting(&engine, FakeEntitlements::paid());
+        engine
+            .resolve(&country("GB"), &modifiers())
+            .expect("the first request composes");
+        assert_eq!(fetched(&fetches), 1);
+        engine
+            .entitlement()
+            .advance_clock(ENTITLEMENT_MIN_REFRESH * 10);
+        for target in [ConnectTarget::Fastest, ConnectTarget::Random, country("GB")] {
+            let _ = engine.resolve(&target, &with_feature(SelectionFeature::Ipv6));
+            let _ = engine.resolve(&target, &modifiers());
+        }
+        assert_eq!(fetched(&fetches), 1, "no ungated request read upstream");
+    }
+
+    /// Gated requests inside the window reuse the snapshot; past it,
+    /// each gated shape refreshes (one read per window).
+    #[test]
+    fn gated_requests_refresh_a_stale_snapshot_once_per_window() {
+        let engine = default_engine();
+        let fetches = counting(&engine, FakeEntitlements::paid());
+        engine
+            .resolve(&country("GB"), &modifiers())
+            .expect("the first request composes");
+        let gated: Vec<(ConnectTarget, SelectionModifiers)> = vec![
+            (country("GB"), with_feature(SelectionFeature::P2p)),
+            (country("GB"), with_feature(SelectionFeature::Tor)),
+            (country("GB"), with_feature(SelectionFeature::SecureCore)),
+            (country("GB"), with_feature(SelectionFeature::Streaming)),
+            (
+                country("GB"),
+                with_feature(SelectionFeature::PortForwarding),
+            ),
+            (
+                ConnectTarget::Server {
+                    server: "GB#1".to_owned(),
+                },
+                modifiers(),
+            ),
+            (
+                ConnectTarget::Special {
+                    class: SpecialClass::P2p,
+                },
+                modifiers(),
+            ),
+        ];
+        for (target, request) in &gated {
+            let _ = engine.resolve(target, request);
+        }
+        assert_eq!(
+            fetched(&fetches),
+            1,
+            "a fresh snapshot serves gated requests"
+        );
+        for (round, (target, request)) in gated.iter().enumerate() {
+            engine
+                .entitlement()
+                .advance_clock(ENTITLEMENT_MIN_REFRESH + Duration::from_secs(1));
+            let _ = engine.resolve(target, request);
+            assert_eq!(
+                fetched(&fetches),
+                round + 2,
+                "{target:?} refreshed the stale snapshot"
+            );
+        }
+        engine
+            .entitlement()
+            .advance_clock(ENTITLEMENT_MIN_REFRESH + Duration::from_secs(1));
+        engine
+            .port_forwarding_entitlement()
+            .expect("the PF path composes");
+        assert_eq!(fetched(&fetches), gated.len() + 2, "the PF path is gated");
+    }
+
+    /// The fetch floor: a read that left no usable snapshot cannot be
+    /// retried upstream inside the interval — the request refuses
+    /// RateLimited without touching the adapter; past the interval the
+    /// next read goes out.
+    #[test]
+    fn the_fetch_floor_refuses_a_second_read_inside_the_interval() {
+        let engine = default_engine();
+        let fetches = counting(
+            &engine,
+            TransportFailingAfterFirstFetch {
+                served: std::sync::atomic::AtomicBool::new(true),
+            },
+        );
+        let error = engine
+            .port_forwarding_entitlement()
+            .expect_err("the transport failure refuses");
+        assert_eq!(error.code, RpcErrorCode::NetworkUnavailable);
+        for _ in 0..5 {
+            let error = engine
+                .resolve(&country("GB"), &modifiers())
+                .expect_err("the floor refuses the retry");
+            assert_eq!(error.code, RpcErrorCode::RateLimited, "{error}");
+        }
+        assert_eq!(fetched(&fetches), 1, "the floor held every retry");
+        engine.entitlement().advance_clock(ENTITLEMENT_MIN_REFRESH);
+        let _ = engine.resolve(&country("GB"), &modifiers());
+        assert_eq!(fetched(&fetches), 2, "the interval elapsed — one new read");
+    }
+
+    /// An adapter transition (login of another account) resets the
+    /// floor and the cache: the new account reads at once and never
+    /// sees the previous account's snapshot. clear() (logout) returns
+    /// the composition to the login-free None without a read.
+    #[test]
+    fn transitions_reset_the_floor_and_clear_returns_to_login_free() {
+        let engine = default_engine();
+        let first = counting(&engine, FakeEntitlements::paid());
+        engine
+            .resolve(&country("GB"), &modifiers())
+            .expect("composes");
+        let second = counting(&engine, FakeEntitlements::free());
+        let _ = engine.resolve(&country("GB"), &modifiers());
+        assert_eq!((fetched(&first), fetched(&second)), (1, 1));
+        engine.entitlement().clear();
+        assert!(engine.entitlement().current().is_none());
+        let deadline = Instant::now() + Duration::from_millis(100);
+        assert_eq!(
+            engine
+                .entitlement_composition(deadline, true)
+                .expect("login-free"),
+            None
+        );
+        let availability = availability_of(
+            &engine.groups_catalog().expect("the registry serves"),
+            "proton:max-security",
+        );
+        assert_eq!(
+            availability.reason.as_deref(),
+            Some("entitlement-composition-missing"),
+            "logout dropped the cached snapshot: {availability:?}"
         );
     }
 

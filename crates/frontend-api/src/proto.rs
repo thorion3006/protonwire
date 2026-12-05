@@ -10,6 +10,12 @@ use crate::state::DaemonState;
 /// stubs, and the event stream.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// The most catalog-body bytes one [`RequestResult::Servers`] page carries
+/// (384 KiB). JSON escaping at most doubles a valid JSON body inside a
+/// string, so a page stays under the 1 MiB IPC frame cap with room for
+/// the envelope.
+pub const SERVERS_LIST_CHUNK_BYTES: usize = 384 * 1024;
+
 /// Identifies the kind of client at the other end of the socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -245,8 +251,15 @@ pub enum Request {
     Shutdown,
     /// Serve the cached server catalog (FR-9/FR-10) — no upstream
     /// request; the daemon answers from the strict-loaded cache and
-    /// reports `None` fields when nothing is cached yet.
-    ServersList,
+    /// reports `None` fields when nothing is cached yet. PAGED: the body
+    /// (13+ MB in production) exceeds one IPC frame, so each reply
+    /// carries at most [`SERVERS_LIST_CHUNK_BYTES`] of it starting at
+    /// byte `offset`; the client SDK reassembles the pages.
+    ServersList {
+        /// Byte offset into the cached body (0 for the first page).
+        #[serde(default)]
+        offset: u64,
+    },
     /// Refresh the server catalog through the single-flight scheduler
     /// (FR-11/FR-13C). An early refresh is refused with
     /// [`RpcErrorCode::ConfirmationRequired`] carrying the typed
@@ -391,9 +404,15 @@ pub enum RequestResult {
         /// no catalog is cached.
         #[serde(skip_serializing_if = "Option::is_none")]
         fetched_unix: Option<u64>,
-        /// The raw catalog JSON body, byte-for-byte as cached.
+        /// One page of the raw catalog JSON body, byte-for-byte as
+        /// cached: the bytes from the request's `offset`, at most
+        /// [`SERVERS_LIST_CHUNK_BYTES`], cut on a UTF-8 boundary.
         #[serde(skip_serializing_if = "Option::is_none")]
         body: Option<String>,
+        /// The whole body's length in bytes; the client has every page
+        /// once its offset reaches this.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        body_len: Option<u64>,
     },
     /// Reply to [`Request::ServersRefresh`]: the scheduler's report.
     ServersRefreshed {
@@ -1603,8 +1622,11 @@ mod tests {
     /// confirmation token absent until a confirmed retry carries it.
     #[test]
     fn s9_request_methods_render_kebab_case() {
-        let json = serde_json::to_value(&Request::ServersList).unwrap();
-        assert_eq!(json, serde_json::json!({ "method": "servers-list" }));
+        let json = serde_json::to_value(&Request::ServersList { offset: 0 }).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "method": "servers-list", "params": { "offset": 0 } })
+        );
 
         let early = serde_json::to_value(&Request::ServersRefresh {
             confirmation_token: None,
@@ -1699,6 +1721,7 @@ mod tests {
             etag: None,
             fetched_unix: None,
             body: None,
+            body_len: None,
         })
         .unwrap();
         assert_eq!(empty["result"], "servers");
@@ -1708,6 +1731,7 @@ mod tests {
             etag: Some("\"rev-42\"".into()),
             fetched_unix: Some(1_755_000_000),
             body: Some("{\"LogicalServers\":[]}".into()),
+            body_len: Some(21),
         })
         .unwrap();
         assert_eq!(cached["data"]["etag"], "\"rev-42\"");

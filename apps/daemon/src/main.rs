@@ -393,6 +393,9 @@ fn wire_session_engine(
         Ok(engine) => {
             services.auth.install(engine.auth);
             services.session.install(engine.persistence);
+            services.adapters.install_source(engine.adapters);
+            // A restored session installs its data adapters now.
+            services.follow_session();
             info!("account session engine started");
         }
         Err(reason) => {

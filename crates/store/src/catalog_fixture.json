@@ -12,6 +12,9 @@
       "Name": "CH#10",
       "City": "Zurich",
       "State": null,
+      "Region": null,
+      "OrganizationID": null,
+      "VPNGatewayID": null,
       "EntryCountry": "CH",
       "ExitCountry": "CH",
       "Domain": "ch-10.protonvpn.com",
@@ -53,8 +56,9 @@
           "Label": "",
           "X25519PublicKey": "nKx0PQp6lRj8tGeW3FzsXvCuMoAyHbJdSfEgTkLqZi0=",
           "Signature": "MEUCIQDkR2x8JmN4bTv0PzAqLsXcVbNyMhGfDwErTyUiOpAsBQIgY5vHn2MzQwXcVbNyMhGfDwErTyUiOpAsBkR2x8JmN4bTv0PzAqLsXc",
-          "Generation": "12",
+          "Generation": 0,
           "ServicesDownReason": null,
+          "ServicesDown": 0,
           "EntryPerProtocol": {
             "WireGuardUDP": {
               "IPv4": "185.242.4.10",

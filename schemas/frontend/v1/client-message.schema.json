@@ -152,16 +152,29 @@
               ]
             },
             {
-              "description": "Serve the cached server catalog (FR-9/FR-10) — no upstream\nrequest; the daemon answers from the strict-loaded cache and\nreports `None` fields when nothing is cached yet.",
+              "description": "Serve the cached server catalog (FR-9/FR-10) — no upstream\nrequest; the daemon answers from the strict-loaded cache and\nreports `None` fields when nothing is cached yet. PAGED: the body\n(13+ MB in production) exceeds one IPC frame, so each reply\ncarries at most [`SERVERS_LIST_CHUNK_BYTES`] of it starting at\nbyte `offset`; the client SDK reassembles the pages.",
               "type": "object",
               "properties": {
                 "method": {
                   "type": "string",
                   "const": "servers-list"
+                },
+                "params": {
+                  "type": "object",
+                  "properties": {
+                    "offset": {
+                      "description": "Byte offset into the cached body (0 for the first page).",
+                      "type": "integer",
+                      "format": "uint64",
+                      "default": 0,
+                      "minimum": 0
+                    }
+                  }
                 }
               },
               "required": [
-                "method"
+                "method",
+                "params"
               ]
             },
             {

@@ -181,6 +181,10 @@ struct PendingTwoFactor {
 /// as the adapter — and thereby the values — live).
 struct AuthState<C: Context> {
     session: Session<C>,
+    /// Bumped whenever `session` is replaced (a login family completed
+    /// over a fresh handle): the daemon rebuilds its data adapters when
+    /// the epoch moves, even for the same account.
+    epoch: u64,
     pending: Option<PendingTwoFactor>,
     fork_scrub_guards: Vec<protonwire_core::redact::SecretHandle>,
 }
@@ -196,7 +200,9 @@ where
     S: Store<Key = String> + Clone + Send + Sync + 'static,
     IP: muon::ProvideInformation + Send + Sync + 'static,
 {
-    bridge: B,
+    /// Shared: the S2 session adapters drive their requests through
+    /// the same engine runtime.
+    bridge: Arc<B>,
     client: Client<AdapterContext<S, IP>>,
     store: S,
     key: String,
@@ -323,12 +329,13 @@ where
         };
 
         Ok(Self {
-            bridge,
+            bridge: Arc::new(bridge),
             client,
             store,
             key: session_key,
             state: Mutex::new(AuthState {
                 session,
+                epoch: 0,
                 pending: None,
                 fork_scrub_guards: Vec::new(),
             }),
@@ -360,6 +367,61 @@ where
     /// The session, cloning the shared handle.
     fn session(&self, state: &AuthState<AdapterContext<S, IP>>) -> Session<AdapterContext<S, IP>> {
         state.session.clone()
+    }
+}
+
+impl<S, IP> MuonAuth<TokioBridge, S, IP>
+where
+    S: Store<Key = String> + Clone + Send + Sync + 'static,
+    IP: muon::ProvideInformation + Send + Sync + 'static,
+    Session<AdapterContext<S, IP>>: Send + Sync + 'static,
+{
+    /// The data adapters over the CURRENT authenticated session (M6
+    /// session lane S2), or `None` when no completed login is observed
+    /// (logged out, or a second factor still pending — checked against
+    /// the adapter's own continuation, since the observed token alone
+    /// reads as logged in then).
+    ///
+    /// The adapters hold a clone of the session handle: Muon resolves
+    /// its auth from the shared store by session key on every request,
+    /// so a token refresh reaches them without a rebuild; a logout
+    /// leaves them unauthenticated, which is why the daemon clears them
+    /// on logout. They run on the auth adapter's own engine runtime.
+    pub fn session_adapters(&self) -> Option<crate::SessionAdapters> {
+        let auth = self.observed_auth();
+        if status_of(&auth) != LoginStatus::LoggedIn {
+            return None;
+        }
+        let account = auth.user_id()?.to_owned();
+        let (session, epoch) = {
+            let state = self.state.lock().expect("adapter state lock");
+            // A pending second factor holds a partially-scoped token that
+            // reads as logged in: not a session the data adapters serve.
+            if state.pending.is_some() {
+                return None;
+            }
+            (self.session(&state), state.epoch)
+        };
+        let bridge = Arc::clone(&self.bridge);
+        // `Handle::block_on` (not the `Send`-bounded bridge trait): the
+        // data adapters' request futures are not `Send`.
+        let block_on: crate::BlockOn = Arc::new(move |future| bridge.handle().block_on(future));
+        // The same SDK identity the client registered at build time.
+        let sdk = || muon::common::sdk::Sdk::new("protonwire", env!("CARGO_PKG_VERSION")).ok();
+        Some(crate::SessionAdapters {
+            account,
+            epoch,
+            catalog: Arc::new(crate::catalog::MuonCatalog::new(
+                session.clone(),
+                sdk()?,
+                Arc::clone(&block_on),
+            )),
+            entitlements: Arc::new(crate::entitlements::MuonEntitlements::new(
+                session,
+                sdk()?,
+                block_on,
+            )),
+        })
     }
 }
 
@@ -543,6 +605,7 @@ where
         match flow {
             LoginFlow::Ok(session, data) => {
                 state.session = session;
+                state.epoch += 1;
                 state.pending = None;
                 Ok(LoginStep::Session(SessionInfo {
                     user_id: data.user_id,
@@ -610,6 +673,7 @@ where
         match result {
             Ok(session) => {
                 state.session = session;
+                state.epoch += 1;
                 state.pending = None;
                 Ok(LoginStep::Session(info))
             }
@@ -658,6 +722,7 @@ where
         match result {
             Ok(session) => {
                 state.session = session;
+                state.epoch += 1;
                 state.pending = None;
                 Ok(LoginStep::Session(info))
             }
@@ -752,6 +817,7 @@ where
         match result {
             WithSelectorFlow::Ok(session, _payload) => {
                 state.session = session;
+                state.epoch += 1;
                 state.pending = None;
                 let auth = self.observed_auth();
                 match info_of(&auth) {

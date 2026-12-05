@@ -4413,3 +4413,53 @@ Gate reviews and CI results are recorded by the PR.
 - **P2: an ephemeral logout on the `none` store reported durable.** A logout always returned to `Durable`, even when the backend is the in-memory `none` store. The next login then reported healthy persistence for credentials that a restart loses.
   - Fix: the worker remembers the backend's own mode (`SessionPersistence::start` takes `backend_mode`), and a logout returns to it.
 - **Tests:** `a_save_coalescing_over_a_logout_still_ends_the_ephemeral_mode` and `an_ephemeral_logout_on_the_none_store_never_reports_durable`.
+
+## 2026-12-05 — S2 session adapters and entitlement gating
+
+- **Scope:** the M6 session lane's S2 (docs/m6-plan.md). The catalog and entitlement adapters now follow the account session.
+- **Adapters follow the session:**
+  - `MuonAuth::session_adapters()` builds `MuonCatalog` and `MuonEntitlements` over the current session handle, on the auth adapter's own runtime. It returns `None` when logged out and while a second factor is pending.
+  - The session epoch is new state in the auth adapter. It moves whenever a login family replaces the session handle, so a re-login of the same account rebuilds the adapters over the new handle.
+  - `DaemonServices::follow_session()` reconciles after every login-family request (success or failure) and once at startup after a restore. A new `(account, epoch)` installs both cells. No session clears both. The reconcile is serialized under its own lock.
+  - The entitlement cell's install and the new `clear()` share one transition. Each bumps the generation, drops the in-flight slot, the cached snapshot and the fetch floor, so a new account reads at once and never sees the previous account's snapshot.
+- **Closes the sequential-fetch rate-abuse P2 (tracked since PR #9):**
+  - A snapshot younger than `ENTITLEMENT_MIN_REFRESH` (60 s, the probe table's precedent) serves every request.
+  - Ungated requests reuse any cached snapshot, however old. Ungated means a fastest, random, country, state or city target with no feature constraint other than IPv6.
+  - Gated requests refresh a stale snapshot. Gated means named servers, the P2P/Tor classes, gateways, Secure Core, groups, profiles, any P2P/Tor/Secure Core/Streaming/port-forwarding feature (required or optional), and the connect path's port-forwarding check.
+  - The fetch floor: no new upstream read starts within 60 s of the previous one. A request that would need one refuses `rate-limited` with the wait. Joining an in-flight read is always allowed.
+- **Finding, fixed here:** during a pending second factor the observed token reads as logged in (`status_of` sees access tokens). `session_adapters()` now also checks the adapter's own pending continuation.
+- **Open, pre-existing:** `login_status()` (and so `GetAccount`) reports `logged-in` while a second factor is pending, for the same reason. Not changed in S2.
+- **Skipped:** `MuonLocation`. The daemon has no consumer cell for it yet. The selection reads the cached location, and nothing writes it from a live session.
+- **Parity:** `servers.catalog-and-search` and `servers.metadata-refresh-budget` flip to `implemented`. `account.entitlements-and-jails` stays `required`: the entitlement half is live, the jail half needs S3's LocalAgent states.
+- **Tests:**
+  - api wire: `session_adapters_follow_the_login_and_fetch_as_the_session`. Covers no adapters while logged out or mid-2FA, account and epoch after login, a catalog fetch carrying the session's bearer and UID, and none after logout.
+  - daemon services: `the_session_adapters_follow_login_relogin_switch_and_logout`.
+  - daemon selection: `ungated_requests_reuse_any_cached_snapshot`, `gated_requests_refresh_a_stale_snapshot_once_per_window`, `the_fetch_floor_refuses_a_second_read_inside_the_interval`, `transitions_reset_the_floor_and_clear_returns_to_login_free`. `a_transport_failure_keeps_the_last_known_good_cache` now drives its second read through a gated path past the window.
+- **Production acceptance (2026-12-05, owner's own account, manual):**
+  - Login installed the adapters. A daemon restart installed them again from the restored session, with no network call.
+  - A catalog refresh succeeded once the drift below was mapped, and `servers` read all 18,392 logicals.
+  - `select fastest` twice and `select country CH --require p2p` twice all selected a server. The P2P selects are gated and reused the snapshot inside the window.
+  - The floor held: after a failed entitlement read, every retry within 60 s refused `rate-limited` without an upstream request.
+  - Logout cleared the adapters, and a refresh after it failed locally with no upstream request.
+- **Production catalog drift (found by the acceptance run).** The live `/vpn/logicals` no longer matched the recorded contract in seven ways:
+  - New logical fields: `Region` (null or string), `OrganizationID` and `VPNGatewayID` (null on every public logical). Mapped as optional strings, carried, not consumed.
+  - New physical field `ServicesDown`: a bitmask (observed 0, 1, 32, 33, 35). Mapped as `u32`, carried, not consumed; `Status` stays the availability gate.
+  - Physical `Generation` changed from string to integer. `ServerGeneration` accepts both.
+  - The envelope no longer carries `StatusID`. Now optional; nothing consumed it.
+  - 18,392 logicals exceeded `MAX_LOGICAL_SERVERS` (16,384, sized for "a few thousand"). Raised to 65,536.
+  - The 13.6 MB body was under the 16 MiB byte cap, but the cache stores it escaped and pretty-printed under the same cap. `MAX_CATALOG_BYTES` raised to 64 MiB.
+- **Drift diagnosis without spending refreshes:**
+  - The drift error now names every unknown field at every modelled position, with its JSON type and object count, never a value. The known field lists come from the model itself, by probing each position with one unknown key. The first version re-parsed through `serde_json::Value`, which sorts keys, and missed a field because a type error came first.
+  - A rejected body is kept at `servers.json.rejected` beside the cache (0600, replaced by the next rejection, never loaded). The drift was mapped offline against the captured body.
+  - An ignored test, `a_captured_production_body_parses`, parses and caches a captured body named by `PROTONWIRE_CATALOG_SAMPLE`. No production body is committed.
+- **Production entitlement drift.** The live `/vpn` added envelope keys `Currency` and `Warnings`, and `VPN` keys `BasePlan`, `BrowserExtension`, `BrowserExtensionPlan`, `BusinessEvents`, `Groups`, `NeedConnectionAllocation`, `OnboardingCompletionTime` and `Password`.
+  - All are accepted and type-checked, not consumed.
+  - `Password` is the VPN-protocol credential. It is type-checked in place and never copied, retained or logged. Test: `the_production_key_set_parses_and_never_keeps_the_password`.
+  - The parser also now names every unknown key at every level in one refusal, type only, never a value.
+- **`ServersList` paged (the 1 MiB frame cap).** The 13.6 MB body could never fit one IPC frame, so `protonwire servers` could not work against production.
+  - `ServersList { offset }` returns at most `SERVERS_LIST_CHUNK_BYTES` (384 KiB) of the body, cut on a UTF-8 boundary, plus `body_len`. Escaping at most doubles a JSON body, so a page stays under the frame cap.
+  - The client SDK reassembles the pages and restarts if the revision changes mid-read (at most 3 times).
+  - The frame cap is unchanged.
+  - The daemon memoizes the strict cache load by file identity (device, inode, size, mtime), so pages do not re-parse 13 MB each.
+  - Wire change: `servers-list` now carries `params: { offset }`; the schemas are regenerated.
+- **Follow-up, performance:** a select takes about 1 s in a debug build, because the selection engine strict-loads and re-parses the 13.6 MB cache on every request. The servers-list memo does not cover it yet.

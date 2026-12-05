@@ -274,7 +274,7 @@ capabilities:
 
   - id: servers.catalog-and-search
     area: servers
-    status: required
+    status: implemented
     behavior: Cached, searchable logical/physical server catalog with status, load, tier, and features.
     owner: protonwire-api
     entitlement: all
@@ -283,7 +283,7 @@ capabilities:
 
   - id: servers.metadata-refresh-budget
     area: servers
-    status: required
+    status: implemented
     behavior: Single-flight conditional catalog refresh with a hard three-hour automatic minimum, persisted deadline, positive jitter, warned/confirmed manual override, and Proton rate-limit suppression.
     owner: protonwire-core
     entitlement: protonwire-added

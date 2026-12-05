@@ -285,6 +285,32 @@ pub trait CatalogApi: Send + Sync {
     fn fetch(&self, etag: Option<&str>) -> Result<CatalogFetch, ApiError>;
 }
 
+/// The data adapters scoped to ONE authenticated account session (M6
+/// session lane S2): built from the auth adapter's current session
+/// after a login or a restore, installed into the daemon's provider
+/// cells, and cleared on logout. `account` is the session's user id,
+/// the identity the daemon compares to notice an account change.
+pub struct SessionAdapters {
+    /// The authenticated account's user id.
+    pub account: String,
+    /// The auth adapter's session epoch: moves whenever the session
+    /// handle is replaced, so a re-login of the same account still
+    /// rebuilds the adapters over the new handle.
+    pub epoch: u64,
+    /// The catalog adapter over the session.
+    pub catalog: std::sync::Arc<dyn CatalogApi>,
+    /// The entitlements adapter over the session.
+    pub entitlements: std::sync::Arc<dyn entitlements::EntitlementsApi>,
+}
+
+impl std::fmt::Debug for SessionAdapters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The account id is an identifier, not a secret, but nothing
+        // here needs it in a log line.
+        f.debug_struct("SessionAdapters").finish_non_exhaustive()
+    }
+}
+
 /// Adapter errors. Milestone 2 maps these onto structured codes including
 /// the stable `blocked-upstream` refusals.
 #[derive(Debug, thiserror::Error)]

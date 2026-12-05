@@ -1313,11 +1313,20 @@
               "type": "object",
               "properties": {
                 "body": {
-                  "description": "The raw catalog JSON body, byte-for-byte as cached.",
+                  "description": "One page of the raw catalog JSON body, byte-for-byte as\ncached: the bytes from the request's `offset`, at most\n[`SERVERS_LIST_CHUNK_BYTES`], cut on a UTF-8 boundary.",
                   "type": [
                     "string",
                     "null"
                   ]
+                },
+                "body_len": {
+                  "description": "The whole body's length in bytes; the client has every page\nonce its offset reaches this.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0
                 },
                 "etag": {
                   "description": "The cached revision's `ETag`, for diagnostics.",
