@@ -176,6 +176,16 @@ pub enum ExchangeError {
         /// The TCP public port.
         tcp: u16,
     },
+    /// The UDP leg was GRANTED (the gateway already replaced its UDP
+    /// mapping), then the TCP leg failed: the UDP grant is kept so the
+    /// lease can tell whether the held port is now stale.
+    #[error("UDP mapped to port {} but TCP failed: {tcp}", udp.public_port)]
+    Partial {
+        /// The granted UDP mapping.
+        udp: Mapping,
+        /// Why the TCP leg failed.
+        tcp: Box<ExchangeError>,
+    },
     /// Socket-level failure — the tunnel itself may be down.
     #[error("NAT-PMP transport failure ({kind:?}): {message}")]
     Io {
@@ -196,6 +206,7 @@ impl ExchangeError {
     pub fn lease_event(&self) -> Event {
         match self {
             ExchangeError::PortMismatch { .. } => Event::Invalidated,
+            ExchangeError::Partial { udp, .. } => Event::PartiallyMapped(*udp),
             ExchangeError::Timeout | ExchangeError::Refused { .. } | ExchangeError::Io { .. } => {
                 Event::Failed
             }
@@ -290,7 +301,9 @@ pub fn exchange<S: GatewayStream + ?Sized>(
 /// documented hint, 1 — see [`MapRequest::proton`]) and the held port
 /// on a renewal.
 ///
-/// A TCP failure after the UDP grant leaves the UDP mapping in place
+/// A TCP failure after the UDP grant is [`ExchangeError::Partial`],
+/// carrying the UDP grant (it replaced the held UDP mapping, which the
+/// lease must judge). The UDP mapping is left in place
 /// deliberately: the lease's retry re-requests it (same internal port,
 /// so the same mapping is renewed, not duplicated), and an abandoned
 /// one dies at its 60 s lifetime.
@@ -308,7 +321,11 @@ pub fn map_proton_pair<S: GatewayStream + ?Sized>(
         stream,
         &MapRequest::proton(Protocol::Tcp, udp.public_port),
         plan,
-    )?;
+    )
+    .map_err(|tcp| ExchangeError::Partial {
+        udp,
+        tcp: Box::new(tcp),
+    })?;
     if udp.public_port != tcp.public_port {
         return Err(ExchangeError::PortMismatch {
             udp: udp.public_port,
@@ -362,6 +379,15 @@ mod tests {
         assert_eq!(ExchangeError::Timeout.lease_event(), Event::Failed);
         let io: ExchangeError = io::Error::from(io::ErrorKind::NetworkUnreachable).into();
         assert_eq!(io.lease_event(), Event::Failed);
+        let udp = Mapping {
+            public_port: 50000,
+            lifetime: Duration::from_secs(60),
+        };
+        let partial = ExchangeError::Partial {
+            udp,
+            tcp: Box::new(ExchangeError::Timeout),
+        };
+        assert_eq!(partial.lease_event(), Event::PartiallyMapped(udp));
     }
     use std::collections::VecDeque;
 
@@ -553,9 +579,15 @@ mod tests {
         ]);
         assert_eq!(
             map_proton_pair(&mut gateway, 0, &tiny_plan()),
-            Err(ExchangeError::Refused {
-                protocol: Protocol::Tcp,
-                result_code: 4,
+            Err(ExchangeError::Partial {
+                udp: Mapping {
+                    public_port: 41234,
+                    lifetime: Duration::from_secs(60),
+                },
+                tcp: Box::new(ExchangeError::Refused {
+                    protocol: Protocol::Tcp,
+                    result_code: 4,
+                }),
             })
         );
         assert_eq!(gateway.sent.len(), 2);
