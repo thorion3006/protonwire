@@ -5,7 +5,8 @@
 //! THE CONNECT SEQUENCE (FR-63A's ordering, pinned in the ITs):
 //! 1. Interface setup (TUN creation, address assignment)
 //! 2. KILL SWITCH ARMS (before any routing — no escape window;
-//!    SKIPPED entirely under [`KillSwitchPosture::Off`])
+//!    SKIPPED entirely under
+//!    [`KillSwitchPosture::Off`](crate::session::KillSwitchPosture::Off))
 //! 3. Route commit (the desired_ops transaction)
 //! 4. DNS apply (the mode's servers)
 //! 5. Verification (the enforcement probe + route presence)
