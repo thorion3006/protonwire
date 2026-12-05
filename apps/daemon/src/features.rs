@@ -5,9 +5,9 @@
 //! on the EFFECTIVE set so an impossible combination is refused typed,
 //! never silently changed (DoD item 10).
 //!
-//! Two pure functions, no I/O: [`posture`] maps the config at startup
+//! Two pure functions, no I/O: [`posture`](crate::features::posture) maps the config at startup
 //! (a config-level conflict refuses daemon startup — the strict-load
-//! philosophy), and [`resolve`] overlays one connection's modifiers on
+//! philosophy), and [`resolve`](crate::features::resolve) overlays one connection's modifiers on
 //! that posture and re-validates the result. The rules:
 //!
 //! - **Port forwarding × Moderate NAT** (FR, T-18): moderate NAT breaks
