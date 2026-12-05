@@ -4,7 +4,9 @@
 //! The live-test regression: with the switch OFF a connect must
 //! commit routes WITHOUT installing the `inet protonwire` table, and
 //! the disconnect must revert the routes and succeed with no switch to
-//! remove — nothing left behind to block host traffic.
+//! remove — nothing left behind to block host traffic. It opens with
+//! the permanent → off change: a switch a `permanent` session kept
+//! through teardown comes down through `session::release_preserved`.
 
 use protonwire_net::dns::{DnsConfig, DnsMode, DnsRouting};
 use protonwire_net::kill_switch::GenerationId;
@@ -96,11 +98,49 @@ async fn it_session_lifecycle_with_the_kill_switch_off() {
             servers: vec![],
             routing: DnsRouting::ThroughVpn,
         },
-        generation: GenerationId(1),
+        generation: GenerationId(2),
         prior_generation: None,
         persisted_tables: None,
         kill_switch: KillSwitchPosture::Off,
     };
+
+    // === THE PERMANENT → OFF CHANGE: a former `permanent` session
+    // leaves its switch armed through teardown (FR-63)... ===
+    let permanent = ConnectInputs {
+        generation: GenerationId(1),
+        kill_switch: KillSwitchPosture::Permanent,
+        ..inputs.clone()
+    };
+    let preserved = session::connect(&mut executor, "", &permanent, &kill_policy)
+        .await
+        .expect("the permanent session connects");
+    session::disconnect(
+        &mut executor,
+        &preserved,
+        "pw-tun0",
+        KillSwitchPosture::Permanent,
+        Some(GenerationId(1)),
+    )
+    .await
+    .expect("the permanent teardown keeps the switch");
+    protonwire_net::kill_switch::enforcement_probe("pw-uplink0")
+        .expect("the preserved switch still blocks after teardown");
+    // ...and the daemon restarted under `off` releases it (the record
+    // names generation 1), leaving no table behind.
+    assert_eq!(
+        session::release_preserved(KillSwitchPosture::Off, Some(GenerationId(1)))
+            .expect("the preserved switch is ours and comes down"),
+        Some(GenerationId(1))
+    );
+    assert!(
+        protonwire_net::kill_switch::dropped_packets().is_err(),
+        "no protonwire table after the release"
+    );
+    assert_eq!(
+        session::release_preserved(KillSwitchPosture::Off, Some(GenerationId(1)))
+            .expect("a second release finds no table: idempotent"),
+        Some(GenerationId(1))
+    );
 
     // === CONNECT: routes commit, the switch never arms ===
     let state = session::connect(&mut executor, "", &inputs, &kill_policy)

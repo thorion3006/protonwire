@@ -366,6 +366,27 @@ async fn dns_phase_cleanup<E: NetlinkExecutor>(
     error
 }
 
+/// Releases a switch a former `permanent` posture preserved, once the
+/// administrator has moved the posture off `permanent` (to `on` or
+/// `off`). Changing the system config is the explicit authorized
+/// disable FR-63 waits for. `recorded` is the daemon's ownership
+/// record: only a table whose marker it names is removed (a lookalike
+/// refuses, fail closed), and no table at all is success. Returns the
+/// generation released, or None when there was nothing to release
+/// (no record, or the posture is still `permanent`).
+pub fn release_preserved(
+    posture: KillSwitchPosture,
+    recorded: Option<GenerationId>,
+) -> Result<Option<GenerationId>, KillSwitchError> {
+    match recorded {
+        Some(generation) if posture != KillSwitchPosture::Permanent => {
+            kill_switch::remove(Some(generation))?;
+            Ok(Some(generation))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// THE DISCONNECT SEQUENCE: DNS revert → route cleanup → kill
 /// switch remove (or keep if permanent; untouched when the session
 /// never armed one).
@@ -717,5 +738,28 @@ mod posture_tests {
         )
         .await;
         assert!(matches!(error, SessionError::Plan(_)));
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    /// Nothing to release — no record, or the posture still
+    /// `permanent` — touches no table (unprivileged, a remove attempt
+    /// would refuse, so `Ok(None)` proves none was made).
+    #[test]
+    fn release_preserved_touches_nothing_without_a_record_or_under_permanent() {
+        for posture in [
+            KillSwitchPosture::Off,
+            KillSwitchPosture::On,
+            KillSwitchPosture::Permanent,
+        ] {
+            assert_eq!(release_preserved(posture, None).ok(), Some(None));
+        }
+        assert_eq!(
+            release_preserved(KillSwitchPosture::Permanent, Some(GenerationId(4))).ok(),
+            Some(None)
+        );
     }
 }

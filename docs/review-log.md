@@ -4477,9 +4477,15 @@ Gate reviews and CI results are recorded by the PR.
   - `SessionState.kill_switch_armed` records whether the session armed a switch. `disconnect` removes the switch only when its session armed one and the posture is `On`. The route-failure rollback and the DNS-phase cleanup remove nothing when nothing was armed.
   - The daemon's ownership record is untouched under `Off`: `settle_compose` records nothing and never probes the live table, and `settle_revert` drops the record only under `On`. A record a former `permanent` posture left stays as it was.
   - `on` and `permanent` behave as before.
-- **Not changed:** switching from `permanent` to `off` does not remove a switch the earlier posture preserved. That still needs an explicit disable; no such path exists yet.
+- **Permanent → off/on (owner request, same PR):** a switch a former `permanent` posture preserved is released at daemon startup once the config no longer says `permanent`.
+  - Changing the system config is the explicit authorized disable FR-63 waits for. Before, an `off` daemon kept blocking the host with the preserved table, and an `on` daemon kept it until the first connect replaced it.
+  - `session::release_preserved(posture, recorded)` removes only the table whose marker the ownership record names. A lookalike refuses (fail closed), and a missing table counts as success.
+  - `NetContext::startup` calls it through `release_preserved_switch`. On success the record is cleared and persisted, so a later restart does not try again. A refusal is logged and never fails startup; the record is kept, so the next apply still proves the table.
+  - The posture is read at startup, so the change takes effect on the daemon restart that loads the new config.
 - **Tests:**
   - daemon main: `kill_switch_posture_maps_every_mode`.
   - net session: `the_posture_decides_arming_and_teardown`, `an_off_posture_plans_no_kill_switch_step` (no kill-switch step, the v6 blackhole, otherwise the same routes as `on`/`permanent`), `an_off_teardown_reverts_routes_and_skips_the_switch` (unprivileged, so a remove attempt would fail).
   - daemon connect: `an_off_posture_never_arms_or_records_a_switch`, `on_and_permanent_contexts_arm_the_session`.
-  - netns IT: new binary `it_session_off` (registered in `cargo xtask netns-it`). Connect and disconnect with `Off` on a real kernel: routes commit and revert, and no `protonwire` table exists at any point. A separate binary, so `it_session`'s armed table cannot share its namespace.
+  - net session: `release_preserved_touches_nothing_without_a_record_or_under_permanent`.
+  - daemon netctx: `startup_releases_a_preserved_switch_once_the_posture_leaves_permanent` (for `off` and `on`, the record cleared and persisted), `a_refused_or_permanent_release_keeps_the_record`.
+  - netns IT: new binary `it_session_off` (registered in `cargo xtask netns-it`). On a real kernel it first runs a `permanent` session whose teardown keeps the switch, then releases it under `off`; a second release finds no table and still succeeds. It then connects and disconnects with `off`: routes commit and revert, and no `protonwire` table exists throughout. A separate binary, so `it_session`'s armed table cannot share its namespace.
