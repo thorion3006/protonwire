@@ -26,8 +26,8 @@ fn it34_the_pinned_client_maps_renews_and_releases_the_pair() {
     assert_eq!(mapping.lifetime.as_secs(), 60);
     assert_eq!(
         responder.mappings(),
-        vec![(1, 1, FIRST_PORT), (2, 1, FIRST_PORT)],
-        "UDP and TCP on the same external port, internal port 1"
+        vec![(1, 0, FIRST_PORT), (2, 0, FIRST_PORT)],
+        "UDP and TCP on the same external port, internal port 0 (`natpmpc -a 1 0`)"
     );
 
     let renewed =

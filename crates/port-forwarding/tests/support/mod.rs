@@ -4,7 +4,9 @@
 //!
 //! The responder speaks the RFC 6886 §3.3 subset Proton's gateway serves:
 //! a mapping per (protocol, internal port); a renewal keeps its external
-//! port; a suggested external port is granted when free; lifetime 0 is a
+//! port; a suggested external port is granted when free and unprivileged
+//! (Proton allocates its own port for the placeholder suggestion 1 of
+//! `natpmpc -a 1 0`); lifetime 0 is a
 //! release; the granted lifetime is capped (`lifetime_cap`), so ITs can
 //! drive renewals in seconds.
 
@@ -159,7 +161,7 @@ fn answer(
                     .mappings
                     .iter()
                     .any(|(&(op, _), &ext)| op == opcode && ext == suggested);
-                if suggested != 0 && !taken {
+                if suggested >= 1024 && !taken {
                     suggested
                 } else {
                     let port = state.next_port;
