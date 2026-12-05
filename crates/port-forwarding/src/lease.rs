@@ -66,6 +66,12 @@ pub enum Event {
     /// ports). At least one grant already replaced the held mapping,
     /// so a held port is lost at once, not kept to its old horizon.
     Invalidated,
+    /// The UDP leg was granted (`mapping`) but the TCP leg failed (the
+    /// transport's `Partial`): the UDP grant replaced the held UDP
+    /// mapping. A different or unusable UDP grant loses a held port at
+    /// once; a usable same-port grant is a miss whose horizon is cut
+    /// to the UDP grant's expiry when that comes sooner.
+    PartiallyMapped(Mapping),
     /// The user or teardown releases the lease.
     Release,
     /// The tunnel died: the mapping is meaningless without it.
@@ -301,7 +307,7 @@ impl LeaseFsm {
                 self.mapped(mapping, now)
             }
             (
-                Event::Mapped(_) | Event::Failed | Event::Invalidated,
+                Event::Mapped(_) | Event::Failed | Event::Invalidated | Event::PartiallyMapped(_),
                 Inner::Requesting {
                     failures, suggest, ..
                 },
@@ -314,7 +320,32 @@ impl LeaseFsm {
                 };
                 Step::default()
             }
-            (Event::Mapped(_) | Event::Invalidated, Inner::Held { port, .. }) => {
+            (
+                Event::PartiallyMapped(udp),
+                Inner::Held {
+                    port,
+                    misses,
+                    expires_at,
+                    ..
+                },
+            ) if udp.public_port == port && self.usable(&udp) => {
+                // The UDP leg renewed the held port; the TCP leg did
+                // not answer — a miss (TCP's mapping may still hold to
+                // the old horizon), but never past the UDP grant's
+                // own expiry.
+                let expires_at = expires_at.min(now + udp.lifetime.min(self.requested_lifetime));
+                self.inner = Inner::Held {
+                    port,
+                    misses: misses.saturating_add(1),
+                    renew_at: (now + RENEW_RETRY).min(expires_at),
+                    expires_at,
+                };
+                Step::default()
+            }
+            (
+                Event::Mapped(_) | Event::Invalidated | Event::PartiallyMapped(_),
+                Inner::Held { port, .. },
+            ) => {
                 // The gateway ANSWERED with an unusable grant: it has
                 // already replaced the held mapping (a 1 s grant ends
                 // it within the second; a port-0 or different port
@@ -643,6 +674,56 @@ mod tests {
         let mut fresh = LeaseFsm::default();
         fresh.handle(Event::Start, t0);
         assert_eq!(fresh.handle(Event::Invalidated, t0), Step::default());
+        assert_eq!(fresh.state(), LeaseState::Requesting { failures: 1 });
+    }
+
+    /// The bot round's partial-pair P2: the UDP leg was granted, then
+    /// the TCP leg failed. The UDP grant already replaced the held UDP
+    /// mapping — a DIFFERENT or unusable UDP grant makes the held port
+    /// stale for UDP, so it is lost at once; a usable same-port UDP
+    /// grant is a miss (TCP may still hold), its horizon cut to the
+    /// UDP grant's own expiry when that comes sooner.
+    #[test]
+    fn a_partial_pair_loses_a_stale_port_and_misses_otherwise() {
+        let t0 = Instant::now();
+        for stale in [mapping(50000, 60), mapping(41234, 1), mapping(0, 60)] {
+            let mut fsm = active(t0);
+            fsm.handle(Event::Tick, t0 + secs(30));
+            let step = fsm.handle(Event::PartiallyMapped(stale), t0 + secs(30));
+            assert_eq!(step.port_event, Some(PortEvent::Lost), "{stale:?}");
+            assert_eq!(fsm.state(), LeaseState::Requesting { failures: 1 });
+        }
+
+        let mut same = active(t0);
+        same.handle(Event::Tick, t0 + secs(30));
+        let step = same.handle(Event::PartiallyMapped(mapping(41234, 60)), t0 + secs(30));
+        assert_eq!(step, Step::default());
+        assert_eq!(
+            same.state(),
+            LeaseState::Expiring {
+                port: 41234,
+                misses: 1,
+            }
+        );
+        assert_eq!(
+            same.lease_info().expect("held").expires_at,
+            t0 + secs(60),
+            "TCP still ends at the old horizon"
+        );
+
+        let mut shorter = active(t0);
+        shorter.handle(Event::Tick, t0 + secs(30));
+        shorter.handle(Event::PartiallyMapped(mapping(41234, 20)), t0 + secs(30));
+        let info = shorter.lease_info().expect("held");
+        assert_eq!(info.expires_at, t0 + secs(50), "the UDP leg ends sooner");
+        assert!(info.renew_at <= info.expires_at);
+
+        let mut fresh = LeaseFsm::default();
+        fresh.handle(Event::Start, t0);
+        assert_eq!(
+            fresh.handle(Event::PartiallyMapped(mapping(41234, 60)), t0),
+            Step::default()
+        );
         assert_eq!(fresh.state(), LeaseState::Requesting { failures: 1 });
     }
 
