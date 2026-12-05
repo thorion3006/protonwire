@@ -27,6 +27,7 @@ let
     cargo
     rustfmt
     clippy
+    rust-analyzer # editor / Serena LSP backend (run through this shell)
     gcc # linker for the engine chain's C code
     cargo-audit
     git
@@ -52,6 +53,8 @@ pkgs.mkShell {
   # rustables' bindgen looks this up itself; nixpkgs does not
   # propagate the library path into the shell environment.
   LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
+  # rust-analyzer finds std's sources here; nixpkgs' rustc has no rust-src.
+  RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
   # Same for the kernel headers bindgen reads through clang.
   BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.linuxHeaders}/include";
   shellHook = ''
