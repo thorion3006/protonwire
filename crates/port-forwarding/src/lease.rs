@@ -58,8 +58,14 @@ pub enum Event {
     Tick,
     /// The owed map request succeeded.
     Mapped(Mapping),
-    /// The owed map request failed (silence, refusal, mismatch, I/O).
+    /// The owed map request failed without replacing the held
+    /// mapping (silence, a refusal, I/O): a miss.
     Failed,
+    /// The gateway ANSWERED but the result is unusable as a pair — the
+    /// transport's `PortMismatch` (UDP and TCP granted on different
+    /// ports). At least one grant already replaced the held mapping,
+    /// so a held port is lost at once, not kept to its old horizon.
+    Invalidated,
     /// The user or teardown releases the lease.
     Release,
     /// The tunnel died: the mapping is meaningless without it.
@@ -295,7 +301,7 @@ impl LeaseFsm {
                 self.mapped(mapping, now)
             }
             (
-                Event::Mapped(_) | Event::Failed,
+                Event::Mapped(_) | Event::Failed | Event::Invalidated,
                 Inner::Requesting {
                     failures, suggest, ..
                 },
@@ -308,7 +314,7 @@ impl LeaseFsm {
                 };
                 Step::default()
             }
-            (Event::Mapped(_), Inner::Held { port, .. }) => {
+            (Event::Mapped(_) | Event::Invalidated, Inner::Held { port, .. }) => {
                 // The gateway ANSWERED with an unusable grant: it has
                 // already replaced the held mapping (a 1 s grant ends
                 // it within the second; a port-0 or different port
@@ -600,6 +606,44 @@ mod tests {
         let step = fsm.handle(Event::Mapped(mapping(41234, 1)), t0 + secs(35));
         assert_eq!(step.port_event, Some(PortEvent::Lost));
         assert_eq!(fsm.state(), LeaseState::Requesting { failures: 1 });
+    }
+
+    /// The bot round's split-port P2: a renewal whose pair came back
+    /// on DIFFERENT ports (the transport's `PortMismatch`) was
+    /// answered — at least one grant already replaced the held
+    /// mapping, so the held port no longer forwards both protocols.
+    /// `Invalidated` loses it now (held or expiring) and reacquires;
+    /// while REQUESTING it is an ordinary backed-off miss.
+    #[test]
+    fn a_split_port_renewal_invalidates_the_held_port() {
+        let t0 = Instant::now();
+        let mut fsm = active(t0);
+        fsm.handle(Event::Tick, t0 + secs(30));
+        let step = fsm.handle(Event::Invalidated, t0 + secs(30));
+        assert_eq!(
+            step,
+            Step {
+                send: None,
+                port_event: Some(PortEvent::Lost),
+            }
+        );
+        assert_eq!(fsm.state(), LeaseState::Requesting { failures: 1 });
+        assert_eq!(fsm.lease_info(), None, "no stale expiry is kept");
+        let due = fsm.next_deadline().expect("a reacquire is scheduled");
+        assert_eq!(due, t0 + secs(32));
+        assert_eq!(fsm.handle(Event::Tick, due).send, map_send(41234));
+
+        let mut expiring = active(t0);
+        expiring.handle(Event::Tick, t0 + secs(30));
+        expiring.handle(Event::Failed, t0 + secs(30));
+        expiring.handle(Event::Tick, t0 + secs(35));
+        let step = expiring.handle(Event::Invalidated, t0 + secs(35));
+        assert_eq!(step.port_event, Some(PortEvent::Lost));
+
+        let mut fresh = LeaseFsm::default();
+        fresh.handle(Event::Start, t0);
+        assert_eq!(fresh.handle(Event::Invalidated, t0), Step::default());
+        assert_eq!(fresh.state(), LeaseState::Requesting { failures: 1 });
     }
 
     /// A transport failure while HELD is still a miss (the gateway may
