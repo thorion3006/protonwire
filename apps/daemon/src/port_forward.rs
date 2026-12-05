@@ -65,9 +65,13 @@ pub trait PfEnv: Send + Sync + 'static {
     /// A fresh gateway stream (reopened after an I/O failure).
     fn open_gateway(&self) -> io::Result<Box<dyn GatewayStream + Send>>;
     /// FR-94A: publish the port to the owner's compatibility file.
-    fn publish(&self, port: u16) -> Result<(), PublishError>;
-    /// FR-94A: remove the owner's compatibility file.
-    fn unpublish(&self) -> Result<(), PublishError>;
+    /// `abandoned` is the worker's cancellation: an implementation with
+    /// a blocking step BEFORE the file write (the owner record's disk
+    /// I/O) rechecks it after that step and then touches nothing.
+    fn publish(&self, port: u16, abandoned: &AtomicBool) -> Result<(), PublishError>;
+    /// FR-94A: remove the owner's compatibility file (`abandoned` as for
+    /// [`PfEnv::publish`]).
+    fn unpublish(&self, abandoned: &AtomicBool) -> Result<(), PublishError>;
     /// Starts a status generation for one worker; returns its token.
     fn begin(&self) -> u64;
     /// FR-92/93: generation `epoch`'s lease status (`None` = no lease).
@@ -108,6 +112,8 @@ pub struct ProductionPfEnv {
 /// worker's `note` + publish, leaving a live file unrecorded. The live
 /// worker's next renewal (~30 s) notes it again; only a crash inside
 /// that window leaves the file to logout or the owner's next connect.
+/// An ABANDONED worker never takes part in it: its forget is checked
+/// under the lock (`forget_unless_abandoned`).
 #[derive(Debug)]
 pub struct PfOwnerRecord {
     path: PathBuf,
@@ -211,7 +217,19 @@ impl PfOwnerRecord {
 
     /// Removes `uid` only (everyone else's entry is kept).
     fn forget(&self, uid: u32) {
+        self.forget_unless_abandoned(uid, &AtomicBool::new(false));
+    }
+
+    /// [`PfOwnerRecord::forget`] for a worker: checked UNDER the record
+    /// lock, so a worker abandoned while it waited on a stalled record
+    /// update never erases the entry its successor (same uid) noted
+    /// meanwhile — keeping a stale entry is harmless (the sweep tolerates
+    /// a missing file), erasing a live one is not.
+    fn forget_unless_abandoned(&self, uid: u32, abandoned: &AtomicBool) {
         let _guard = self.guard();
+        if abandoned.load(Ordering::SeqCst) {
+            return;
+        }
         let Ok(mut uids) = self.read_locked() else {
             return;
         };
@@ -324,24 +342,27 @@ impl PfEnv for ProductionPfEnv {
         )?))
     }
 
-    fn publish(&self, port: u16) -> Result<(), PublishError> {
+    fn publish(&self, port: u16, abandoned: &AtomicBool) -> Result<(), PublishError> {
         match self.owner {
-            Some(owner) => {
-                if let Some(record) = &self.record {
-                    record.note(owner.uid().as_raw());
-                }
-                protonwire_pf::publish_port(owner, port)
-            }
+            Some(owner) => publish_recorded(
+                abandoned,
+                || {
+                    if let Some(record) = &self.record {
+                        record.note(owner.uid().as_raw());
+                    }
+                },
+                || protonwire_pf::publish_port(owner, port),
+            ),
             None => Ok(()),
         }
     }
 
-    fn unpublish(&self) -> Result<(), PublishError> {
+    fn unpublish(&self, abandoned: &AtomicBool) -> Result<(), PublishError> {
         match self.owner {
             Some(owner) => {
                 protonwire_pf::unpublish_port(owner)?;
                 if let Some(record) = &self.record {
-                    record.forget(owner.uid().as_raw());
+                    record.forget_unless_abandoned(owner.uid().as_raw(), abandoned);
                 }
                 Ok(())
             }
@@ -360,6 +381,28 @@ impl PfEnv for ProductionPfEnv {
     fn retire(&self, epoch: u64) {
         self.core.retire_forwarded_port(epoch);
     }
+}
+
+/// The FR-94A publication sequence: the owner record first (a crash
+/// then leaves an entry and no file, never the reverse), the file
+/// after. `note` may block on disk I/O (its `sync_all`s) past the stop
+/// bound — the worker is then abandoned with its pre-publication
+/// liveness check long passed — so `abandoned` is RECHECKED here,
+/// after the blocking step and before the file is touched: a dead
+/// worker never recreates a file advertising its dead port, nor
+/// overwrites a successor's publication for the same owner.
+fn publish_recorded(
+    abandoned: &AtomicBool,
+    note: impl FnOnce(),
+    publish: impl FnOnce() -> Result<(), PublishError>,
+) -> Result<(), PublishError> {
+    note();
+    if abandoned.load(Ordering::SeqCst) {
+        return Err(PublishError::Io(
+            "the worker was abandoned during the owner-record update — not published".into(),
+        ));
+    }
+    publish()
 }
 
 /// Whether the engine reports a session the worker should run for:
@@ -655,7 +698,7 @@ impl Session<'_> {
         let Some(port) = self.wanted.filter(|_| self.live()) else {
             return;
         };
-        match self.env.publish(port) {
+        match self.env.publish(port, self.abandoned) {
             Ok(()) => self.published = Some(port),
             Err(error) => {
                 tracing::debug!(%error, "the forwarded-port file was not refreshed");
@@ -667,7 +710,7 @@ impl Session<'_> {
         if !self.live() {
             return;
         }
-        match self.env.publish(port) {
+        match self.env.publish(port, self.abandoned) {
             Ok(()) => self.published = Some(port),
             Err(error) => {
                 tracing::warn!(%error, "the forwarded-port file was not published");
@@ -679,7 +722,7 @@ impl Session<'_> {
     fn unpublish(&mut self) {
         if self.live()
             && self.published.take().is_some()
-            && let Err(error) = self.env.unpublish()
+            && let Err(error) = self.env.unpublish(self.abandoned)
         {
             tracing::warn!(%error, "the forwarded-port file was not removed");
         }
@@ -765,6 +808,9 @@ pub(crate) mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Seen {
         Sent(Vec<u8>),
+        /// The owner-record update before a publication (recorded only
+        /// while `hold_record` is set — it then parks there).
+        Recorded,
         Published(u16),
         Unpublished,
         /// `report(None)` — the status clear, ordered with the file ops.
@@ -791,6 +837,9 @@ pub(crate) mod tests {
         hold_unpublish: bool,
         /// While set, `publish` parks (after recording itself).
         hold_publish: bool,
+        /// While set, the owner-record step BEFORE the file write parks
+        /// (a stalled `sync_all`; after recording itself).
+        hold_record: bool,
         /// The current status generation (the core's epoch rule).
         epoch: u64,
         /// Reports from a superseded generation (ignored, counted).
@@ -877,18 +926,33 @@ pub(crate) mod tests {
             Ok(Box::new(FakeGateway(Arc::clone(self), None)))
         }
 
-        fn publish(&self, port: u16) -> Result<(), PublishError> {
-            let mut world = self.world.lock().unwrap();
-            if world.publish_fails {
-                return Err(PublishError::NoRuntimeDir);
-            }
-            world.seen.push(Seen::Published(port));
-            self.changed.notify_all();
-            let _parked = self.changed.wait_while(world, |w| w.hold_publish).unwrap();
-            Ok(())
+        /// The production sequence ([`publish_recorded`]): the record
+        /// step (parkable), then the file.
+        fn publish(&self, port: u16, abandoned: &AtomicBool) -> Result<(), PublishError> {
+            publish_recorded(
+                abandoned,
+                || {
+                    let mut world = self.world.lock().unwrap();
+                    if world.hold_record {
+                        world.seen.push(Seen::Recorded);
+                        self.changed.notify_all();
+                        let _parked = self.changed.wait_while(world, |w| w.hold_record).unwrap();
+                    }
+                },
+                || {
+                    let mut world = self.world.lock().unwrap();
+                    if world.publish_fails {
+                        return Err(PublishError::NoRuntimeDir);
+                    }
+                    world.seen.push(Seen::Published(port));
+                    self.changed.notify_all();
+                    let _parked = self.changed.wait_while(world, |w| w.hold_publish).unwrap();
+                    Ok(())
+                },
+            )
         }
 
-        fn unpublish(&self) -> Result<(), PublishError> {
+        fn unpublish(&self, _abandoned: &AtomicBool) -> Result<(), PublishError> {
             let mut world = self.world.lock().unwrap();
             world.seen.push(Seen::Unpublished);
             self.changed.notify_all();
@@ -1312,6 +1376,48 @@ pub(crate) mod tests {
             "nothing after the abandonment: no release, no unpublish"
         );
         assert_eq!(env.world.lock().unwrap().opens, opens, "no socket reopened");
+    }
+
+    /// PR #38's P2: the owner-record update BEFORE the file write stalls
+    /// (disk I/O) past the stop bound — the worker is abandoned while its
+    /// liveness check already passed. Once the I/O resumes the publication
+    /// must stop there: a late write would advertise the dead port, or
+    /// overwrite the successor's file on the same owner.
+    #[test]
+    fn an_abandoned_worker_never_publishes_after_a_stalled_record_update() {
+        let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
+        env.world.lock().unwrap().hold_record = true;
+        let cell = PfCell::with_stop_bound(
+            Arc::new(Arc::clone(&env)) as Arc<dyn PfEnv>,
+            Duration::from_millis(300),
+        );
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Recorded));
+        cell.close(true);
+        assert_eq!(env.seen().last(), Some(&Seen::Retired));
+        env.world.lock().unwrap().hold_record = false;
+        env.changed.notify_all();
+        // The in-loop report after the publication attempt, then the final.
+        env.wait_for(|w| w.stale_reports >= 2);
+        assert!(
+            !env.seen().iter().any(|s| matches!(s, Seen::Published(_))),
+            "no file written after the abandonment: {:?}",
+            env.seen()
+        );
+        assert_eq!(env.seen().last(), Some(&Seen::Retired));
+    }
+
+    /// A worker abandoned while its record update waited never erases
+    /// the entry (its successor's, same uid); a live one still forgets.
+    #[test]
+    fn an_abandoned_worker_never_forgets_the_owner_record() {
+        let (dir, record) = record_in("abandoned");
+        record.note(1000);
+        record.forget_unless_abandoned(1000, &AtomicBool::new(true));
+        assert_eq!(record.read(), BTreeSet::from([1000]), "kept");
+        record.forget_unless_abandoned(1000, &AtomicBool::new(false));
+        assert!(record.read().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn record_in(tag: &str) -> (PathBuf, PfOwnerRecord) {
