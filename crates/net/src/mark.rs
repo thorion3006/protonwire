@@ -23,6 +23,7 @@
 use std::collections::BTreeSet;
 
 use crate::kill_switch::TABLE_NAME;
+pub use crate::nft_dump::{ForeignMarks, MaskedMark, UnresolvedMarkUse};
 use crate::route_drift::{BYPASS_RULE_PRIORITY, FULL_TUNNEL_RULE_PRIORITY};
 use crate::route_txn::{NetOpError, NetlinkExecutor};
 
@@ -84,9 +85,15 @@ fn random_candidate() -> u32 {
 /// bounded; each redraw is an independent draw, so the bound is a
 /// liveness guard, not a distribution claim).
 pub fn choose_mark(taken: &BTreeSet<u32>) -> Result<u32, MarkError> {
+    choose_mark_where(|candidate| taken.contains(&candidate))
+}
+
+/// [`choose_mark`] against an arbitrary collision predicate (the nft
+/// half's masked constraints are not a set of values).
+pub fn choose_mark_where(collides: impl Fn(u32) -> bool) -> Result<u32, MarkError> {
     for _ in 0..64 {
         let candidate = random_candidate();
-        if candidate != 0 && !taken.contains(&candidate) {
+        if candidate != 0 && !collides(candidate) {
             return Ok(candidate);
         }
     }
@@ -107,11 +114,12 @@ pub async fn foreign_rule_marks<E: NetlinkExecutor>(
     executor.rule_marks().await.map_err(MarkError::Netlink)
 }
 
-/// Every u32 compared against `meta mark` by any nftables rule in
-/// any table EXCEPT ours ([`TABLE_NAME`]): the nftables half of the
-/// survey. Our own kill switch matches our mark in our table — a
-/// prior session's switch (permanent mode, crash residue) must not
-/// block re-choosing our own mark.
+/// The nftables half of the survey: every mark used by any nftables
+/// rule in any table EXCEPT ours ([`TABLE_NAME`]) — exact values,
+/// masked constraints, and the uses the survey cannot resolve (see
+/// [`crate::nft_dump`] for what counts). Our own kill switch matches
+/// our mark in our table — a prior session's switch (permanent mode,
+/// crash residue) must not block re-choosing our own mark.
 ///
 /// Byte order: nftables' `meta mark` is a host-order 32-bit value;
 /// our own rules compare the LITTLE-endian byte rendering (see the
@@ -119,72 +127,45 @@ pub async fn foreign_rule_marks<E: NetlinkExecutor>(
 /// 4-byte comparison in any OTHER byte order decodes to a different
 /// u32 and is simply a different (foreign) mark — still reported,
 /// never silently dropped.
-pub fn nft_mark_matches() -> Result<BTreeSet<u32>, MarkError> {
-    use rustables::expr::ExpressionVariant;
-    let mut marks = BTreeSet::new();
-    for table in rustables::list_tables().map_err(|e| MarkError::Nft(e.to_string()))? {
-        if table.get_name().is_some_and(|name| name == TABLE_NAME) {
-            continue; // ours: prior-session switches may match our mark
-        }
-        for chain in
-            rustables::list_chains_for_table(&table).map_err(|e| MarkError::Nft(e.to_string()))?
-        {
-            for rule in rustables::list_rules_for_chain(&chain)
-                .map_err(|e| MarkError::Nft(e.to_string()))?
-            {
-                let Some(expressions) = rule.get_expressions() else {
-                    continue;
-                };
-                // A mark match is (Meta{key: Mark} → Cmp{op: Eq, 4
-                // bytes}) adjacent in the expression list — the shape
-                // our own kill switch renders.
-                let mut saw_meta_mark = false;
-                for expression in expressions.iter() {
-                    match expression.get_data() {
-                        Some(ExpressionVariant::Meta(meta))
-                            if meta.get_key() == Some(&rustables::expr::MetaType::Mark) =>
-                        {
-                            saw_meta_mark = true;
-                        }
-                        Some(ExpressionVariant::Cmp(cmp))
-                            if saw_meta_mark
-                                && cmp.get_op() == Some(&rustables::expr::CmpOp::Eq) =>
-                        {
-                            saw_meta_mark = false;
-                            if let Some(bytes) = cmp
-                                .get_data()
-                                .and_then(|data| data.get_value())
-                                .and_then(|value| value.as_slice().try_into().ok())
-                            {
-                                let mark = u32::from_le_bytes(bytes);
-                                if mark != 0 {
-                                    marks.insert(mark);
-                                }
-                            }
-                        }
-                        _ => saw_meta_mark = false,
-                    }
-                }
-            }
-        }
-    }
-    Ok(marks)
+pub fn nft_survey() -> Result<ForeignMarks, MarkError> {
+    // Our own tolerant dump, not rustables' rule listing: rustables
+    // aborts the whole dump on any expression it does not model (a
+    // concatenation in a stock NixOS firewall), which made the survey
+    // — and daemon startup — fail. See `crate::nft_dump`.
+    crate::nft_dump::foreign_marks(TABLE_NAME).map_err(|e| MarkError::Nft(e.to_string()))
+}
+
+/// The allocator's result.
+#[derive(Debug, Clone)]
+pub struct Allocation {
+    pub mark: u32,
+    /// Foreign rules that use the mark in ways the survey cannot
+    /// resolve. Warn-and-continue (the 2026-12-05 owner decision):
+    /// the caller logs each one; the chosen mark may collide with
+    /// them.
+    pub unresolved: Vec<UnresolvedMarkUse>,
 }
 
 /// THE ALLOCATOR (startup): draw a random mark until it is free of
 /// both collision halves. The session's route-commit re-check calls
 /// the same halves against the CHOSEN mark
 /// ([`session_collision`]).
-pub async fn allocate<E: NetlinkExecutor>(executor: &mut E) -> Result<u32, MarkError> {
-    let mut taken = foreign_rule_marks(executor).await?;
-    taken.extend(nft_mark_matches()?);
-    choose_mark(&taken)
+pub async fn allocate<E: NetlinkExecutor>(executor: &mut E) -> Result<Allocation, MarkError> {
+    let taken = foreign_rule_marks(executor).await?;
+    let nft = nft_survey()?;
+    let mark =
+        choose_mark_where(|candidate| taken.contains(&candidate) || nft.collides(candidate))?;
+    Ok(Allocation {
+        mark,
+        unresolved: nft.unresolved,
+    })
 }
 
 /// The session's re-check (route commit, before the kill switch
 /// arms): the chosen mark must still be free. `Err(MarkCollision)`
 /// semantics live in [`crate::session::SessionError`]; this returns
-/// the collision verdict for the caller to translate.
+/// the collision verdict for the caller to translate. Unresolved
+/// uses were already reported at allocation and are not re-reported.
 pub async fn session_collision<E: NetlinkExecutor>(
     executor: &mut E,
     mark: u32,
@@ -195,7 +176,7 @@ pub async fn session_collision<E: NetlinkExecutor>(
     if foreign_rule_marks(executor).await?.contains(&mark) {
         return Ok(true);
     }
-    Ok(nft_mark_matches()?.contains(&mark))
+    Ok(nft_survey()?.collides(mark))
 }
 
 #[cfg(test)]
