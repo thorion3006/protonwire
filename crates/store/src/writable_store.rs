@@ -306,6 +306,30 @@ impl ResolvedWritableStore {
         }
     }
 
+    /// Removes the envelope (logout). Clearing an empty store succeeds.
+    ///
+    /// # Errors
+    /// The encrypted-local and keyring arms' typed refusals — see
+    /// [`WritableStoreError`]. The memory arm cannot fail.
+    pub fn clear(&self) -> Result<(), WritableStoreError> {
+        match self {
+            Self::Memory(memory) => {
+                memory.clear();
+                Ok(())
+            }
+            Self::EncryptedLocal(store) => store.clear(),
+            Self::Keyring(store) => store.clear(),
+        }
+    }
+
+    /// Whether an envelope this store holds survives a daemon restart:
+    /// false only for `none` (FR-7EA — restart persistence is
+    /// unavailable by construction).
+    #[must_use]
+    pub fn is_restart_persistent(&self) -> bool {
+        !matches!(self, Self::Memory(_))
+    }
+
     /// Loads the envelope; a store that never held one (or, for
     /// `none`, a fresh instance) is `None`.
     ///
@@ -394,6 +418,11 @@ impl MemorySessionStore {
     /// Holds the envelope in memory; cannot fail.
     pub fn save(&self, envelope: &SessionEnvelope) {
         *self.lock() = Some(envelope.clone());
+    }
+
+    /// Drops the in-memory envelope; cannot fail.
+    pub fn clear(&self) {
+        *self.lock() = None;
     }
 
     /// The in-memory envelope, if this instance (or a clone of it) ever
@@ -562,6 +591,16 @@ impl EncryptedLocalStore {
     /// See [`WritableStoreError::Envelope`].
     pub fn save(&self, envelope: &SessionEnvelope) -> Result<(), WritableStoreError> {
         self.inner.save(envelope)?;
+        Ok(())
+    }
+
+    /// Removes the envelope file (logout); an absent file is already
+    /// cleared. The directory entry removal is fsynced.
+    ///
+    /// # Errors
+    /// See [`WritableStoreError::Envelope`].
+    pub fn clear(&self) -> Result<(), WritableStoreError> {
+        self.inner.remove()?;
         Ok(())
     }
 
@@ -813,6 +852,22 @@ impl KeyringSessionStore {
         Ok(())
     }
 
+    /// Deletes the session entry (logout); a missing entry is already
+    /// cleared.
+    ///
+    /// # Errors
+    /// See [`WritableStoreError::SecretService`].
+    pub fn clear(&self) -> Result<(), WritableStoreError> {
+        let bound = self.bound()?;
+        match bound.entry.delete_credential() {
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+            Err(error) => Err(WritableStoreError::SecretService {
+                operation: SecretServiceOperation::Delete,
+                failure: classify_failure(&error),
+            }),
+        }
+    }
+
     /// The guarded credential handoff for the Secret Service envelope.
     ///
     /// # Errors
@@ -835,6 +890,8 @@ pub enum SecretServiceOperation {
     Load,
     /// Writing the session entry.
     Save,
+    /// Deleting the session entry (logout).
+    Delete,
 }
 
 impl SecretServiceOperation {
@@ -845,6 +902,7 @@ impl SecretServiceOperation {
             Self::Bind => "binding the session entry",
             Self::Load => "reading the session entry",
             Self::Save => "writing the session entry",
+            Self::Delete => "deleting the session entry",
         }
     }
 }
@@ -1450,6 +1508,9 @@ mod resolution_tests {
             MemorySessionStore::default().load().is_none(),
             "a fresh instance starts empty"
         );
+        assert!(!resolution.store.is_restart_persistent());
+        resolution.store.clear().unwrap();
+        assert_eq!(resolution.store.load().unwrap(), None);
     }
 }
 
@@ -1536,6 +1597,27 @@ mod encrypted_local_tests {
             [std::ffi::OsString::from("session.json")],
             "temp residue left behind: {entries:?}"
         );
+    }
+
+    /// Logout (M6 session lane): `clear` removes the file, and clearing
+    /// an already-empty store succeeds. A later save at a HIGHER
+    /// generation lands (no stale floor survives the removal).
+    #[test]
+    fn clear_removes_the_envelope_and_is_idempotent() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let base = SessionEnvelope::new(creds("acc-1")).unwrap();
+        store.save(&base).unwrap();
+        assert!(store.path().exists());
+        store.clear().unwrap();
+        assert!(!store.path().exists(), "clear must remove the file");
+        store.clear().expect("clearing an empty store succeeds");
+        let resolved = ResolvedWritableStore::EncryptedLocal(store.clone());
+        assert!(resolved.is_restart_persistent());
+        resolved
+            .save(&base.regenerate(creds("acc-2")).unwrap())
+            .unwrap();
+        assert!(store.path().exists());
     }
 
     /// The delegated monotonicity refusal: a stale writer cannot
@@ -1823,6 +1905,20 @@ mod keyring_store_tests {
         let rewritten = envelope.regenerate(creds("acc-kr-2")).unwrap();
         store.save(&rewritten).unwrap();
         assert_eq!(store.load().unwrap().as_ref(), Some(&rewritten));
+    }
+
+    /// Logout through the keyring arm: the entry is deleted, a second
+    /// clear finds nothing and still succeeds.
+    #[test]
+    fn clear_deletes_the_entry_and_is_idempotent() {
+        let (_mock, store) = mock_store();
+        let resolved = ResolvedWritableStore::Keyring(store.clone());
+        resolved
+            .save(&SessionEnvelope::new(creds("acc-kr-clear")).unwrap())
+            .unwrap();
+        resolved.clear().unwrap();
+        assert_eq!(store.load().unwrap(), None, "the entry must be gone");
+        resolved.clear().expect("clearing an empty entry succeeds");
     }
 
     /// The uniform facade works over the keyring arm with the mock

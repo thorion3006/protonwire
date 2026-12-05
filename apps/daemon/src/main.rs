@@ -272,6 +272,15 @@ fn run(
             return 15;
         }
     };
+    // M6 session lane S1: the account session engine. Its failures are
+    // NOT fatal — the daemon still serves connect's non-account paths
+    // and status — but they are recorded: the login family and
+    // `account --json` report the value-free reason instead of an
+    // empty cell. Same production-only gate as the lane (the harness
+    // runs never touch /var/lib/protonwire).
+    if install_lane {
+        wire_session_engine(&services, &config_for_services, &paths);
+    }
     // M6 1b: the production lane wiring — allocate the bypass mark
     // against the LIVE host (a saturated or un-surveyable host fails
     // startup: exit 15, never a daemon that cannot connect), open the
@@ -353,8 +362,43 @@ fn run(
     if let Some(lane) = services_for_drain.lane.current() {
         lane.drain();
     }
+    // M6 session lane S1: the last session change reaches the store
+    // before exit (bounded — a stuck store is reported, never waited on
+    // forever).
+    if let Some(persistence) = services_for_drain.session.persistence() {
+        persistence.shutdown(protonwire_daemon::session::SHUTDOWN_FLUSH_TIMEOUT);
+    }
     info!("protonwire-daemon stopped");
     0
+}
+
+/// M6 session lane S1: starts the account session engine over the
+/// configured writable store (and, on an empty store, the provisioned
+/// systemd session) and installs its adapter, or records why it could
+/// not start.
+fn wire_session_engine(
+    services: &protonwire_daemon::DaemonServices,
+    config: &SystemConfig,
+    paths: &ConfigPaths,
+) {
+    use protonwire_daemon::session;
+    let provisioned = services.credential_input.take_provisioned_session();
+    match session::start(
+        config,
+        paths,
+        provisioned,
+        Box::new(session::connect_production),
+    ) {
+        Ok(engine) => {
+            services.auth.install(engine.auth);
+            services.session.install(engine.persistence);
+            info!("account session engine started");
+        }
+        Err(reason) => {
+            warn!(%reason, "account session engine unavailable");
+            services.session.mark_unavailable(reason);
+        }
+    }
 }
 
 /// M6 1b: the production connection-lane wiring. Returns the runtime

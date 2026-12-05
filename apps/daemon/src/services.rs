@@ -357,6 +357,21 @@ pub struct CredentialInput {
     /// The systemd arm's resolved credentials directory (reporting
     /// only); `None` for the interactive arm.
     pub directory: Option<PathBuf>,
+    /// The envelope the systemd startup read produced, held ONCE for the
+    /// session engine's start (FR-7F: the credential is read once; the
+    /// engine takes it, so nothing keeps a second copy afterwards).
+    provisioned_session: std::sync::Mutex<Option<protonwire_store::session::SessionEnvelope>>,
+}
+
+impl CredentialInput {
+    /// Takes the provisioned systemd session envelope, if the startup
+    /// read produced one and nothing took it yet.
+    pub fn take_provisioned_session(&self) -> Option<protonwire_store::session::SessionEnvelope> {
+        self.provisioned_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
 }
 
 /// Resolves the configured credential input source over an injected
@@ -389,24 +404,31 @@ pub fn resolve_credential_input_in(
     )?;
     // The systemd arm's startup read: recorded ONCE here, never
     // re-read mid-run (the interactive arm carries no startup read).
-    let (startup_read, systemd_dir) = match &source {
-        CredentialSource::Interactive { .. } => (None, None),
-        CredentialSource::Systemd(dir) => (
-            Some(match source.read_session_envelope() {
-                Ok(envelope) => CredentialStartupRead::Read {
-                    schema_version: envelope.schema_version,
-                },
-                Err(error) => CredentialStartupRead::Refused {
-                    reason: error.to_string(),
-                },
-            }),
-            Some(dir.directory().to_path_buf()),
-        ),
+    let (startup_read, systemd_dir, provisioned) = match &source {
+        CredentialSource::Interactive { .. } => (None, None, None),
+        CredentialSource::Systemd(dir) => {
+            let (read, envelope) = match source.read_session_envelope() {
+                Ok(envelope) => (
+                    CredentialStartupRead::Read {
+                        schema_version: envelope.schema_version,
+                    },
+                    Some(envelope),
+                ),
+                Err(error) => (
+                    CredentialStartupRead::Refused {
+                        reason: error.to_string(),
+                    },
+                    None,
+                ),
+            };
+            (Some(read), Some(dir.directory().to_path_buf()), envelope)
+        }
     };
     Ok(CredentialInput {
         source,
         startup_read,
         directory: systemd_dir,
+        provisioned_session: std::sync::Mutex::new(provisioned),
     })
 }
 
@@ -418,6 +440,9 @@ pub struct DaemonServices {
     pub catalog: Arc<CatalogService>,
     /// The authentication adapter cell (the login family's provider).
     pub auth: AuthProvider,
+    /// The session engine's persistence worker, or why the engine did
+    /// not start (M6 session lane S1).
+    pub session: crate::session::SessionCell,
     /// The connection-lane cell (M6 1b: the Connect/Disconnect
     /// family's provider — installed at startup after the mark
     /// allocation).
@@ -518,6 +543,7 @@ impl DaemonServices {
             scheduler,
             catalog,
             auth: AuthProvider::default(),
+            session: crate::session::SessionCell::default(),
             lane: LaneProvider::default(),
             credentials,
             credential_input,
@@ -548,8 +574,8 @@ impl DaemonServices {
     /// the auth provider cell (an empty cell is LoggedOut — no session
     /// exists), the resolved credential source with its startup-read
     /// facts, and the configured writable-store declarations. Facts
-    /// only, never a fabricated field; `persistence_health` stays
-    /// absent until its owner reports it (S5b/S5c).
+    /// only, never a fabricated field; `persistence_health` comes from
+    /// the running session engine's worker and is absent without one.
     ///
     /// # Errors
     /// [`protonwire_frontend_api::RpcError`] when the adapter's login
@@ -593,9 +619,13 @@ impl DaemonServices {
                     .map(|entry| entry.as_str().to_owned())
                     .collect(),
             },
-            // S5b/S5c own the writable-store half; the field stays
-            // absent — never fabricated.
-            persistence_health: None,
+            // The running session engine's worker reports it; with no
+            // engine (tests, or a refused store) the field stays absent
+            // — never fabricated.
+            persistence_health: self
+                .session
+                .persistence()
+                .map(|persistence| persistence.health().to_wire()),
         })
     }
 }

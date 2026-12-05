@@ -27,6 +27,9 @@ pub mod netctx;
 // M6 slice 3b: the per-connection NAT-PMP worker (FR-90..94A).
 pub mod port_forward;
 pub mod services;
+// M6 session lane S1: the account session engine and its persistence
+// worker (FR-7A..7JC).
+pub mod session;
 
 pub use services::DaemonServices;
 
@@ -363,20 +366,32 @@ impl DaemonHandler {
     ) -> Result<T, RpcError> {
         match self.services.auth.current() {
             Some(auth) => call(auth.as_ref()),
-            None => Err(no_engine_installed()),
+            None => Err(match self.services.session.unavailable_reason() {
+                Some(reason) => engine_unavailable(&reason),
+                None => no_engine_installed(),
+            }),
         }
     }
 }
 
-/// The login family's empty-cell refusal: the session engine (the
-/// MuonAuth construction and runtime wiring) is the api lane's
-/// deliverable; until it installs its adapter, the family answers with
-/// a typed refusal instead of a fabricated state.
+/// The login family's refusal when the session engine was configured
+/// but could not start (a refused writable store, an unrestorable
+/// session): the reason is value-free and names what to repair.
+fn engine_unavailable(reason: &str) -> RpcError {
+    RpcError::new(
+        RpcErrorCode::CredentialBackendUnavailable,
+        format!("the account session engine is unavailable: {reason}"),
+    )
+}
+
+/// The login family's empty-cell refusal: no session engine was
+/// installed in this process (production startup installs it — see
+/// `session::start`; harness runs without production wiring do not).
+/// The family answers typed instead of fabricating a state.
 fn no_engine_installed() -> RpcError {
     RpcError::new(
         RpcErrorCode::NotImplemented,
-        "the account session engine is not wired yet (the session lane \
-         installs it into the daemon's auth provider)",
+        "the account session engine is not installed in this daemon process",
     )
 }
 
@@ -1291,7 +1306,7 @@ mod tests {
     /// value in the interactive store (served back through the real
     /// source's read), and GetAccount reports the interactive source
     /// with the config's writable-store facts — persistence_health
-    /// absent (never fabricated before S5b/S5c). GetState answers with
+    /// absent (no session engine runs in this harness; never fabricated). GetState answers with
     /// the redaction applied (a null owner is a no-op here; the
     /// decision matrix is pinned above).
     #[test]
@@ -1338,7 +1353,7 @@ mod tests {
                 assert!(!account.writable_store.priority.is_empty());
                 assert_eq!(
                     account.persistence_health, None,
-                    "the writable-store half is S5b/S5c's; never fabricated"
+                    "no session engine in this harness: never fabricated"
                 );
             }
             other => panic!("unexpected result: {other:?}"),
@@ -1347,6 +1362,65 @@ mod tests {
             handler.handle(&admin_ctx(), Request::GetState).unwrap(),
             RequestResult::State { .. }
         ));
+    }
+
+    /// M6 session lane S1: an engine that could not start answers the
+    /// login family with its value-free reason (CredentialBackend-
+    /// Unavailable), and a running engine's worker health reaches
+    /// `account --json`.
+    #[test]
+    fn the_session_engine_state_reaches_the_login_family_and_the_account() {
+        use protonwire_frontend_api::{
+            PersistenceHealth, RequestResult, RpcErrorCode, SecretParam,
+        };
+
+        let (handler, _) = handler();
+        handler
+            .services
+            .session
+            .mark_unavailable("no writable session store: keyring unavailable".to_owned());
+        let err = handler
+            .handle(
+                &admin_ctx(),
+                Request::BeginLogin {
+                    username: SecretParam::new("u"),
+                    password: SecretParam::new("p"),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, RpcErrorCode::CredentialBackendUnavailable);
+        assert!(
+            err.message.contains("keyring unavailable"),
+            "{}",
+            err.message
+        );
+
+        let persistence = crate::session::SessionPersistence::start(
+            std::sync::Arc::new(
+                protonwire_store::writable_store::ResolvedWritableStore::Memory(
+                    protonwire_store::writable_store::MemorySessionStore::default(),
+                ),
+            ),
+            None,
+            crate::session::PersistenceMode::NotRestartPersistent,
+            false,
+        );
+        handler
+            .services
+            .session
+            .install(std::sync::Arc::clone(&persistence));
+        match handler.handle(&admin_ctx(), Request::GetAccount).unwrap() {
+            RequestResult::Account { account } => assert!(
+                matches!(
+                    account.persistence_health,
+                    Some(PersistenceHealth::Unhealthy { ref reason }) if reason.contains("FR-7EA")
+                ),
+                "{:?}",
+                account.persistence_health
+            ),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        persistence.shutdown(std::time::Duration::from_secs(5));
     }
 
     /// S9 sec P2: the credential store is BOUNDED to the proto's

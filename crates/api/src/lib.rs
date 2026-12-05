@@ -30,6 +30,7 @@ pub mod auth;
 pub mod catalog;
 pub mod entitlements;
 pub mod location;
+pub mod persist;
 pub mod runtime;
 
 /// The boxed muon fetch future the sync adapters drive through their
