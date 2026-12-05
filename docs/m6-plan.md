@@ -180,10 +180,21 @@ qa-engineer, doc-writer.
   superseded inside 3a: the response decoder read port/lifetime at the
   wrong offsets, the requested port rode the INTERNAL-port field (so
   renew/release addressed a different mapping), and only TCP (opcode 2)
-  was mapped. Proton maps UDP + TCP with internal port 1, suggested
-  external 0, a 60 s lifetime (`natpmpc -a 1 0 udp|tcp 60 -g 10.2.0.1`).
-  The tests passed because their fixtures encoded the same wrong
-  layout — the codec tests now use byte-literal golden vectors.
+  was mapped. Proton maps UDP + TCP with internal port 0, suggested
+  external 1, a 60 s lifetime (`natpmpc -a 1 0 udp|tcp 60 -g 10.2.0.1`:
+  libnatpmp's usage is `-a <public port> <private port>`, and
+  `sendnewportmappingrequest(…, privateport, publicport, …)` puts the
+  private port at bytes 4..6 — PR #36 review P1 corrected an earlier
+  reading of this note that had the two swapped). Renewals keep
+  internal port 0 and suggest the held port; the release is internal 0,
+  external 0, lifetime 0. The tests passed because their fixtures
+  encoded the same wrong layout — the codec tests now use byte-literal
+  golden vectors pinned to natpmpc's bytes.
+- **An unusable successful renewal loses the port** (PR #36 review
+  P2): a sub-minimum or port-0 grant while a port is held is not a
+  transport miss — the gateway has already replaced the mapping — so
+  the FSM emits `Lost` and reacquires through REQUESTING rather than
+  keeping the stale port to the old horizon.
 - **FR-94A publication derives the path itself**: `publish_port(owner,
   port)` walks `/` → `run` → `user` → `$UID` by FD (root-owned
   parents, user-owned per-user MOUNT), never a caller-supplied path.

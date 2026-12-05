@@ -246,7 +246,8 @@ pub fn exchange<S: GatewayStream + ?Sized>(
 /// Requests (or renews) Proton's forwarded port: the UDP mapping, then
 /// the TCP mapping suggesting the UDP port. Both must succeed on the
 /// SAME public port; the granted lifetime is the shorter of the two.
-/// `suggested_external_port` is 0 on a fresh request and the held port
+/// `suggested_external_port` is 0 on a fresh request (sent as Proton's
+/// documented hint, 1 — see [`MapRequest::proton`]) and the held port
 /// on a renewal.
 ///
 /// A TCP failure after the UDP grant leaves the UDP mapping in place
@@ -281,7 +282,7 @@ pub fn map_proton_pair<S: GatewayStream + ?Sized>(
 }
 
 /// Best-effort release of both Proton mappings (lifetime 0, internal
-/// port 1): each release is sent and its answer briefly drained; a
+/// port 0 — as mapped): each release is sent and its answer briefly drained; a
 /// silent gateway is NOT an error — the lease lifetime expires the
 /// mappings regardless. Both sends are always attempted; the first
 /// send failure is surfaced.
@@ -536,8 +537,8 @@ mod tests {
         assert_eq!(gateway.sent.len(), 1);
     }
 
-    /// Release sends both lifetime-0 requests (internal port 1) and
-    /// tolerates silence.
+    /// Release sends both lifetime-0 requests (internal port 0, as
+    /// mapped) and tolerates silence.
     #[test]
     fn release_sends_both_zero_lifetime_requests_and_tolerates_silence() {
         let mut gateway = FakeGateway::with_replies([]);
@@ -545,8 +546,8 @@ mod tests {
         assert_eq!(
             gateway.sent,
             vec![
-                MapRequest::release(Protocol::Udp, 1).encode().to_vec(),
-                MapRequest::release(Protocol::Tcp, 1).encode().to_vec(),
+                vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             ]
         );
     }
