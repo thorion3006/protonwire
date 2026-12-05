@@ -605,6 +605,12 @@ fn challenge_with_no_submittable_arm_blocks() {
         step,
         LoginStep::Blocked(protonwire_api::BlockedReason::UnsupportedChallenge)
     );
+    // PR #43 review: the blocked login leaves its twofactor-scoped token
+    // stored, and that token never enables the data adapters.
+    assert!(
+        adapter.session_adapters().is_none(),
+        "a blocked second factor is not a session"
+    );
 }
 
 /// Second-factor submissions without a challenge in progress are state

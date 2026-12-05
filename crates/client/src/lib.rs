@@ -327,17 +327,31 @@ impl ProtonwireClient {
             let mut revision: Option<(Option<String>, Option<u64>)> = None;
             loop {
                 let offset = u64::try_from(body.len()).map_err(|_| protocol("offset overflow"))?;
-                let (etag, fetched_unix, page, body_len) =
-                    match self.ipc.request(Request::ServersList { offset }) {
-                        Ok(RequestResult::Servers {
-                            etag,
-                            fetched_unix,
-                            body,
-                            body_len,
-                        }) => (etag, fetched_unix, body, body_len),
-                        Ok(other) => return Err(unexpected_result("servers list", other)),
-                        Err(error) => return Err(map_request_error(error)),
-                    };
+                let (etag, fetched_unix, page, body_len) = match self
+                    .ipc
+                    .request(Request::ServersList { offset })
+                {
+                    Ok(RequestResult::Servers {
+                        etag,
+                        fetched_unix,
+                        body,
+                        body_len,
+                    }) => (etag, fetched_unix, body, body_len),
+                    Ok(other) => return Err(unexpected_result("servers list", other)),
+                    Err(error) => {
+                        let error = map_request_error(error);
+                        // A refresh landing between pages can leave this
+                        // offset past the new body's end or inside a
+                        // character: the daemon refuses it, and the read
+                        // restarts like any other revision change.
+                        if offset > 0
+                            && matches!(&error, ClientError::Rpc(rpc) if rpc.code == RpcErrorCode::InvalidParams)
+                        {
+                            continue 'restart;
+                        }
+                        return Err(error);
+                    }
+                };
                 let this = (etag.clone(), fetched_unix);
                 match &revision {
                     None => revision = Some(this),
@@ -1044,6 +1058,70 @@ mod tests {
         assert_eq!(snapshot.etag.as_deref(), Some("\"rev-7\""));
         assert_eq!(snapshot.fetched_unix, Some(1_771_000_000));
         assert_eq!(snapshot.body.as_deref(), Some("{\"Code\":1000}"));
+    }
+
+    /// PR #43 review: a refresh landing between pages can leave the next
+    /// offset past the new, shorter body; the daemon refuses it with
+    /// InvalidParams, and the read restarts instead of failing.
+    #[test]
+    fn a_refresh_between_pages_that_invalidates_the_offset_restarts_the_read() {
+        #[derive(Default)]
+        struct RefreshingHandler {
+            bus: EventBus,
+            pages_served: AtomicU64,
+        }
+        impl protonwire_ipc::RequestHandler for RefreshingHandler {
+            fn daemon_version(&self) -> &str {
+                "refreshing-daemon"
+            }
+            fn latest_event_seq(&self) -> u64 {
+                0
+            }
+            fn handle(
+                &self,
+                _ctx: &protonwire_ipc::SessionContext,
+                request: Request,
+            ) -> Result<RequestResult, RpcError> {
+                let Request::ServersList { offset } = request else {
+                    return Err(RpcError::new(RpcErrorCode::NotImplemented, "unused"));
+                };
+                // The first page comes from a 10-byte revision; a refresh
+                // then replaces it with a 3-byte one.
+                let (etag, body) = if self.pages_served.fetch_add(1, Ordering::SeqCst) == 0 {
+                    ("\"rev-1\"", "0123456789")
+                } else {
+                    ("\"rev-2\"", "xyz")
+                };
+                let start = usize::try_from(offset).unwrap();
+                if start > body.len() {
+                    return Err(RpcError::new(RpcErrorCode::InvalidParams, "past the end"));
+                }
+                let end = (start + 4).min(body.len());
+                Ok(RequestResult::Servers {
+                    etag: Some(etag.into()),
+                    fetched_unix: Some(1),
+                    body: Some(body[start..end].to_owned()),
+                    body_len: Some(body.len() as u64),
+                })
+            }
+            fn event_bus(&self) -> &EventBus {
+                &self.bus
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let server = protonwire_ipc::test_util::TestServer::start(
+            dir.path(),
+            "sdk.sock",
+            Arc::new(RefreshingHandler::default()),
+        )
+        .expect("test server binds");
+        let mut client = dev_client(server.socket_path());
+        let snapshot = client
+            .servers_list()
+            .expect("the read restarts and completes");
+        assert_eq!(snapshot.etag.as_deref(), Some("\"rev-2\""));
+        assert_eq!(snapshot.body.as_deref(), Some("xyz"));
     }
 
     #[test]

@@ -392,6 +392,12 @@ where
         if status_of(&auth) != LoginStatus::LoggedIn {
             return None;
         }
+        // A token still scoped for the second factor is not a completed
+        // login, whatever the adapter's own state says: an unsupported
+        // challenge clears the continuation but leaves that token stored.
+        if auth.has_scope(crate::persist::TWO_FACTOR_SCOPE) {
+            return None;
+        }
         let account = auth.user_id()?.to_owned();
         let (session, epoch) = {
             let state = self.state.lock().expect("adapter state lock");
