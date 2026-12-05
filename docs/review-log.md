@@ -4297,3 +4297,24 @@ Cargo.lock and a no-ignores `cargo audit` no longer reports it, so the
 RUSTSEC-2024-0370 ignore was dead and is dropped.
 
 Gate reviews and CI results are recorded by the PR.
+
+## 2026-12-05 — the nftables mark survey tolerates concatenations
+
+- **Found by:** the S1 manual login test. On a real NixOS host the daemon exited at startup with `bypass-mark allocation: nftables survey: Error while processing an incoming netlink message`.
+- **Root cause:** rustables 0.9.0 decodes every rule expression into closed enums and aborts the whole dump on the first value it does not model. Concatenations (`udp sport . udp dport { … }`, `meta l4proto . th dport @set`) use the 32-bit registers, which rustables does not model. A stock NixOS firewall therefore failed the survey on every such host. Bisected in a throwaway user+net namespace down to one concatenation rule.
+- **Fix:** `crates/net/src/nft_dump.rs`, our own `NFT_MSG_GETRULE` dump over `NETLINK_NETFILTER`:
+  - It reads only the table name and the `meta`/`cmp`/`immediate` expressions. Any other expression is skipped and clears the per-rule register tracking.
+  - It fails closed on a socket error, a kernel error reply, a malformed message, truncation, or a dump interrupted three times (`NLM_F_DUMP_INTR`).
+  - Coverage grew: `meta mark` compared with any operator, and `meta mark set`, now count as marks in use. Before, only `==` counted.
+  - Still not detected, same as before: masked comparisons and set lookups keyed on the mark.
+  - `mark::nft_mark_matches` now calls it. rustables stays for writing the kill switch.
+- **Tests:**
+  - 12 golden-byte unit tests.
+  - IT-31 (now `it31_the_nft_survey_reads_real_firewall_shapes`) seeds a concatenating ruleset with the `nft` CLI, inside the netns harness.
+  - Verified against the reporting host's own ruleset in a user namespace. That ruleset is not committed.
+- **Hardening (same day, owner decision: warn and continue).** The survey now reports three kinds of mark use:
+  - **Exact:** `==`/`!=` compares and `meta mark set <const>`.
+  - **Masked:** `meta mark & M == V`, with chained `&`/`^` folded. Every mark `m` with `m & M == V` is taken, and the allocator draws around it through `choose_mark_where`. This is the Tailscale shape.
+  - **Unresolved:** the mark is read through an expression the survey does not model (a set or map lookup, a concatenation, `ct mark set meta mark`, a range compare, a shift), or set from a non-constant (`meta mark set ct mark`, a map). These do not block startup. `mark::allocate` returns them with their family, table, chain and handle, and the daemon logs one WARN for each.
+  - Zero (unmarked traffic) constrains nothing. The re-check at session time uses exact and masked marks only.
+  - IT-31 `it31_the_nft_survey_reads_real_firewall_shapes` covers every category on a real kernel, plus the allocator avoiding a masked class.

@@ -84,6 +84,9 @@ pub mod kill_switch;
 /// and nftables mark matches outside our table, re-chosen on
 /// collision; the session re-check runs before the kill switch arms.
 pub mod mark;
+/// A tolerant nftables rule dump (the mark survey's nftables half):
+/// unknown expressions are skipped, an incomplete dump is an error.
+pub mod nft_dump;
 
 /// The network-namespace integration-test harness (NFR-31). Shared by
 /// every netns-gated integration test in the workspace (`protocol`'s

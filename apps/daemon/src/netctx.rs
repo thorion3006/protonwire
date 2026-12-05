@@ -181,7 +181,19 @@ impl NetContext {
                 rtnetlink::new_connection().map_err(|e| NetStartupError::Netlink(e.to_string()))?;
             tokio::spawn(connection);
             let mut executor = RtnetlinkExecutor::new(handle.clone());
-            let mark = protonwire_net::mark::allocate(&mut executor).await?;
+            let allocation = protonwire_net::mark::allocate(&mut executor).await?;
+            // Warn-and-continue (the 2026-12-05 owner decision): a
+            // foreign rule that uses the mark in a way the survey
+            // cannot resolve does not block startup, but the operator
+            // is told which rule and why the bypass mark may collide.
+            for rule in &allocation.unresolved {
+                tracing::warn!(
+                    rule = %rule,
+                    "a foreign nftables rule uses the packet mark in a way the \
+                     collision survey cannot resolve; the bypass mark may collide with it"
+                );
+            }
+            let mark = allocation.mark;
             let uplink = detect_uplink(&handle).await;
             Ok::<_, NetStartupError>((mark, uplink, handle))
         })?;

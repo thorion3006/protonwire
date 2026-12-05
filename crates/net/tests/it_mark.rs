@@ -61,7 +61,8 @@ async fn it31_the_allocator_avoids_live_foreign_marks() {
     // === THE ALLOCATION: neither seed may come back. ===
     let chosen = mark::allocate(&mut executor)
         .await
-        .expect("allocate against the seeded world");
+        .expect("allocate against the seeded world")
+        .mark;
     assert!(
         (MARK_MIN..=MARK_MAX).contains(&chosen),
         "the mark is inside the allocatable space: {chosen:#x}"
@@ -123,5 +124,113 @@ async fn it31_the_allocator_avoids_live_foreign_marks() {
                 batch.send().expect("drop the foreign table");
             }
         }
+    }
+}
+
+/// The nftables survey against a real firewall's rule shapes, seeded
+/// with the `nft` CLI (the only seeder that renders them exactly as a
+/// real firewall does; skipped with a disclosure when `nft` is not
+/// installed):
+///
+/// * concatenations that never touch the mark — the shapes rustables
+///   could not decode (2026-12-05: a stock NixOS firewall failed the
+///   whole survey, and with it daemon startup) — are silent;
+/// * exact compares (`==`, `!=`) and `meta mark set` are taken;
+/// * a masked compare (the Tailscale shape) becomes a constraint the
+///   allocator honours;
+/// * set lookups on the mark and `meta mark set ct mark` are reported
+///   as unresolved (warn-and-continue), with their location;
+/// * our own table is ignored.
+#[tokio::test]
+async fn it31_the_nft_survey_reads_real_firewall_shapes() {
+    if !netns::gate("it31: the nft survey vs real firewall shapes") {
+        return;
+    }
+    const RULESET: &str = "
+        table inet foreign-shapes {
+          set s { type inet_proto . inet_service; flags interval; elements = { tcp . 22 } }
+          set marks { type mark; elements = { 0x00330009 } }
+          chain input {
+            type filter hook input priority 0; policy accept;
+            meta nfproto ipv4 udp sport . udp dport { 67 . 68, 68 . 67 } accept
+            meta l4proto . th dport @s accept
+            meta mark 0x00330003 accept
+            meta mark != 0x00330004 counter
+            meta mark set 0x00330005 counter
+            meta mark & 0x0f000000 == 0x01000000 accept
+          }
+          chain unresolved {
+            meta mark @marks accept
+            meta mark set ct mark
+          }
+        }
+        table inet protonwire {
+          chain own { meta mark 0x00330006 accept; }
+        }
+    ";
+    let mut child = match std::process::Command::new("nft")
+        .args(["-f", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("SKIP [it31 nft shapes]: no `nft` binary on PATH");
+            return;
+        }
+        Err(error) => panic!("spawn nft: {error}"),
+    };
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().expect("nft stdin");
+        stdin
+            .write_all(RULESET.as_bytes())
+            .expect("write the ruleset");
+    }
+    assert!(child.wait().expect("nft").success(), "seed the ruleset");
+
+    let survey = mark::nft_survey().expect("the survey reads the ruleset");
+    for expected in [0x0033_0003, 0x0033_0004, 0x0033_0005] {
+        assert!(
+            survey.exact.contains(&expected),
+            "{expected:#x} is reported: {survey:x?}"
+        );
+    }
+    assert!(
+        !survey.collides(0x0033_0006),
+        "our own table's mark is not foreign: {survey:x?}"
+    );
+    assert!(
+        survey.masked.contains(&mark::MaskedMark {
+            mask: 0x0f00_0000,
+            value: 0x0100_0000
+        }),
+        "the masked compare is a constraint: {survey:x?}"
+    );
+    assert!(survey.collides(0x0123_4567), "inside the masked class");
+
+    let ours: Vec<_> = survey
+        .unresolved
+        .iter()
+        .filter(|u| u.table == "foreign-shapes")
+        .collect();
+    assert_eq!(ours.len(), 2, "lookup + set-from-ct-mark: {ours:#?}");
+    assert!(
+        ours.iter()
+            .all(|u| u.chain == "unresolved" && u.family == "inet"),
+        "only the mark-touching rules, located: {ours:#?}"
+    );
+
+    // The allocator honours the masked class.
+    let (connection, handle, _) = rtnetlink::new_connection().expect("netlink connection");
+    tokio::spawn(connection);
+    let mut executor = RtnetlinkExecutor::new(handle);
+    for _ in 0..200 {
+        let chosen = mark::allocate(&mut executor).await.expect("allocate").mark;
+        assert_ne!(
+            chosen & 0x0f00_0000,
+            0x0100_0000,
+            "{chosen:#x} is in the masked class"
+        );
     }
 }
