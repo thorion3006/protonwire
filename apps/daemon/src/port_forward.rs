@@ -18,7 +18,7 @@
 //! the FR-94A file, and every step reports status to the core (which
 //! emits the FR-93 event when the port itself changes). A blocking
 //! exchange (≤ ~3.5 s) delays a stop by at most that long; a stop is
-//! bounded by [`STOP_BOUND`] regardless — past it the worker is
+//! bounded by `STOP_BOUND` (10 s) regardless — past it the worker is
 //! abandoned and its status generation retired (M6 3c).
 
 use std::collections::BTreeSet;
@@ -476,7 +476,7 @@ impl PfCell {
     /// Closes the cell for good: stops the worker — releasing the
     /// mapping first when `release` (a user teardown, tunnel still up)
     /// — and waits for it (unpublished, status cleared), at most
-    /// [`STOP_BOUND`] (then abandoned, its status retired). Idempotent.
+    /// `STOP_BOUND` (then abandoned, its status retired). Idempotent.
     pub fn close(&self, release: bool) {
         let mut inner = self.lock();
         inner.closed = true;
