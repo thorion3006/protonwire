@@ -567,6 +567,10 @@ fn tcp_connect(addr: SocketAddr, timeout: Duration) -> Option<Duration> {
         .map(|_| start.elapsed())
 }
 
+/// One cached-catalog read: the revision's `ETag`, its fetch time, and
+/// the parsed document (shared per revision).
+type CatalogRead = (Option<String>, u64, Arc<CatalogDocument>);
+
 /// The selection engine: everything a `select` request composes, over
 /// the daemon's own services. Constructed strictly at startup beside
 /// the scheduler; every request path through it is read-only against
@@ -600,7 +604,12 @@ pub struct SelectionEngine {
     /// document past the walk — the walk itself is pinned by the store
     /// suite and the S9 startup tests, the COMPOSITION is what these
     /// walls pin).
-    catalog_read: Box<dyn Fn() -> Result<Option<CachedCatalog>, CatalogCacheError> + Send + Sync>,
+    catalog_read:
+        Box<dyn Fn() -> Result<Option<Arc<CachedCatalog>>, CatalogCacheError> + Send + Sync>,
+    /// The parsed document of the last cache revision read (keyed by
+    /// that revision's shared `Arc`): selections parse the 13+ MB body
+    /// once per revision, not once per request.
+    parsed: Mutex<Option<(Arc<CachedCatalog>, Arc<CatalogDocument>)>>,
     /// The strict location read (same seam shape, same rationale).
     location_read:
         Box<dyn Fn() -> Result<Option<CachedLocation>, LocationCacheError> + Send + Sync>,
@@ -609,7 +618,14 @@ pub struct SelectionEngine {
 impl SelectionEngine {
     /// The production engine over the daemon's cache location and
     /// trust root.
-    pub fn new(config: Arc<SystemConfig>, cache_dir: &Path, trust_root: &Path) -> Self {
+    /// `catalog_memo` is the strict-load memo shared with the daemon's
+    /// other cache readers, so one revision is loaded once.
+    pub fn new(
+        config: Arc<SystemConfig>,
+        cache_dir: &Path,
+        trust_root: &Path,
+        catalog_memo: Arc<crate::services::CatalogMemo>,
+    ) -> Self {
         let cache_file = cache_dir.join("servers.json");
         let location_file = cache_dir.join("location.json");
         let trust_root = trust_root.to_path_buf();
@@ -622,8 +638,10 @@ impl SelectionEngine {
             now_ms: Box::new(uptime_now_ms),
             connect: Box::new(tcp_connect),
             catalog_read: Box::new(move || {
-                CatalogCache::new(&cache_file).load_strict(&catalog_trust_root)
+                CatalogCache::new(&cache_file)
+                    .load_strict_memoized(&catalog_trust_root, &catalog_memo)
             }),
+            parsed: Mutex::default(),
             location_read: Box::new(move || {
                 LocationCache::new(&location_file).load_strict(&trust_root)
             }),
@@ -662,9 +680,23 @@ impl SelectionEngine {
     /// The strict catalog read every selection runs against (FR-23R:
     /// a read of the daemon's cache, never a fetch). `Ok(None)` is
     /// the legitimate nothing-cached-yet state.
-    fn cached_catalog(&self) -> Result<Option<(Option<String>, u64, CatalogDocument)>, RpcError> {
+    ///
+    /// The parsed document is kept per revision: a repeat read of the
+    /// same cache revision (the same shared `Arc` from the memoized
+    /// strict load) reuses it instead of re-parsing 13+ MB.
+    fn cached_catalog(&self) -> Result<Option<CatalogRead>, RpcError> {
         match (self.catalog_read)() {
             Ok(Some(cached)) => {
+                let mut parsed = self.parsed.lock().expect("parsed catalog lock");
+                if let Some((revision, document)) = parsed.as_ref()
+                    && Arc::ptr_eq(revision, &cached)
+                {
+                    return Ok(Some((
+                        cached.etag.clone(),
+                        cached.fetched_unix,
+                        Arc::clone(document),
+                    )));
+                }
                 let document =
                     CatalogDocument::from_bytes(cached.body.as_bytes()).map_err(|error| {
                         RpcError::new(
@@ -675,7 +707,9 @@ impl SelectionEngine {
                             ),
                         )
                     })?;
-                Ok(Some((cached.etag, cached.fetched_unix, document)))
+                let document = Arc::new(document);
+                *parsed = Some((Arc::clone(&cached), Arc::clone(&document)));
+                Ok(Some((cached.etag.clone(), cached.fetched_unix, document)))
             }
             Ok(None) => Ok(None),
             Err(error) => Err(RpcError::new(
@@ -2007,7 +2041,7 @@ impl SelectionEngine {
             .iter()
             .map(|entry| {
                 let availability = self.group_availability(
-                    cached.as_ref().map(|(_, _, document)| document),
+                    cached.as_ref().map(|(_, _, document)| document.as_ref()),
                     entry,
                     &weights,
                     snapshot.as_ref(),
@@ -2191,7 +2225,7 @@ impl SelectionEngine {
         let availability = self.group_availability(
             self.cached_catalog()?
                 .as_ref()
-                .map(|(_, _, document)| document),
+                .map(|(_, _, document)| document.as_ref()),
             entry,
             &weights,
             snapshot.as_ref(),
@@ -2904,16 +2938,17 @@ pub(crate) mod tests {
             Arc::new(config),
             Path::new("/hermetic-unused"),
             Path::new("/hermetic-unused"),
+            Arc::default(),
         );
         engine.now_ms = Box::new(move || now_ms);
         engine.connect = Box::new(connect);
         engine.catalog_read = Box::new(|| {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: catalog_body(),
-            }))
+            })))
         });
         engine.location_read = Box::new(|| Ok(None));
         engine
@@ -2956,12 +2991,12 @@ pub(crate) mod tests {
         let body = r#"{"Code":1000,"Error":"","StatusID":"t","LogicalServers":[{"ID":"id-CH#10","Name":"CH#10","City":null,"State":null,"EntryCountry":"CH","ExitCountry":"CH","Domain":null,"Tier":2,"Features":0,"Status":1,"Load":10,"Score":1.0,"HostCountry":null,"GatewayName":null,"Translations":null,"Servers":[{"ID":"p-online","EntryIP":null,"ExitIP":null,"Domain":"ch-10.protonvpn.net","Status":1,"Label":"","X25519PublicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","Signature":null,"Generation":null,"ServicesDownReason":null,"EntryPerProtocol":{"WireGuardUDP":{"IPv4":"192.0.2.10","Ports":null},"WireGuardTCP":{"IPv4":"192.0.2.10","Ports":[443]},"WireGuardTLS":null,"OpenVPNUDP":null,"OpenVPNTCP":null}},{"ID":"p-offline","EntryIP":null,"ExitIP":null,"Domain":"off.protonvpn.net","Status":0,"Label":"","X25519PublicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","Signature":null,"Generation":null,"ServicesDownReason":null,"EntryPerProtocol":null},{"ID":"p-keyless","EntryIP":"198.51.100.7","ExitIP":null,"Domain":"keyless.protonvpn.net","Status":1,"Label":"","X25519PublicKey":null,"Signature":null,"Generation":null,"ServicesDownReason":null,"EntryPerProtocol":null}]}]}"#.to_string();
         let mut engine = engine_over(SystemConfig::default(), 1_000_000, never_answers);
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"t\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
 
         let params = engine.tunnel_params("id-CH#10").expect("the join");
@@ -3004,12 +3039,12 @@ pub(crate) mod tests {
         let bare = r#"{"Code":1000,"Error":"","StatusID":"t","LogicalServers":[{"ID":"id-X#1","Name":"X#1","City":null,"State":null,"EntryCountry":"X","ExitCountry":"X","Domain":null,"Tier":0,"Features":0,"Status":1,"Load":1,"Score":1.0,"HostCountry":null,"GatewayName":null,"Translations":null,"Servers":[{"ID":"p","EntryIP":null,"ExitIP":null,"Domain":"x.example","Status":1,"Label":"","X25519PublicKey":null,"Signature":null,"Generation":null,"ServicesDownReason":null,"EntryPerProtocol":null}]}]}"#.to_string();
         let mut engine = engine_over(SystemConfig::default(), 1_000_000, never_answers);
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"t\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: bare.clone(),
-            }))
+            })))
         });
         let error = engine.tunnel_params("id-X#1").unwrap_err();
         assert!(
@@ -3692,12 +3727,12 @@ pub(crate) mod tests {
         .to_string();
         let mut engine = default_engine();
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
         engine
             .entitlement()
@@ -4079,6 +4114,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// Selection parses a cache revision once: the same shared revision
+    /// serves the same parsed document; a new revision is parsed anew.
+    #[test]
+    fn a_cache_revision_is_parsed_once_across_selections() {
+        let revision = |etag: &str| {
+            Arc::new(CachedCatalog {
+                schema_version: 1,
+                etag: Some(etag.to_owned()),
+                fetched_unix: 1_771_000_000,
+                body: catalog_body(),
+            })
+        };
+        let current = Arc::new(Mutex::new(revision("\"rev-1\"")));
+        let mut engine = default_engine();
+        let source = Arc::clone(&current);
+        engine.catalog_read = Box::new(move || Ok(Some(Arc::clone(&source.lock().unwrap()))));
+        let (_, _, first) = engine.cached_catalog().unwrap().unwrap();
+        let (_, _, again) = engine.cached_catalog().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "one parse per revision");
+        engine
+            .resolve(&ConnectTarget::Fastest, &modifiers())
+            .expect("selection runs on the memoized document");
+        *current.lock().unwrap() = revision("\"rev-2\"");
+        let (etag, _, second) = engine.cached_catalog().unwrap().unwrap();
+        assert_eq!(etag.as_deref(), Some("\"rev-2\""));
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "a new revision is parsed anew"
+        );
+    }
+
     /// M6 S2 gating matrix: once a snapshot exists, an UNGATED request
     /// (generic target, no paid feature) never reads upstream again —
     /// however stale the snapshot. Only gated requests refresh.
@@ -4285,12 +4351,12 @@ pub(crate) mod tests {
             .entitlement()
             .install(Arc::new(FakeEntitlements::paid()));
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
         let result = engine
             .resolve(
@@ -4512,12 +4578,12 @@ pub(crate) mod tests {
             engine.catalog_read = Box::new(move || {
                 let etag = etag.lock().expect("etag holder").clone();
                 let fetched = *fetched_unix.lock().expect("fetched holder");
-                Ok(Some(CachedCatalog {
+                Ok(Some(Arc::new(CachedCatalog {
                     schema_version: 1,
                     etag: (!etag.is_empty()).then_some(etag),
                     fetched_unix: fetched,
                     body: body.clone(),
-                }))
+                })))
             });
         }
         let by_latency = SelectionModifiers {
@@ -4714,12 +4780,12 @@ pub(crate) mod tests {
         };
         let mut engine = engine_over(SystemConfig::default(), 1_000_000, answers);
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
         let error = engine
             .resolve(
@@ -4757,6 +4823,7 @@ pub(crate) mod tests {
             Arc::new(SystemConfig::default()),
             Path::new("/hermetic-unused"),
             Path::new("/hermetic-unused"),
+            Arc::default(),
         );
         let first = (engine.now_ms)();
         std::thread::sleep(Duration::from_millis(5));
@@ -4826,12 +4893,12 @@ pub(crate) mod tests {
             .entitlement()
             .install(Arc::new(FakeEntitlements::paid()));
         engine.catalog_read = Box::new(move || {
-            Ok(Some(CachedCatalog {
+            Ok(Some(Arc::new(CachedCatalog {
                 schema_version: 1,
                 etag: Some("\"test-rev-1\"".to_owned()),
                 fetched_unix: 1_771_000_000,
                 body: body.clone(),
-            }))
+            })))
         });
         let result = engine
             .resolve(
@@ -5050,12 +5117,12 @@ pub(crate) mod tests {
                 if !parked.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(400));
                 }
-                Ok(Some(CachedCatalog {
+                Ok(Some(Arc::new(CachedCatalog {
                     schema_version: 1,
                     etag: Some(etag),
                     fetched_unix: fetched,
                     body: body.clone(),
-                }))
+                })))
             });
         }
         let engine = std::sync::Arc::new(bare_engine);
@@ -5452,12 +5519,12 @@ pub(crate) mod tests {
             let body = catalog_body();
             engine.catalog_read = Box::new(move || {
                 let (etag, fetched) = revision.lock().expect("revision holder").clone();
-                Ok(Some(CachedCatalog {
+                Ok(Some(Arc::new(CachedCatalog {
                     schema_version: 1,
                     etag: Some(etag),
                     fetched_unix: fetched,
                     body: body.clone(),
-                }))
+                })))
             });
         }
         engine

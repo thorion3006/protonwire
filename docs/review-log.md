@@ -4462,4 +4462,7 @@ Gate reviews and CI results are recorded by the PR.
   - The frame cap is unchanged.
   - The daemon memoizes the strict cache load by file identity (device, inode, size, mtime), so pages do not re-parse 13 MB each.
   - Wire change: `servers-list` now carries `params: { offset }`; the schemas are regenerated.
-- **Follow-up, performance:** a select takes about 1 s in a debug build, because the selection engine strict-loads and re-parses the 13.6 MB cache on every request. The servers-list memo does not cover it yet.
+- **Select performance (fixed in this PR).** The acceptance run measured about 1 s per select in a debug build: the selection engine strict-loaded and re-parsed the 13.6 MB cache on every request, three full parses each time.
+  - The selection engine now reads through the same memoized strict load as `ServersList`, sharing one memo, so an unchanged revision is not re-read.
+  - The engine also keeps the parsed document per revision, keyed by the shared revision `Arc`. A select re-parses only after the scheduler stores a new revision.
+  - Tests: `the_memoized_load_reuses_an_unchanged_revision_and_reloads_a_new_one` (store) and `a_cache_revision_is_parsed_once_across_selections` (daemon).

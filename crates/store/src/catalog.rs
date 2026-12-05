@@ -888,8 +888,17 @@ impl CatalogCache {
         trust_root: &Path,
         memo: &std::sync::Mutex<Option<(CacheFileKey, std::sync::Arc<CachedCatalog>)>>,
     ) -> Result<Option<std::sync::Arc<CachedCatalog>>, CatalogCacheError> {
-        use std::os::unix::fs::MetadataExt as _;
         fs_trust::verify_trusted_path(&self.path, trust_root, MissingLeaf::Allow)?;
+        self.load_memoized(memo)
+    }
+
+    /// The memo step of [`Self::load_strict_memoized`], after the trust
+    /// walk.
+    fn load_memoized(
+        &self,
+        memo: &std::sync::Mutex<Option<(CacheFileKey, std::sync::Arc<CachedCatalog>)>>,
+    ) -> Result<Option<std::sync::Arc<CachedCatalog>>, CatalogCacheError> {
+        use std::os::unix::fs::MetadataExt as _;
         let mut memo = memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let meta = match std::fs::metadata(&self.path) {
             Ok(meta) => meta,
@@ -1852,6 +1861,32 @@ mod tests {
         let mode = std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert!(!path.exists(), "the cache itself is untouched");
+    }
+
+    /// The memoized load returns the SAME document for an unchanged
+    /// file and reloads after the store replaces it (a new identity);
+    /// a removed file clears the memo.
+    #[test]
+    fn the_memoized_load_reuses_an_unchanged_revision_and_reloads_a_new_one() {
+        let dir = cache_dir();
+        let path = dir.path().join("servers.json");
+        let cache = CatalogCache::new(path.clone());
+        let memo = std::sync::Mutex::default();
+        assert!(cache.load_memoized(&memo).unwrap().is_none());
+        cache.store(&cached(Some("\"rev-1\""), FIXTURE)).unwrap();
+        let first = cache.load_memoized(&memo).unwrap().unwrap();
+        let again = cache.load_memoized(&memo).unwrap().unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &again),
+            "an unchanged file is not re-read"
+        );
+        cache.store(&cached(Some("\"rev-2\""), FIXTURE)).unwrap();
+        let second = cache.load_memoized(&memo).unwrap().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &second));
+        assert_eq!(second.etag.as_deref(), Some("\"rev-2\""));
+        std::fs::remove_file(&path).unwrap();
+        assert!(cache.load_memoized(&memo).unwrap().is_none());
+        assert!(memo.lock().unwrap().is_none());
     }
 
     /// Parses a captured production body (for example the

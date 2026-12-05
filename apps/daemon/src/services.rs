@@ -473,7 +473,7 @@ pub fn resolve_credential_input_in(
     })
 }
 
-type CatalogMemo = std::sync::Mutex<
+pub type CatalogMemo = std::sync::Mutex<
     Option<(
         protonwire_store::catalog::CacheFileKey,
         Arc<protonwire_store::catalog::CachedCatalog>,
@@ -538,7 +538,7 @@ pub struct DaemonServices {
     trust_root: std::path::PathBuf,
     /// The last strictly loaded cache document, keyed by the file's
     /// identity: `ServersList` pages read it without re-parsing.
-    catalog_memo: CatalogMemo,
+    catalog_memo: Arc<CatalogMemo>,
     /// The U6 selection engine (the `Select`/`GroupsList`/`GroupShow`
     /// body): the cached-catalog read, the FR-23Q composition, the S8
     /// entitlement cell, and the bounded on-demand prober.
@@ -616,6 +616,7 @@ impl DaemonServices {
             credentials_directory.as_deref().map(Path::new),
             Arc::clone(&credentials),
         )?;
+        let catalog_memo = Arc::new(CatalogMemo::default());
         Ok(Self {
             scheduler,
             catalog,
@@ -628,8 +629,13 @@ impl DaemonServices {
             config: Arc::clone(&config),
             cache_file: paths.cache_dir.join("servers.json"),
             trust_root: trust_root.to_path_buf(),
-            catalog_memo: CatalogMemo::default(),
-            selection: crate::selection::SelectionEngine::new(config, &paths.cache_dir, trust_root),
+            selection: crate::selection::SelectionEngine::new(
+                config,
+                &paths.cache_dir,
+                trust_root,
+                Arc::clone(&catalog_memo),
+            ),
+            catalog_memo,
         })
     }
 
