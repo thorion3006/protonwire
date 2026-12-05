@@ -131,20 +131,107 @@ fn spawn_mocked_peer(stop: Arc<AtomicBool>) -> (String, SocketAddr) {
             // decapsulate answers handshakes/messages; per its
             // contract a WriteToNetwork is followed by
             // empty-datagram calls until Done (queued packets drain).
-            if let proton_boringtun::noise::TunnResult::WriteToNetwork(bytes) =
-                tunnel.decapsulate(None, &buf[..len], &mut out)
-            {
-                eprintln!("[m4-peer] answering {} bytes", bytes.len());
-                let _ = socket.send_to(bytes, peer);
-                while let proton_boringtun::noise::TunnResult::WriteToNetwork(bytes) =
-                    tunnel.decapsulate(None, &[], &mut out)
-                {
+            match tunnel.decapsulate(None, &buf[..len], &mut out) {
+                proton_boringtun::noise::TunnResult::WriteToNetwork(bytes) => {
+                    eprintln!("[m4-peer] answering {} bytes", bytes.len());
                     let _ = socket.send_to(bytes, peer);
+                    while let proton_boringtun::noise::TunnResult::WriteToNetwork(bytes) =
+                        tunnel.decapsulate(None, &[], &mut out)
+                    {
+                        let _ = socket.send_to(bytes, peer);
+                    }
                 }
+                // pvpnclient ≥ 4.4 holds Connected until its in-tunnel
+                // ICMP probe (client → gateway echo request) is answered
+                // through the tunnel: the mocked peer plays the gateway.
+                proton_boringtun::noise::TunnResult::WriteToTunnelV4(packet, _) => {
+                    if let Some(reply) = icmp_echo_reply(packet) {
+                        let mut sealed = [0u8; 2048];
+                        if let proton_boringtun::noise::TunnResult::WriteToNetwork(bytes) =
+                            tunnel.encapsulate(&reply, &mut sealed)
+                        {
+                            eprintln!("[m4-peer] answering the in-tunnel ping");
+                            let _ = socket.send_to(bytes, peer);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     });
     (public_base64, address)
+}
+
+/// The RFC 1071 Internet checksum.
+fn internet_checksum(bytes: &[u8]) -> u16 {
+    let mut sum: u32 = bytes
+        .chunks(2)
+        .map(|c| u32::from(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])))
+        .sum();
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// An IPv4 ICMP echo request → its echo reply (addresses swapped, type
+/// 0, both checksums recomputed); `None` for anything else.
+fn icmp_echo_reply(request: &[u8]) -> Option<Vec<u8>> {
+    let header_len = usize::from(request.first()? & 0x0f) * 4;
+    let total = usize::from(u16::from_be_bytes([*request.get(2)?, *request.get(3)?]));
+    // A well-formed IPv4 header (IHL ≥ 5) carrying a whole ICMP header.
+    if request[0] >> 4 != 4
+        || header_len < 20
+        || total < header_len + 8
+        || total > request.len()
+        || request.get(9) != Some(&1)
+    {
+        return None;
+    }
+    let mut reply = request[..total].to_vec();
+    if reply.get(header_len) != Some(&8) {
+        return None; // not an echo request
+    }
+    let (src, dst) = (reply[12..16].to_vec(), reply[16..20].to_vec());
+    reply[12..16].copy_from_slice(&dst);
+    reply[16..20].copy_from_slice(&src);
+    reply[header_len] = 0; // echo reply
+    reply[header_len + 2..header_len + 4].fill(0);
+    let icmp = internet_checksum(&reply[header_len..]);
+    reply[header_len + 2..header_len + 4].copy_from_slice(&icmp.to_be_bytes());
+    reply[10..12].fill(0);
+    let ip = internet_checksum(&reply[..header_len]);
+    reply[10..12].copy_from_slice(&ip.to_be_bytes());
+    Some(reply)
+}
+
+#[test]
+fn icmp_echo_reply_swaps_and_checksums() {
+    // 10.2.0.2 → 10.2.0.1 echo request, id 0x1234, seq 0, payload "hi".
+    let mut request = vec![
+        0x45, 0, 0, 30, 0, 0, 0, 0, 64, 1, 0, 0, 10, 2, 0, 2, 10, 2, 0, 1, 8, 0, 0, 0, 0x12, 0x34,
+        0, 0, b'h', b'i',
+    ];
+    let ip = internet_checksum(&request[..20]);
+    request[10..12].copy_from_slice(&ip.to_be_bytes());
+    let icmp = internet_checksum(&request[20..]);
+    request[22..24].copy_from_slice(&icmp.to_be_bytes());
+    let reply = icmp_echo_reply(&request).expect("an echo request");
+    assert_eq!(&reply[12..20], &[10, 2, 0, 1, 10, 2, 0, 2]);
+    assert_eq!(reply[20], 0);
+    assert_eq!(&reply[24..], &request[24..], "id, seq and payload kept");
+    assert_eq!(internet_checksum(&reply[..20]), 0, "valid IP checksum");
+    assert_eq!(internet_checksum(&reply[20..]), 0, "valid ICMP checksum");
+    request[20] = 0;
+    assert_eq!(
+        icmp_echo_reply(&request),
+        None,
+        "only requests are answered"
+    );
+    assert_eq!(icmp_echo_reply(&request[..22]), None, "a truncated packet");
+    let mut short_header = request.clone();
+    short_header[0] = 0x44;
+    assert_eq!(icmp_echo_reply(&short_header), None, "IHL below 5");
 }
 
 #[test]

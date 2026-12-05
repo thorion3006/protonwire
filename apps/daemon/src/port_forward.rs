@@ -21,8 +21,11 @@
 //! bounded by [`STOP_BOUND`] regardless — past it the worker is
 //! abandoned and its status generation retired (M6 3c).
 
+use std::collections::BTreeSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -83,13 +86,196 @@ pub struct ProductionPfEnv {
     pub tun_ifname: String,
     /// Status + FR-93 event sink.
     pub core: Arc<DaemonCore>,
+    /// Who the daemon's FR-94A file belongs to, across restarts (`None`:
+    /// not recorded — tests and an agentless lane).
+    pub record: Option<Arc<PfOwnerRecord>>,
+}
+
+/// The daemon-start sweep's memory (the 3c track item): every uid whose
+/// FR-94A file this daemon may have left behind, one per line, in the
+/// root-owned state directory. A uid is added BEFORE its publication (a
+/// crash between the two leaves an entry and no file — the sweep's
+/// unpublish is then a no-op) and removed only AFTER its successful
+/// unpublish. A SET, not one slot (the follow-up gate's P3): an abandoned
+/// worker or a failed unpublish leaves an owner's file behind while the
+/// next owner publishes — neither may erase the other's entry. Every
+/// read-modify-write runs under one lock and lands atomically (a 0600
+/// temp file renamed over the record, the directory then synced).
+///
+/// Known gap (pre-existing, self-healing): a file operation and its
+/// record update are separate critical sections, so for ONE uid a
+/// late `forget` (an earlier party's unpublish) can land after a new
+/// worker's `note` + publish, leaving a live file unrecorded. The live
+/// worker's next renewal (~30 s) notes it again; only a crash inside
+/// that window leaves the file to logout or the owner's next connect.
+#[derive(Debug)]
+pub struct PfOwnerRecord {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl PfOwnerRecord {
+    /// The record file inside the daemon's state directory.
+    pub fn in_state_dir(state_dir: &Path) -> Self {
+        Self {
+            path: state_dir.join("forwarded-port.owner"),
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The recorded uids (empty: absent). A garbled line (a corrupted
+    /// byte included — the body is read lossily) is dropped, never
+    /// trusted, and never costs the other lines. `Err`: the record could
+    /// not be READ — callers then leave it untouched rather than
+    /// rewriting it from an empty set (which would erase every owner).
+    fn read_locked(&self) -> io::Result<BTreeSet<u32>> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            Err(error) => {
+                tracing::warn!(%error, "the forwarded-port owner record is unreadable — left as is");
+                return Err(error);
+            }
+        };
+        let body = String::from_utf8_lossy(&bytes);
+        let mut uids = BTreeSet::new();
+        for line in body.lines().filter(|line| !line.trim().is_empty()) {
+            match line.trim().parse() {
+                Ok(uid) => {
+                    uids.insert(uid);
+                }
+                Err(_) => tracing::warn!("a garbled forwarded-port owner record line was dropped"),
+            }
+        }
+        Ok(uids)
+    }
+
+    /// Replaces the record with `uids` (removed when empty).
+    fn write_locked(&self, uids: &BTreeSet<u32>) {
+        if uids.is_empty() {
+            if let Err(error) = std::fs::remove_file(&self.path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, "the forwarded-port owner record was not removed");
+            }
+            return;
+        }
+        let temp = self.path.with_extension("owner.tmp");
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)
+            .and_then(|mut file| {
+                use std::io::Write as _;
+                for uid in uids {
+                    writeln!(file, "{uid}")?;
+                }
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&temp, &self.path))
+            // The rename is durable only once the directory is synced.
+            .and_then(|()| match self.path.parent() {
+                Some(dir) => std::fs::File::open(dir)?.sync_all(),
+                None => Ok(()),
+            });
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temp);
+            tracing::warn!(%error, "the forwarded-port owner record was not written");
+        }
+    }
+
+    #[cfg(test)]
+    fn read(&self) -> BTreeSet<u32> {
+        let _guard = self.guard();
+        self.read_locked().unwrap_or_default()
+    }
+
+    /// Adds `uid` (kept alongside anyone already recorded).
+    fn note(&self, uid: u32) {
+        let _guard = self.guard();
+        let Ok(mut uids) = self.read_locked() else {
+            return;
+        };
+        if uids.insert(uid) {
+            self.write_locked(&uids);
+        }
+    }
+
+    /// Removes `uid` only (everyone else's entry is kept).
+    fn forget(&self, uid: u32) {
+        let _guard = self.guard();
+        let Ok(mut uids) = self.read_locked() else {
+            return;
+        };
+        if uids.remove(&uid) {
+            self.write_locked(&uids);
+        }
+    }
+
+    /// The daemon-start sweep: removes each recorded owner's FR-94A file
+    /// — one a crash, SIGKILL, abandoned worker or failed unpublish left
+    /// advertising a dead port — and forgets the owners it settled. A
+    /// failed removal, or a passwd LOOKUP failure (NSS not ready at boot),
+    /// keeps the entry for the next start (or that owner's next connect);
+    /// an owner with NO passwd entry is forgotten (no tree can be proven
+    /// for them). Runs before the lane exists: no connection publishes.
+    pub fn sweep(&self) {
+        self.sweep_with(|uid| {
+            let raw = nix::unistd::Uid::from_raw(uid);
+            match nix::unistd::User::from_uid(raw) {
+                Ok(Some(user)) => protonwire_pf::unpublish_port(PortFileOwner::new(raw, user.gid)),
+                Ok(None) => Ok(()),
+                Err(error) => Err(PublishError::Io(format!("passwd lookup: {error}"))),
+            }
+        });
+    }
+
+    fn sweep_with(&self, mut unpublish: impl FnMut(u32) -> Result<(), PublishError>) {
+        let _guard = self.guard();
+        let Ok(recorded) = self.read_locked() else {
+            return;
+        };
+        if recorded.is_empty() {
+            return;
+        }
+        let kept: BTreeSet<u32> = recorded
+            .iter()
+            .copied()
+            .filter(|&uid| match unpublish(uid) {
+                Ok(()) => {
+                    tracing::info!(uid, "a forwarded-port file from a previous run was settled");
+                    false
+                }
+                Err(error) => {
+                    tracing::warn!(uid, %error, "a stale forwarded-port file was not removed");
+                    true
+                }
+            })
+            .collect();
+        if kept != recorded {
+            self.write_locked(&kept);
+        }
+    }
 }
 
 impl ProductionPfEnv {
-    /// Resolves the owner's primary group from passwd (the FR-94A file
-    /// belongs to the user's own uid:gid, not to whatever effective
-    /// group the requesting process ran under). Runs on the IPC thread
-    /// at connect: NSS lookups may block.
+    /// The owner (uid + primary gid) from passwd; quiet.
+    fn lookup(uid: u32) -> Option<PortFileOwner> {
+        let uid = nix::unistd::Uid::from_raw(uid);
+        match nix::unistd::User::from_uid(uid) {
+            Ok(Some(user)) => Some(PortFileOwner::new(uid, user.gid)),
+            Ok(None) | Err(_) => None,
+        }
+    }
+
     /// M6 3c (the 3b gate's deferred stale file): a connection WITHOUT
     /// port forwarding removes the owner's FR-94A file — one an unclean
     /// daemon exit left behind would otherwise advertise a dead port to
@@ -97,23 +283,30 @@ impl ProductionPfEnv {
     /// entry, no runtime dir, or an unsafe tree all leave it alone). Runs
     /// on the IPC thread before any lane lock: the walk is the hardened
     /// one (no mount is ever entered below the tmpfs base).
-    pub(crate) fn clear_stale_file(uid: u32) {
-        let uid = nix::unistd::Uid::from_raw(uid);
-        let Ok(Some(user)) = nix::unistd::User::from_uid(uid) else {
+    pub(crate) fn clear_stale_file(uid: u32, record: Option<&PfOwnerRecord>) {
+        let Some(owner) = Self::lookup(uid) else {
             return;
         };
-        if let Err(error) = protonwire_pf::unpublish_port(PortFileOwner::new(uid, user.gid)) {
-            tracing::debug!(%error, "no stale forwarded-port file was removed");
+        match protonwire_pf::unpublish_port(owner) {
+            Ok(()) => {
+                if let Some(record) = record {
+                    record.forget(uid);
+                }
+            }
+            Err(error) => tracing::debug!(%error, "no stale forwarded-port file was removed"),
         }
     }
 
+    /// Resolves the owner's primary group from passwd (the FR-94A file
+    /// belongs to the user's own uid:gid, not to whatever effective
+    /// group the requesting process ran under). Runs on the IPC thread
+    /// at connect: NSS lookups may block.
     pub(crate) fn owner_for(uid: u32) -> Option<PortFileOwner> {
-        let uid = nix::unistd::Uid::from_raw(uid);
-        match nix::unistd::User::from_uid(uid) {
-            Ok(Some(user)) => Some(PortFileOwner::new(uid, user.gid)),
-            Ok(None) | Err(_) => {
+        match Self::lookup(uid) {
+            Some(owner) => Some(owner),
+            None => {
                 tracing::warn!(
-                    uid = uid.as_raw(),
+                    uid,
                     "no passwd entry for the connection owner — the forwarded-port file \
                      will not be published (the API still reports the port)"
                 );
@@ -133,14 +326,25 @@ impl PfEnv for ProductionPfEnv {
 
     fn publish(&self, port: u16) -> Result<(), PublishError> {
         match self.owner {
-            Some(owner) => protonwire_pf::publish_port(owner, port),
+            Some(owner) => {
+                if let Some(record) = &self.record {
+                    record.note(owner.uid().as_raw());
+                }
+                protonwire_pf::publish_port(owner, port)
+            }
             None => Ok(()),
         }
     }
 
     fn unpublish(&self) -> Result<(), PublishError> {
         match self.owner {
-            Some(owner) => protonwire_pf::unpublish_port(owner),
+            Some(owner) => {
+                protonwire_pf::unpublish_port(owner)?;
+                if let Some(record) = &self.record {
+                    record.forget(owner.uid().as_raw());
+                }
+                Ok(())
+            }
             None => Ok(()),
         }
     }
@@ -567,6 +771,9 @@ pub(crate) mod tests {
         Cleared,
         /// The cell retired the worker's status generation.
         Retired,
+        /// The lane disconnected the engine (connect.rs's pump tests:
+        /// ordered against the worker's own effects).
+        EngineDisconnected,
     }
 
     #[derive(Default)]
@@ -611,6 +818,12 @@ pub(crate) mod tests {
                 .wait_timeout_while(guard, Duration::from_secs(10), |w| !pred(w))
                 .unwrap();
             assert!(!timeout.timed_out(), "condition not reached");
+        }
+
+        /// Records an outside effect (ordered with the worker's).
+        pub(crate) fn note(&self, seen: Seen) {
+            self.world.lock().unwrap().seen.push(seen);
+            self.changed.notify_all();
         }
 
         pub(crate) fn seen(&self) -> Vec<Seen> {
@@ -1099,6 +1312,85 @@ pub(crate) mod tests {
             "nothing after the abandonment: no release, no unpublish"
         );
         assert_eq!(env.world.lock().unwrap().opens, opens, "no socket reopened");
+    }
+
+    fn record_in(tag: &str) -> (PathBuf, PfOwnerRecord) {
+        let dir = std::env::temp_dir().join(format!("pw-pf-record-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = PfOwnerRecord::in_state_dir(&dir);
+        (dir, record)
+    }
+
+    /// The record is a SET: written 0600, atomic, idempotent; a second
+    /// owner never erases the first (an unswept file stays tracked);
+    /// forget removes only its own uid; a garbled line is dropped.
+    #[test]
+    fn the_owner_record_keeps_every_owner_until_each_is_forgotten() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, record) = record_in("note");
+        let file = dir.join("forwarded-port.owner");
+        assert!(record.read().is_empty());
+        record.note(1000);
+        record.note(1000);
+        record.note(2000);
+        assert_eq!(record.read(), BTreeSet::from([1000, 2000]));
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        record.forget(3000);
+        assert_eq!(record.read(), BTreeSet::from([1000, 2000]));
+        record.forget(1000);
+        assert_eq!(record.read(), BTreeSet::from([2000]), "only its own uid");
+        record.forget(2000);
+        assert!(!file.exists(), "an empty record is removed");
+        std::fs::write(&file, b"1000\n20\xff0\n3000\n").unwrap();
+        record.note(4000);
+        assert_eq!(
+            record.read(),
+            BTreeSet::from([1000, 3000, 4000]),
+            "a corrupted line costs only itself"
+        );
+        record.forget(1000);
+        record.forget(3000);
+        record.forget(4000);
+        std::fs::write(&file, "1000\nnot-a-uid\n").unwrap();
+        assert_eq!(record.read(), BTreeSet::from([1000]), "garbage dropped");
+        record.forget(1000);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "no temp residue"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The daemon-start sweep tries EVERY recorded owner, forgets those it
+    /// settled and keeps each failure (a lookup error included) for a
+    /// retry; no record → nothing is attempted.
+    #[test]
+    fn the_start_sweep_settles_each_owner_and_keeps_failures() {
+        let (dir, record) = record_in("sweep");
+        let mut asked = Vec::new();
+        record.sweep_with(|uid| {
+            asked.push(uid);
+            Ok(())
+        });
+        assert!(asked.is_empty(), "no record, no unpublish");
+        record.note(1000);
+        record.note(2000);
+        record.sweep_with(|uid| {
+            asked.push(uid);
+            if uid == 2000 {
+                Err(PublishError::Io("passwd lookup: EIO".into()))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(asked, vec![1000, 2000], "every owner is tried");
+        assert_eq!(record.read(), BTreeSet::from([2000]), "the failure is kept");
+        record.sweep_with(|_| Ok(()));
+        assert!(record.read().is_empty(), "settled on the retry");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The trigger: only Connected with PF APPLIED by the agent.

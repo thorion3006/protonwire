@@ -24,6 +24,8 @@ futures-util = { workspace = true }
 rtnetlink = { workspace = true }
 protonwire-net = { workspace = true }
 protonwire-store = { workspace = true }
+# IT-34's owner-record IT mounts a private tmpfs /run (mount namespace).
+nix = { workspace = true, features = ["mount"] }
 
 [dependencies]
 # SIGTERM/SIGINT/SIGHUP/SIGQUIT flag handler (M2 S12) — the TUI's R7-4

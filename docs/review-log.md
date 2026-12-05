@@ -4169,12 +4169,55 @@ its PRD ids; T-40/IT-34 join the inventory with the PRD §17 revision.
 `servers.p2p` stays `required` (its PF-aware half is now real; the flip
 belongs with the P2P constraint's own evidence review).
 
-Track items: the engine-death `close(false)` call sites have no test
-(they need an `ActiveConnection` double; IT-34 covers the tunnel-loss
-behaviour at the worker level only); `clear_stale_file` has no test of
-its own (it is `unpublish_port`, which IT-34 covers, behind a passwd
-lookup); no daemon-start sweep for the last-known owner. Unrelated to
-this slice: `protonwire-protocol::it_m4_exit` fails under `cargo xtask
-netns-it` on this host ("no Connected state within 30s") with and
-without the new mount namespace, and identically at 0ab268d (3b) —
-pre-existing; its crate is untouched here.
+Track items: closed by the follow-up below.
+
+## 2026-12-05 — M6 slice 3c follow-up: the three track items closed
+
+- **`it_m4_exit` (failing since before 3c — identically at 0ab268d):**
+  pvpnclient 4.4 holds Connected until an in-tunnel ICMP connection
+  probe (client → gateway echo request) is answered THROUGH the tunnel;
+  the mocked WireGuard peer only answered handshakes, so every attempt
+  timed out into a reconnect loop. The peer now plays the gateway:
+  decapsulated echo requests get an RFC 792 echo reply (addresses
+  swapped, both checksums recomputed, malformed input refused),
+  encapsulated back. The reply builder has its own unit test.
+- **Daemon-start stale-file sweep:** `PfOwnerRecord`
+  (`<state dir>/forwarded-port.owner`, root-owned, 0600, atomic) holds
+  the SET of uids whose FR-94A file the daemon may have left behind —
+  added before a publication, removed after a successful unpublish
+  (worker or a non-PF connect's clear). `main` sweeps it before the lane
+  exists: each owner's file is removed and settled; a failed removal or
+  a passwd LOOKUP error keeps the entry for the next start; an owner
+  with no passwd entry is forgotten. Unit tests + an IT-34 case (the
+  production env records/forgets around a real publish over a private
+  tmpfs `/run`; a crashed file is swept, record and all).
+- **Engine-death call sites:** the pump (`pump_events`,
+  `terminate_on_fatal`, `reconcile_drops`, `sync_port_forwarding`,
+  `claim_session`, `retire_lane`) is generic over a private
+  `PumpConnection` trait — `ActiveConnection` delegates (production is
+  monomorphised to it; the lane-entry identity check compares addresses
+  with `ptr::addr_eq`). `connect::tests::pump_arms` drive the REAL pump
+  with a scripted connection: engine death, a delivered and a retained
+  certificate-fatal, and a dropped lane each close the worker WITHOUT a
+  release and BEFORE the engine disconnect. Mutation-checked: flipping
+  any one of the three `close(false)` sites to a release fails exactly
+  its own test(s).
+
+**Gate record** (rust, sec, qa; 11 agents, adversarially verified — 7
+confirmations of 4 distinct issues, all P3 after verification, 1
+refuted). Landed: the record was ONE uid slot — a second owner's
+publication erased an earlier owner's entry while that owner's file
+(abandoned worker, failed unpublish) was still on disk → a uid SET; its
+read-then-remove raced a concurrent note → every read-modify-write
+under one lock; the sweep forgot an owner on a transient NSS error →
+only a definite no-entry forgets. Refuted (hardened anyway): the ICMP
+reply builder indexing a truncated header — unreachable from the real
+probe, now refused with a test.
+A verify pass on the rewrite found one more (minor, new): an UNREADABLE
+record read as empty, so the next `note` rewrote it as just its own uid,
+erasing every other owner. The body is now read lossily (a corrupted
+byte costs only its line) and any other read error leaves the record
+untouched; the rename is followed by a directory fsync. Recorded as a
+known, self-healing gap (doc comment): for ONE uid, a late `forget`
+from an earlier unpublish can land after a new worker's note + publish;
+the live worker's next renewal (~30 s) records it again.

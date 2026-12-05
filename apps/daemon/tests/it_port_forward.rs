@@ -10,9 +10,12 @@
 //!   cannot leave through the uplink, the lease expires to Lost, and the
 //!   tunnel-down stop (`close(false)`) sends no release.
 //!
-//! Runs under `cargo xtask netns-it`; skips elsewhere. The FR-94A file is
-//! out of scope here (`owner: None` — the pf crate's `it_publish` proves
-//! the walk).
+//! - the FR-94A owner record: the production env records the owner before
+//!   it publishes and forgets it after it unpublishes; a file a crash left
+//!   behind is removed by the daemon-start sweep (over a private tmpfs
+//!   `/run` — the pf crate's `it_publish` proves the walk itself).
+//!
+//! Runs under `cargo xtask netns-it`; skips elsewhere.
 
 #[path = "../../../crates/port-forwarding/tests/support/mod.rs"]
 mod support;
@@ -21,9 +24,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use protonwire_core::state::{DaemonCore, EventSinkFn};
-use protonwire_daemon::port_forward::{GATEWAY, PfCell, PfEnv, ProductionPfEnv};
+use protonwire_daemon::port_forward::{GATEWAY, PfCell, PfEnv, PfOwnerRecord, ProductionPfEnv};
 use protonwire_frontend_api::{Event, EventEnvelope, ForwardedPortPhase, ForwardedPortState};
 use protonwire_net::netns;
+use protonwire_pf::PortFileOwner;
 use protonwire_store::config::SystemConfig;
 use support::{FIRST_PORT, Responder, Topology};
 
@@ -44,6 +48,7 @@ fn cell(core: &Arc<DaemonCore>, tun: &str) -> PfCell {
         owner: None,
         tun_ifname: tun.to_owned(),
         core: Arc::clone(core),
+        record: None,
     }) as Arc<dyn PfEnv>))
 }
 
@@ -145,4 +150,93 @@ fn it34_a_tunnel_lost_mid_lease_expires_closed_without_leaking_or_releasing() {
         before,
         "no release left through the uplink on the tunnel-down stop"
     );
+}
+
+/// A private tmpfs `/run` with the logind layout and the namespace root's
+/// (uid 0) per-user runtime tmpfs; unmounted on drop.
+struct RuntimeTree;
+
+impl RuntimeTree {
+    fn mount() -> Self {
+        use nix::mount::{MsFlags, mount};
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmpfs = |at: &str, mode: &str| {
+            mount(
+                Some("tmpfs"),
+                at,
+                Some("tmpfs"),
+                MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+                Some(format!("mode={mode}").as_str()),
+            )
+            .unwrap_or_else(|e| panic!("mount tmpfs at {at}: {e}"));
+        };
+        tmpfs("/run", "0755");
+        std::fs::create_dir_all("/run/user/0").unwrap();
+        std::fs::set_permissions("/run/user", std::fs::Permissions::from_mode(0o755)).unwrap();
+        tmpfs("/run/user/0", "0700");
+        Self
+    }
+}
+
+impl Drop for RuntimeTree {
+    fn drop(&mut self) {
+        use nix::mount::{MntFlags, umount2};
+        let _ = umount2("/run/user/0", MntFlags::MNT_DETACH);
+        let _ = umount2("/run", MntFlags::MNT_DETACH);
+    }
+}
+
+const PORT_FILE: &str = "/run/user/0/Proton/VPN/forwarded_port";
+
+/// The daemon-start sweep's evidence (the 3c track item): the production
+/// env RECORDS the owner before its publication and forgets it after its
+/// unpublish; a file a crash left behind (published, recorded, never
+/// unpublished) is removed by the next start's sweep, record and all.
+#[test]
+fn it34_the_owner_record_lets_the_next_start_clear_a_crashed_file() {
+    if !netns::mount_gate("IT-34 daemon PF owner record") {
+        return;
+    }
+    let _tree = RuntimeTree::mount();
+    let state_dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("it34-state-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state_dir);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let record_file = state_dir.join("forwarded-port.owner");
+    let record = Arc::new(PfOwnerRecord::in_state_dir(&state_dir));
+    let owner = PortFileOwner::new(0.into(), 0.into());
+
+    // A clean lifecycle: recorded while published, forgotten after.
+    let topology = Topology::up("pw-tun4", "pw-up4");
+    let responder = Responder::start(60);
+    let (core, _recorded) = core();
+    let pf = PfCell::new(Some(Arc::new(ProductionPfEnv {
+        owner: Some(owner),
+        tun_ifname: topology.tun.clone(),
+        core: Arc::clone(&core),
+        record: Some(Arc::clone(&record)),
+    }) as Arc<dyn PfEnv>));
+    pf.sync(true);
+    wait_status(&core, "Active", |s| s.is_some_and(|s| s.port.is_some()));
+    assert_eq!(
+        std::fs::read_to_string(PORT_FILE).unwrap(),
+        format!("{FIRST_PORT}\n")
+    );
+    assert_eq!(std::fs::read_to_string(&record_file).unwrap(), "0\n");
+    pf.close(true);
+    assert!(!std::path::Path::new(PORT_FILE).exists(), "unpublished");
+    assert!(!record_file.exists(), "forgotten after the unpublish");
+    drop(responder);
+
+    // A crash: the file and the record survive (no unpublish ran).
+    protonwire_pf::publish_port(owner, 50000).unwrap();
+    std::fs::write(&record_file, "0\n").unwrap();
+    record.sweep();
+    assert!(
+        !std::path::Path::new(PORT_FILE).exists(),
+        "the sweep removed the stale file"
+    );
+    assert!(!record_file.exists(), "and then the record");
+    record.sweep(); // idempotent: nothing recorded, nothing touched
+    let _ = std::fs::remove_dir_all(&state_dir);
 }
