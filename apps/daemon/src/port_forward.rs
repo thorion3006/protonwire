@@ -648,11 +648,17 @@ impl Session<'_> {
             Ok(mapping) => Event::Mapped(mapping),
             Err(error) => {
                 tracing::warn!(%error, "the NAT-PMP mapping request failed");
-                if matches!(error, protonwire_pf::ExchangeError::Io { .. }) {
+                let io = |e: &protonwire_pf::ExchangeError| {
+                    matches!(e, protonwire_pf::ExchangeError::Io { .. })
+                };
+                if io(&error)
+                    || matches!(&error, protonwire_pf::ExchangeError::Partial { tcp, .. } if io(tcp))
+                {
                     self.gateway = None; // reopen on the next attempt
                 }
-                // A split-port pair was ANSWERED (it replaced the held
-                // mapping): Invalidated, not a miss.
+                // An ANSWERED failure that replaced the held mapping (a
+                // split-port pair, a UDP grant before a TCP failure) is
+                // not a plain miss: the transport says which it is.
                 error.lease_event()
             }
         }
@@ -1213,6 +1219,34 @@ pub(crate) mod tests {
         assert!(
             held_for < Duration::from_millis(3500),
             "the split pair lost the port at once, not at the horizon ({held_for:?})"
+        );
+        cell.close(false);
+    }
+
+    /// The bot round's partial-pair P2: the renewal's UDP leg moved to
+    /// a NEW port, then the TCP leg was refused — the held port is
+    /// stale for UDP, so the worker unpublishes at once rather than at
+    /// the old 4 s horizon.
+    #[test]
+    fn a_partial_renewal_to_a_new_udp_port_unpublishes_at_once() {
+        let [udp, tcp] = short_pair(41234);
+        // A TCP refusal (result code 2, not authorized).
+        let refused_tcp = Some(vec![0, 130, 0, 2, 0, 0, 3, 232, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let env = FakeEnv::with_answers(vec![
+            udp,
+            tcp,
+            granted_for(Protocol::Udp, 50000, 4),
+            refused_tcp,
+        ]);
+        let cell = cell(&env);
+        cell.sync(true);
+        env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
+        let published = Instant::now();
+        env.wait_for(|w| w.seen.contains(&Seen::Unpublished));
+        let held_for = published.elapsed();
+        assert!(
+            held_for < Duration::from_millis(3500),
+            "the stale UDP port was lost at once, not at the horizon ({held_for:?})"
         );
         cell.close(false);
     }
