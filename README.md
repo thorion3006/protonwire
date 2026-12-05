@@ -56,11 +56,12 @@ specification set is:
 ## Distribution license status — cleared (OQ-2)
 
 **License clearance 2026-10-08 (OQ-2 RESOLVED):** protun (first verified
-at v3.0.1, re-verified at the current v3.0.5 pin) bundles a
+at v3.0.1, re-verified at v3.0.5 and at the current v4.0.1 pin) bundles a
 GPLv3 `LICENSE` file, and the Proton-registry dependency train is cleared
-with it (owner decision; `docs/LICENSE-CLEARANCE.md` is the release-guard
-marker). Those registry crates still publish no `license` manifest field
-or bundled license text, so `cargo xtask license-scan` keeps the 17-name
+with it (owner decision, extended to the protun v4.0.1 train on
+2026-12-05; `docs/LICENSE-CLEARANCE.md` is the release-guard marker).
+Those registry crates still publish no `license` manifest field or
+bundled license text, so `cargo xtask license-scan` keeps the 19-name
 unlicensed set recorded as a drift baseline (the set may not grow, and a
 crate that gains a manifest license must shrink it). The pre-release SBOM
 and per-crate license scan (NFR-37) remain before the first shipped
