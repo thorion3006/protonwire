@@ -366,7 +366,7 @@ pub enum ProtocolConstraint {
 
 /// Hard-filter constraints (FR-20..FR-22; FR-23P's user-controlled
 /// stages). Country codes are ISO 3166-1 alpha-2, uppercase — anything
-/// else fails [`select`](fn.select.html) validation typed.
+/// else fails [`select`] validation typed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Constraints {
     /// Never select these countries (FR-21).
