@@ -755,7 +755,7 @@ pub enum EngineError {
 /// engine (whose mode `translate` already composed with the explicit
 /// key). Remains only as the pin target of
 /// `compose_mode_localagent_carries_the_request` — the connect path
-/// overrides via [`connect_with_agent_settings`] →
+/// overrides via [`connect_with_agent_settings`](ConnectionEngine::connect_with_agent_settings) →
 /// [`local_agent_mode_with`].
 #[cfg_attr(not(test), allow(dead_code))]
 fn local_agent_mode(mode: &EngineMode) -> Option<ConnectionMode> {
