@@ -229,6 +229,18 @@ fn revert_session(net: &NetContext, state: Option<&SessionState>, if_name: &str)
     settle_revert(net, state.generation, result.is_ok());
 }
 
+/// pvpnclient's local-service addresses (both families): the kill
+/// switch drops host traffic to them before any permit — defence in
+/// depth on top of the engine's always-deny of the out-of-tunnel
+/// SOCKS relay they serve.
+fn local_service_destinations() -> Vec<std::net::IpAddr> {
+    use protonwire_protocol::tun_contract::{IPV4_LOCAL_SERVICE, IPV6_LOCAL_SERVICE};
+    [IPV4_LOCAL_SERVICE, IPV6_LOCAL_SERVICE]
+        .iter()
+        .map(|address| address.parse().expect("contract address literal"))
+        .collect()
+}
+
 /// The session's connect inputs from the daemon's net context. The
 /// PRIOR is the daemon's kill-switch record (the bot round's P1): a
 /// permanent switch outlives the session that armed it — and the
@@ -762,6 +774,7 @@ impl ConnectionLane {
             allow_dhcp_v4: true, // lease renewal while the tunnel establishes
             lan_permits: Vec::new(),
             bypass_mark: net.mark,
+            blocked_destinations: local_service_destinations(),
         };
         let result = net.runtime.block_on(session::connect(
             &mut executor,
@@ -1339,6 +1352,20 @@ fn retire_lane<C>(slot: &Slot<C>, lane: &std::sync::Weak<Mutex<LaneState>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kill switch blocks exactly pvpnclient's local-service
+    /// address, v4 AND v6, and never the client address itself.
+    #[test]
+    fn the_kill_switch_blocks_the_local_service_address() {
+        let blocked = local_service_destinations();
+        assert_eq!(
+            blocked,
+            vec![
+                "10.2.0.3".parse::<std::net::IpAddr>().unwrap(),
+                "2a07:b944::2:3".parse().unwrap(),
+            ]
+        );
+    }
 
     /// The P1-1 claim semantics: the pump's engine-death arms claim
     /// the session ONLY from the lane entry whose connection slot is

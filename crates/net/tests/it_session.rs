@@ -80,6 +80,7 @@ async fn it_session_lifecycle() {
         allow_dhcp_v4: false,
         lan_permits: Vec::new(),
         bypass_mark: 0x21,
+        blocked_destinations: Vec::new(),
     };
 
     let inputs = ConnectInputs {

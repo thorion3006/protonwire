@@ -74,6 +74,9 @@ pub fn apply_early_firewall(generation: GenerationId) -> Result<(), KillSwitchEr
         allow_dhcp_v4: true, // DHCP must work for the uplink to configure
         lan_permits: Vec::new(),
         bypass_mark: nonce_mark,
+        // No TUN at boot: nothing reaches the local-service address
+        // until the daemon's connect re-arms with its own policy.
+        blocked_destinations: Vec::new(),
     };
     // The enforcement probe: lo is the only always-present interface
     // at boot. The probe proves the switch is applied (the ruleset

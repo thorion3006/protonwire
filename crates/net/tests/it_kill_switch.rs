@@ -109,6 +109,10 @@ fn it_kill_switch() {
             allow_dhcp_v4: true,
             lan_permits: Vec::new(),
             bypass_mark: 0x21,
+            blocked_destinations: vec![
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 2, 0, 3)),
+                "2a07:b944::2:3".parse().unwrap(),
+            ],
         };
         kill_switch::apply(TUN_STANDIN, UPLINK_STANDIN, &policy, GenerationId(1), None)
             .expect("the switch arms before any routing");
@@ -135,6 +139,10 @@ fn it_kill_switch() {
         allow_dhcp_v4: true,
         lan_permits: Vec::new(),
         bypass_mark: 0x21,
+        blocked_destinations: vec![
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 2, 0, 3)),
+            "2a07:b944::2:3".parse().unwrap(),
+        ],
     };
 
     // 1. THE ARMED SWITCH, verified after the routing landed: the
@@ -328,6 +336,30 @@ fn it_kill_switch_behavioral_permits() {
             .execute()
             .await
             .expect("tun addr");
+        // The tunnel subnet on the TUN (step 4's probes egress it,
+        // so the oif==tun accept — not the terminal drop — is what
+        // the local-service block must beat).
+        handle
+            .route()
+            .add({
+                let mut message = rtnetlink::packet_route::route::RouteMessage::default();
+                message.header.address_family = rtnetlink::packet_route::AddressFamily::Inet;
+                message.header.destination_prefix_length = 24;
+                message.header.scope = rtnetlink::packet_route::route::RouteScope::Link;
+                message.header.kind = rtnetlink::packet_route::route::RouteType::Unicast;
+                message.attributes = vec![
+                    rtnetlink::packet_route::route::RouteAttribute::Destination(
+                        rtnetlink::packet_route::route::RouteAddress::Inet(
+                            std::net::Ipv4Addr::new(10, 2, 0, 0),
+                        ),
+                    ),
+                    rtnetlink::packet_route::route::RouteAttribute::Oif(tun),
+                ];
+                message
+            })
+            .execute()
+            .await
+            .expect("tunnel subnet via the tun");
         handle
             .address()
             .add(
@@ -373,6 +405,10 @@ fn it_kill_switch_behavioral_permits() {
         allow_dhcp_v4: true,
         lan_permits: Vec::new(),
         bypass_mark: 0x21,
+        blocked_destinations: vec![
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 2, 0, 3)),
+            "2a07:b944::2:3".parse().unwrap(),
+        ],
     };
     // THE CONNECT SEQUENCE: switch FIRST (the round-3 P1).
     kill_switch::apply(
@@ -459,6 +495,56 @@ fn it_kill_switch_behavioral_permits() {
     assert_eq!(
         before, after,
         "the MARKED uplink-bound probe was ACCEPTED) (the mark permit)"
+    );
+
+    // === 4. PVPNCLIENT'S LOCAL-SERVICE ADDRESS IS UNREACHABLE ===
+    // pvpnclient 6.0.0 answers 10.2.0.3 itself (HTTP ping on :80, the
+    // out-of-tunnel SOCKS relay on :1080) — the drop sits BEFORE the
+    // oif==tun accept, so tunnel-routed traffic to it dies in the
+    // kernel (EPERM on a locally generated datagram), even MARKED,
+    // while its tun neighbour 10.2.0.4 still passes. Both probes are
+    // pinned to the TUN, so only the block can tell them apart.
+    let tun_bound = |label: &str| {
+        let socket = UdpSocket::bind("0.0.0.0:0").expect(label);
+        nix::sys::socket::setsockopt(
+            &socket,
+            nix::sys::socket::sockopt::BindToDevice,
+            &std::ffi::OsString::from(BEHAVIORAL_TUN),
+        )
+        .expect("bind to tun");
+        socket
+    };
+    let neighbour = tun_bound("neighbour probe");
+    let before = kill_switch::terminal_drop_packets().expect("terminal");
+    neighbour
+        .send_to(b"tunnel", "10.2.0.4:1080")
+        .expect("the rest of the tunnel subnet is accepted");
+    assert_eq!(
+        before,
+        kill_switch::terminal_drop_packets().expect("terminal"),
+        "the neighbour left through the oif==tun accept"
+    );
+    let to_local_service = tun_bound("local-service probe");
+    let error = to_local_service
+        .send_to(b"socks", "10.2.0.3:1080")
+        .expect_err("10.2.0.3:1080 must be dropped");
+    assert_eq!(
+        error.raw_os_error(),
+        Some(nix::libc::EPERM),
+        "dropped by the output chain: {error}"
+    );
+    assert!(to_local_service.send_to(b"ping", "10.2.0.3:80").is_err());
+    nix::sys::socket::setsockopt(
+        &to_local_service,
+        nix::sys::socket::sockopt::Mark,
+        &0x21_u32,
+    )
+    .expect("SO_MARK");
+    assert!(
+        to_local_service
+            .send_to(b"marked", "10.2.0.3:1080")
+            .is_err(),
+        "the bypass mark must not reopen the local-service address"
     );
 
     // The same shape UNMARKED dies (the discrimination is real).
