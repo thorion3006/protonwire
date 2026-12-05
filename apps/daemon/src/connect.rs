@@ -212,10 +212,11 @@ fn revert_session(net: &NetContext, state: Option<&SessionState>, if_name: &str)
         &mut executor,
         state,
         if_name,
-        // The ADMINISTRATOR's permanent-mode policy rides the context
-        // (the bot round's P1): `permanent` KEEPS the switch through
-        // every teardown until an explicit authorized disable (FR-63).
-        net.permanent_kill_switch,
+        // The ADMINISTRATOR's posture rides the context (the bot
+        // round's P1): `permanent` KEEPS the switch through every
+        // teardown until an explicit authorized disable (FR-63); `off`
+        // armed nothing, so the disconnect touches no switch.
+        net.kill_switch_posture,
         // THE INSTALLED GENERATION (the bot round's P1): the live
         // table's marker equals the session's own generation — with
         // None, decide_live reads a marker-without-prior as a
@@ -262,6 +263,7 @@ fn session_inputs(
         generation: net.next_generation(),
         prior_generation: net.kill_switch.installed(),
         persisted_tables: None, // (live-marker discipline governs)
+        kill_switch: net.kill_switch_posture,
     }
 }
 
@@ -278,6 +280,8 @@ fn session_inputs(
 /// rolled-back switch leaves none — both keep the record. Only the
 /// generation THIS composition minted is ever recorded; an
 /// unreadable table keeps the record (fail closed, never adopt).
+/// Under `Off` nothing was armed, so nothing is recorded (and a
+/// record a former `permanent` posture left stands untouched).
 ///
 /// [`kill_switch::live_generation`]: protonwire_net::kill_switch::live_generation
 fn settle_compose(
@@ -286,6 +290,9 @@ fn settle_compose(
     result: &Result<SessionState, SessionError>,
     live: impl FnOnce() -> Result<Option<GenerationId>, protonwire_net::kill_switch::KillSwitchError>,
 ) {
+    if !net.kill_switch_posture.arms() {
+        return;
+    }
     let committed = match result {
         Ok(_) => true,
         Err(_) => matches!(live(), Ok(Some(marker)) if marker == generation),
@@ -300,8 +307,9 @@ fn settle_compose(
 /// removed it. A permanent revert keeps the table (and so the
 /// record); a failed revert may have stopped before the switch came
 /// off, so the record stays — the next apply replaces it as ours.
+/// Under `Off` the session armed nothing: the record is not touched.
 fn settle_revert(net: &NetContext, generation: GenerationId, reverted: bool) {
-    if reverted && !net.permanent_kill_switch {
+    if reverted && net.kill_switch_posture.removes_on_teardown() {
         net.kill_switch.record_removed(generation);
     }
 }
@@ -1352,6 +1360,7 @@ fn retire_lane<C>(slot: &Slot<C>, lane: &std::sync::Weak<Mutex<LaneState>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protonwire_net::session::KillSwitchPosture;
 
     /// The kill switch blocks exactly pvpnclient's local-service
     /// address, v4 AND v6, and never the client address itself.
@@ -1382,6 +1391,7 @@ mod tests {
                 dns_backend: protonwire_net::dns::DnsBackend::ResolvConf,
                 dns_mutated: false,
                 generation: protonwire_net::kill_switch::GenerationId(generation),
+                kill_switch_armed: true,
             }
         }
         fn entry(session: Option<SessionState>) -> (ActiveLane, ConnectionSlot) {
@@ -1444,6 +1454,7 @@ mod tests {
             dns_backend: protonwire_net::dns::DnsBackend::ResolvConf,
             dns_mutated: false,
             generation,
+            kill_switch_armed: true,
         }
     }
 
@@ -1456,7 +1467,7 @@ mod tests {
     fn a_failed_composition_records_only_a_committed_switch() {
         use protonwire_net::kill_switch::KillSwitchError;
         let runtime = test_runtime();
-        let net = crate::netctx::test_context(&runtime, true, None);
+        let net = crate::netctx::test_context(&runtime, KillSwitchPosture::Permanent, None);
         let kept = net.next_generation();
         net.kill_switch.record_installed(kept);
         // Failures whose live table still carries the prior (or no
@@ -1546,7 +1557,7 @@ mod tests {
     fn a_permanent_switch_stays_replaceable_after_its_session_ends() {
         use protonwire_net::kill_switch::{ApplyDecision, decide_live};
         let runtime = test_runtime();
-        let net = crate::netctx::test_context(&runtime, true, None);
+        let net = crate::netctx::test_context(&runtime, KillSwitchPosture::Permanent, None);
         // Connect #1: a fresh install (no table, no record).
         let first = session_inputs(&net, 7, "uplink0".to_owned());
         assert_eq!(first.prior_generation, None);
@@ -1580,7 +1591,7 @@ mod tests {
     #[test]
     fn the_record_follows_the_revert_outcome() {
         let runtime = test_runtime();
-        let net = crate::netctx::test_context(&runtime, false, None);
+        let net = crate::netctx::test_context(&runtime, KillSwitchPosture::On, None);
         let generation = net.next_generation();
         net.kill_switch.record_installed(generation);
         settle_revert(&net, generation, false);
@@ -1597,18 +1608,73 @@ mod tests {
         );
     }
 
+    /// The live-test regression (`kill_switch: off` armed the switch
+    /// anyway): an OFF context hands the session an `Off` posture, and
+    /// neither the compose nor the revert touches the ownership record
+    /// — no switch was armed, so none is recorded, probed or removed.
+    /// A record a former `permanent` posture left stands untouched.
+    #[test]
+    fn an_off_posture_never_arms_or_records_a_switch() {
+        let runtime = test_runtime();
+        let net = crate::netctx::test_context(&runtime, KillSwitchPosture::Off, None);
+        let inputs = session_inputs(&net, 7, "uplink0".to_owned());
+        assert_eq!(inputs.kill_switch, KillSwitchPosture::Off);
+        let mut composed = session_state(inputs.generation);
+        composed.kill_switch_armed = false;
+        settle_compose(&net, inputs.generation, &Ok(composed), || {
+            unreachable!("an off compose never probes the live table")
+        });
+        settle_compose(
+            &net,
+            inputs.generation,
+            &Err(SessionError::Plan("route commit".into())),
+            || unreachable!("an off compose never probes the live table"),
+        );
+        assert_eq!(net.kill_switch.installed(), None, "nothing recorded");
+        settle_revert(&net, inputs.generation, true);
+        assert_eq!(net.kill_switch.installed(), None);
+
+        // A preserved record (a former permanent posture's table) is
+        // not this posture's to drop.
+        let preserved = net.next_generation();
+        net.kill_switch.record_installed(preserved);
+        settle_revert(&net, inputs.generation, true);
+        assert_eq!(net.kill_switch.installed(), Some(preserved));
+    }
+
+    /// `on` and `permanent` keep their posture through to the session.
+    #[test]
+    fn on_and_permanent_contexts_arm_the_session() {
+        let runtime = test_runtime();
+        for posture in [KillSwitchPosture::On, KillSwitchPosture::Permanent] {
+            let net = crate::netctx::test_context(&runtime, posture, None);
+            assert_eq!(
+                session_inputs(&net, 7, "uplink0".to_owned()).kill_switch,
+                posture
+            );
+        }
+    }
+
     /// Across a DAEMON RESTART: the record is persisted, so the first
     /// composition of a new process proves the preserved table.
     #[test]
     fn a_permanent_switch_stays_replaceable_across_a_restart() {
         let store = crate::netctx::test_state_store("connect-restart");
         let runtime = test_runtime();
-        let before = crate::netctx::test_context(&runtime, true, Some(store.clone()));
+        let before = crate::netctx::test_context(
+            &runtime,
+            KillSwitchPosture::Permanent,
+            Some(store.clone()),
+        );
         let installed = session_inputs(&before, 7, "uplink0".to_owned()).generation;
         before.kill_switch.record_installed(installed);
         settle_revert(&before, installed, true);
         drop(before);
-        let after = crate::netctx::test_context(&runtime, true, Some(store.clone()));
+        let after = crate::netctx::test_context(
+            &runtime,
+            KillSwitchPosture::Permanent,
+            Some(store.clone()),
+        );
         let inputs = session_inputs(&after, 7, "uplink0".to_owned());
         assert_eq!(inputs.prior_generation, Some(installed));
         let _ = std::fs::remove_dir_all(store.path().parent().expect("dir"));
@@ -1763,7 +1829,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("test runtime");
-        let net = crate::netctx::test_context(&runtime, false, None);
+        let net = crate::netctx::test_context(&runtime, KillSwitchPosture::On, None);
         let (env, pf) = leased_cell();
         finish_tear(&net, None, None, std::thread::spawn(|| ()), &pf);
         let seen = env.seen();
@@ -1783,7 +1849,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("test runtime");
-        let net = crate::netctx::test_context(&runtime, false, None);
+        let net = crate::netctx::test_context(&runtime, KillSwitchPosture::On, None);
         let (env, pf) = leased_cell();
         ActiveLane {
             connection: Arc::new(Mutex::new(None)),
@@ -1919,7 +1985,7 @@ mod tests {
                 .enable_all()
                 .build()
                 .expect("test runtime");
-            let net = crate::netctx::test_context(&runtime, false, None);
+            let net = crate::netctx::test_context(&runtime, KillSwitchPosture::On, None);
             let sender = rig.events.take().expect("events");
             sender
                 .send(EngineEvent::State(connected_with_pf()))

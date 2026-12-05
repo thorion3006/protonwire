@@ -4466,3 +4466,20 @@ Gate reviews and CI results are recorded by the PR.
   - The selection engine now reads through the same memoized strict load as `ServersList`, sharing one memo, so an unchanged revision is not re-read.
   - The engine also keeps the parsed document per revision, keyed by the shared revision `Arc`. A select re-parses only after the scheduler stores a new revision.
   - Tests: `the_memoized_load_reuses_an_unchanged_revision_and_reloads_a_new_one` (store) and `a_cache_revision_is_parsed_once_across_selections` (daemon).
+
+## 2026-12-05 — `kill_switch: off` armed the switch anyway
+
+- **Found by:** the S3 live test. With `features.kill_switch: "off"`, a connection stuck in `connecting` blocked all host traffic until the owner ran `nft delete table inet protonwire` by hand.
+- **Root cause (pre-existing, M6 slice 1b):** `wire_production_lane` passed only `kill_switch == Permanent` into `NetContext::startup`. `Off` collapsed into `On`, and `session::connect` armed the switch on every connect whatever the config said.
+- **Fix:** the full mode is carried through.
+  - New `protonwire_net::session::KillSwitchPosture { Off, On, Permanent }`. `main.rs::kill_switch_posture` maps the config's `KillSwitchMode` onto it, and `NetContext` holds it in place of the `permanent_kill_switch` flag.
+  - `ConnectInputs.kill_switch` carries it into the session. A pure `session::connect_plan` decides the posture-dependent steps, and `connect` follows it: under `Off` phase 2 never runs, and the route plan is the unarmed shape (a blocked IPv6 posture uses the routing-level v6 blackhole, since there is no nftables drop). Routes and DNS still apply.
+  - `SessionState.kill_switch_armed` records whether the session armed a switch. `disconnect` removes the switch only when its session armed one and the posture is `On`. The route-failure rollback and the DNS-phase cleanup remove nothing when nothing was armed.
+  - The daemon's ownership record is untouched under `Off`: `settle_compose` records nothing and never probes the live table, and `settle_revert` drops the record only under `On`. A record a former `permanent` posture left stays as it was.
+  - `on` and `permanent` behave as before.
+- **Not changed:** switching from `permanent` to `off` does not remove a switch the earlier posture preserved. That still needs an explicit disable; no such path exists yet.
+- **Tests:**
+  - daemon main: `kill_switch_posture_maps_every_mode`.
+  - net session: `the_posture_decides_arming_and_teardown`, `an_off_posture_plans_no_kill_switch_step` (no kill-switch step, the v6 blackhole, otherwise the same routes as `on`/`permanent`), `an_off_teardown_reverts_routes_and_skips_the_switch` (unprivileged, so a remove attempt would fail).
+  - daemon connect: `an_off_posture_never_arms_or_records_a_switch`, `on_and_permanent_contexts_arm_the_session`.
+  - netns IT: new binary `it_session_off` (registered in `cargo xtask netns-it`). Connect and disconnect with `Off` on a real kernel: routes commit and revert, and no `protonwire` table exists at any point. A separate binary, so `it_session`'s armed table cannot share its namespace.

@@ -4,7 +4,8 @@
 //!
 //! THE CONNECT SEQUENCE (FR-63A's ordering, pinned in the ITs):
 //! 1. Interface setup (TUN creation, address assignment)
-//! 2. KILL SWITCH ARMS (before any routing — no escape window)
+//! 2. KILL SWITCH ARMS (before any routing — no escape window;
+//!    SKIPPED entirely under [`KillSwitchPosture::Off`])
 //! 3. Route commit (the desired_ops transaction)
 //! 4. DNS apply (the mode's servers)
 //! 5. Verification (the enforcement probe + route presence)
@@ -12,7 +13,8 @@
 //! THE DISCONNECT SEQUENCE (the inverse, safest-first):
 //! 1. DNS revert (FR-47: restore the original resolver state)
 //! 2. Route cleanup (session-scoped — exactly what we installed)
-//! 3. Kill switch remove (or KEEP if permanent mode, FR-63)
+//! 3. Kill switch remove (or KEEP if permanent mode, FR-63; nothing
+//!    at all when the session never armed one)
 //!
 //! The IT-13 composition proof (marks before route commit) lives
 //! here: the engine's marked outer sockets are verified BEFORE the
@@ -45,6 +47,35 @@ pub enum SessionError {
     Plan(String),
 }
 
+/// The administrator's kill-switch posture (the config's
+/// `features.kill_switch`): whether a session arms the switch at all,
+/// and whether a teardown keeps it. `Off` skips the kill-switch phase
+/// entirely — routes and DNS still apply, and a blocked IPv6 posture
+/// falls back to the routing-level blackhole
+/// ([`DesiredRoutes::kill_switch_armed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillSwitchPosture {
+    /// No kill switch: connect never arms one, teardown never touches one.
+    Off,
+    /// Armed for the session; every teardown removes it.
+    On,
+    /// Armed for the session; every teardown KEEPS it (FR-63) until an
+    /// explicit authorized disable.
+    Permanent,
+}
+
+impl KillSwitchPosture {
+    /// Whether a connect arms the switch.
+    pub fn arms(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Whether a teardown removes the switch its session armed.
+    pub fn removes_on_teardown(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
 /// The connect sequence's inputs.
 #[derive(Debug, Clone)]
 pub struct ConnectInputs {
@@ -67,6 +98,8 @@ pub struct ConnectInputs {
     pub prior_generation: Option<GenerationId>,
     /// The daemon's persisted table mapping (from the state file).
     pub persisted_tables: Option<PersistedTables>,
+    /// The kill-switch posture: `Off` skips phase 2 entirely.
+    pub kill_switch: KillSwitchPosture,
 }
 
 /// The session state after a successful connect (what disconnect
@@ -86,6 +119,40 @@ pub struct SessionState {
     pub dns_mutated: bool,
     /// The kill-switch generation.
     pub generation: GenerationId,
+    /// Whether this session ARMED the switch (false under
+    /// [`KillSwitchPosture::Off`]): the disconnect removes only a
+    /// switch its own session armed.
+    pub kill_switch_armed: bool,
+}
+
+/// The connect sequence's posture-dependent steps, decided before
+/// anything is touched (pure, so the posture's effect is testable
+/// without privileges): whether phase 2 arms the kill switch, and the
+/// route ops phase 3 commits — the UNARMED shape under `Off`, where a
+/// blocked IPv6 posture rides the routing-level blackhole instead of
+/// the absent nftables drop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectPlan {
+    /// Whether phase 2 arms the kill switch.
+    pub arms_kill_switch: bool,
+    /// The route ops phase 3 commits.
+    pub routes: Vec<NetOp>,
+}
+
+/// Decides [`ConnectPlan`] for `inputs` over the table `plan`.
+pub fn connect_plan(plan: &TablePlan, inputs: &ConnectInputs) -> ConnectPlan {
+    let arms_kill_switch = inputs.kill_switch.arms();
+    let routes = route_drift::desired_ops(&DesiredRoutes {
+        plan: plan.clone(),
+        tun_oif: inputs.tun_ifindex,
+        bypass_mark: inputs.bypass_mark,
+        ipv6: inputs.ipv6,
+        kill_switch_armed: arms_kill_switch,
+    });
+    ConnectPlan {
+        arms_kill_switch,
+        routes,
+    }
 }
 
 /// THE CONNECT SEQUENCE: interfaces → kill switch → routes → DNS.
@@ -117,30 +184,32 @@ pub async fn connect<E: NetlinkExecutor>(
     let plan = route_txn::plan_with(executor, rt_tables_text, inputs.persisted_tables.clone())
         .await
         .map_err(SessionError::Plan)?;
+    let steps = connect_plan(&plan, inputs);
 
     // === PHASE 2: KILL SWITCH ARMS (before any routing) ===
-    let policy = KillSwitchPolicy {
-        tun_ifindex: inputs.tun_ifindex,
-        ..kill_policy_extras.clone()
+    // Skipped entirely under `Off`: the administrator asked for no
+    // switch, so no table is installed or replaced, and the rollbacks
+    // below have nothing to remove (`armed` is None).
+    let armed = if steps.arms_kill_switch {
+        let policy = KillSwitchPolicy {
+            tun_ifindex: inputs.tun_ifindex,
+            ..kill_policy_extras.clone()
+        };
+        kill_switch::apply(
+            &inputs.tun_ifname,
+            &inputs.uplink_ifname,
+            &policy,
+            inputs.generation,
+            inputs.prior_generation,
+        )?;
+        Some(inputs.generation)
+    } else {
+        None
     };
-    kill_switch::apply(
-        &inputs.tun_ifname,
-        &inputs.uplink_ifname,
-        &policy,
-        inputs.generation,
-        inputs.prior_generation,
-    )?;
 
     // === PHASE 3: ROUTE COMMIT ===
-    let desired = route_drift::desired_ops(&DesiredRoutes {
-        plan: plan.clone(),
-        tun_oif: inputs.tun_ifindex,
-        bypass_mark: inputs.bypass_mark,
-        ipv6: inputs.ipv6,
-        kill_switch_armed: true, // we just armed it
-    });
     let mut txn = RouteTransaction::new(plan.clone());
-    for op in &desired {
+    for op in &steps.routes {
         txn = txn.op(*op).map_err(|e| SessionError::Plan(e.to_string()))?;
     }
     let installed = match txn.apply(executor).await {
@@ -152,7 +221,9 @@ pub async fn connect<E: NetlinkExecutor>(
             // NEWLY-INSTALLED generation (the round-6 P1: on a
             // reconnect, prior_generation is the OLD generation;
             // the live table carries inputs.generation).
-            let _ = kill_switch::remove(Some(inputs.generation));
+            if armed.is_some() {
+                let _ = kill_switch::remove(armed);
+            }
             return Err(SessionError::Routes(route_error));
         }
     };
@@ -198,7 +269,7 @@ pub async fn connect<E: NetlinkExecutor>(
                                 executor,
                                 &plan,
                                 &installed,
-                                inputs.generation,
+                                armed,
                                 SessionError::Dns(error),
                             )
                             .await);
@@ -212,7 +283,7 @@ pub async fn connect<E: NetlinkExecutor>(
                             executor,
                             &plan,
                             &installed,
-                            inputs.generation,
+                            armed,
                             SessionError::Dns(error),
                         )
                         .await);
@@ -231,7 +302,7 @@ pub async fn connect<E: NetlinkExecutor>(
                         executor,
                         &plan,
                         &installed,
-                        inputs.generation,
+                        armed,
                         SessionError::Dns(error),
                     )
                     .await);
@@ -243,7 +314,7 @@ pub async fn connect<E: NetlinkExecutor>(
                     executor,
                     &plan,
                     &installed,
-                    inputs.generation,
+                    armed,
                     SessionError::Dns(error),
                 )
                 .await);
@@ -260,6 +331,7 @@ pub async fn connect<E: NetlinkExecutor>(
         dns_backend: backend,
         dns_mutated,
         generation: inputs.generation,
+        kill_switch_armed: armed.is_some(),
     })
 }
 
@@ -268,12 +340,13 @@ pub async fn connect<E: NetlinkExecutor>(
 /// them (the disconnect sequence's own phase-2/3 shape) and hand the
 /// ORIGINAL error back. Best-effort: a cleanup failure is logged by
 /// the caller's error path; the switch's own lookalike discipline
-/// governs what remains.
+/// governs what remains. `armed` is the generation the connect armed
+/// (None under `Off`: there is no switch to remove).
 async fn dns_phase_cleanup<E: NetlinkExecutor>(
     executor: &mut E,
     plan: &TablePlan,
     installed: &[NetOp],
-    generation: GenerationId,
+    armed: Option<GenerationId>,
     error: SessionError,
 ) -> SessionError {
     let cleanup = executor.cleanup_ops(installed).await.unwrap_or_default();
@@ -287,17 +360,20 @@ async fn dns_phase_cleanup<E: NetlinkExecutor>(
     if let Some(txn) = txn {
         let _ = txn.apply(executor).await;
     }
-    let _ = kill_switch::remove(Some(generation));
+    if armed.is_some() {
+        let _ = kill_switch::remove(armed);
+    }
     error
 }
 
 /// THE DISCONNECT SEQUENCE: DNS revert → route cleanup → kill
-/// switch remove (or keep if permanent).
+/// switch remove (or keep if permanent; untouched when the session
+/// never armed one).
 pub async fn disconnect<E: NetlinkExecutor>(
     executor: &mut E,
     state: &SessionState,
     tun_ifname: &str,
-    permanent_kill_switch: bool,
+    posture: KillSwitchPosture,
     prior_generation: Option<GenerationId>,
 ) -> Result<(), SessionError> {
     // === PHASE 1: DNS REVERT (FR-47) — only what the session
@@ -322,8 +398,11 @@ pub async fn disconnect<E: NetlinkExecutor>(
     }
     txn.apply(executor).await.map_err(SessionError::Routes)?;
 
-    // === PHASE 3: KILL SWITCH (remove or keep) ===
-    if !permanent_kill_switch {
+    // === PHASE 3: KILL SWITCH (remove, keep, or none armed) ===
+    // A session that armed nothing removes nothing: under `Off` a
+    // table this session did not arm (one a former `permanent`
+    // posture preserved, say) is not its to take down.
+    if state.kill_switch_armed && posture.removes_on_teardown() {
         kill_switch::remove(prior_generation)?;
     }
 
@@ -378,7 +457,7 @@ mod tests {
             &mut RecordingCleanup,
             &plan,
             &[],
-            GenerationId(3),
+            Some(GenerationId(3)),
             SessionError::Dns(dns::DnsError::Io(std::io::Error::other("boom"))),
         )
         .await;
@@ -410,6 +489,7 @@ mod tests {
             generation: GenerationId(1),
             prior_generation: None,
             persisted_tables: None,
+            kill_switch: KillSwitchPosture::On,
         };
         assert_eq!(inputs.tun_ifname, "pw-tun0");
     }
@@ -459,6 +539,7 @@ mod tests {
             generation: GenerationId(1),
             prior_generation: None,
             persisted_tables: None,
+            kill_switch: KillSwitchPosture::On,
         };
         let error = connect(
             &mut executor,
@@ -478,5 +559,163 @@ mod tests {
             matches!(error, SessionError::MarkCollision { mark } if mark == 0x0020_2020),
             "typed MarkCollision, got {error:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod posture_tests {
+    use super::*;
+    use crate::route_txn::{NetOp, NetOpError, RuleKind};
+    use crate::tables::TableSurvey;
+    use std::collections::BTreeSet;
+
+    /// Records every op the session executes; `cleanup_ops` inverts
+    /// the session's own ops (the shape the live executor returns).
+    #[derive(Default)]
+    struct Recording {
+        executed: Vec<NetOp>,
+    }
+    impl crate::route_txn::NetlinkExecutor for Recording {
+        async fn exec(&mut self, op: NetOp) -> Result<bool, NetOpError> {
+            self.executed.push(op);
+            Ok(true)
+        }
+        async fn survey(&mut self, _text: &str) -> Result<TableSurvey, NetOpError> {
+            Ok(TableSurvey::default())
+        }
+        async fn present_ops(&mut self, _desired: &[NetOp]) -> Result<Vec<NetOp>, NetOpError> {
+            Ok(Vec::new())
+        }
+        async fn cleanup_ops(&mut self, session: &[NetOp]) -> Result<Vec<NetOp>, NetOpError> {
+            Ok(session
+                .iter()
+                .rev()
+                .map(|op| crate::route_txn::inverse(*op))
+                .collect())
+        }
+        async fn rule_marks(&mut self) -> Result<BTreeSet<u32>, NetOpError> {
+            Ok(BTreeSet::new())
+        }
+    }
+
+    fn off_inputs() -> ConnectInputs {
+        ConnectInputs {
+            tun_ifindex: 5,
+            tun_ifname: "pw-tun0".into(),
+            uplink_ifname: "eth0".into(),
+            bypass_mark: 0x21,
+            ipv6: Ipv6Desired::Blocked,
+            dns: DnsConfig {
+                mode: dns::DnsMode::None,
+                servers: vec![],
+                routing: dns::DnsRouting::ThroughVpn,
+            },
+            generation: GenerationId(1),
+            prior_generation: None,
+            persisted_tables: None,
+            kill_switch: KillSwitchPosture::Off,
+        }
+    }
+
+    /// The posture's two decisions: only `Off` skips arming, only
+    /// `On` removes on teardown (`Permanent` keeps, FR-63).
+    #[test]
+    fn the_posture_decides_arming_and_teardown() {
+        assert!(!KillSwitchPosture::Off.arms());
+        assert!(KillSwitchPosture::On.arms());
+        assert!(KillSwitchPosture::Permanent.arms());
+        assert!(!KillSwitchPosture::Off.removes_on_teardown());
+        assert!(KillSwitchPosture::On.removes_on_teardown());
+        assert!(!KillSwitchPosture::Permanent.removes_on_teardown());
+    }
+
+    /// The live-test regression: `kill_switch: off` must plan a
+    /// session with NO kill-switch step, and the route plan is the
+    /// UNARMED shape — a blocked v6 posture falls back to the
+    /// routing-level blackhole instead of the absent nftables drop.
+    /// `on` and `permanent` keep the armed plan.
+    #[test]
+    fn an_off_posture_plans_no_kill_switch_step() {
+        let tables = crate::tables::plan_tables(&TableSurvey::default());
+        let blackholes = |plan: &ConnectPlan| {
+            plan.routes
+                .iter()
+                .filter(
+                    |op| matches!(op, NetOp::AddRule(rule) if rule.action == RuleKind::Blackhole),
+                )
+                .count()
+        };
+
+        let off = connect_plan(&tables, &off_inputs());
+        assert!(!off.arms_kill_switch, "off plans no kill-switch step");
+        assert_eq!(
+            blackholes(&off),
+            1,
+            "blocked v6 rides the routing blackhole"
+        );
+
+        for posture in [KillSwitchPosture::On, KillSwitchPosture::Permanent] {
+            let armed = connect_plan(
+                &tables,
+                &ConnectInputs {
+                    kill_switch: posture,
+                    ..off_inputs()
+                },
+            );
+            assert!(armed.arms_kill_switch, "{posture:?} arms the switch");
+            assert_eq!(blackholes(&armed), 0, "the switch's drop blocks v6");
+            // Only the v6 blackhole differs: routes and DNS still apply.
+            let mut unarmed_minus_blackhole = off.routes.clone();
+            unarmed_minus_blackhole.retain(
+                |op| !matches!(op, NetOp::AddRule(rule) if rule.action == RuleKind::Blackhole),
+            );
+            assert_eq!(armed.routes, unarmed_minus_blackhole);
+        }
+    }
+
+    /// Teardown of an `off` session removes its routes and never
+    /// touches a switch: unprivileged, a remove attempt refuses (the
+    /// nftables dump needs CAP_NET_ADMIN), so `Ok` proves it was
+    /// skipped. The DNS-phase cleanup likewise has no switch to remove.
+    #[tokio::test]
+    async fn an_off_teardown_reverts_routes_and_skips_the_switch() {
+        let tables = crate::tables::plan_tables(&TableSurvey::default());
+        let inputs = off_inputs();
+        let routes = connect_plan(&tables, &inputs).routes;
+        let state = SessionState {
+            plan: tables,
+            installed_ops: routes.clone(),
+            dns_evidence: None,
+            dns_backend: dns::DnsBackend::ResolvConf,
+            dns_mutated: false,
+            generation: inputs.generation,
+            kill_switch_armed: false,
+        };
+        let mut executor = Recording::default();
+        disconnect(
+            &mut executor,
+            &state,
+            "pw-tun0",
+            KillSwitchPosture::Off,
+            Some(state.generation),
+        )
+        .await
+        .expect("an off teardown has no switch to remove");
+        let expected: Vec<NetOp> = routes
+            .iter()
+            .rev()
+            .map(|op| crate::route_txn::inverse(*op))
+            .collect();
+        assert_eq!(executor.executed, expected, "every session route comes off");
+
+        let error = dns_phase_cleanup(
+            &mut Recording::default(),
+            &state.plan,
+            &routes,
+            None,
+            SessionError::Plan("dns".into()),
+        )
+        .await;
+        assert!(matches!(error, SessionError::Plan(_)));
     }
 }

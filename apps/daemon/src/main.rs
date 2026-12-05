@@ -451,10 +451,11 @@ fn wire_production_lane(
         config.daemon.interface_name.clone(),
         dns,
         ipv6,
-        // FR-63: `permanent` survives every teardown until an
-        // explicit authorized disable — the policy rides the context
-        // into every session::disconnect (the bot round's P1).
-        config.features.kill_switch == protonwire_store::config::KillSwitchMode::Permanent,
+        // The full posture (off / on / permanent): `off` never arms
+        // the switch; FR-63's `permanent` survives every teardown until
+        // an explicit authorized disable — the posture rides the
+        // context into every session (the bot round's P1).
+        kill_switch_posture(config),
         // The kill-switch ownership record rides the state file: a
         // permanent switch outlives the daemon process, and the next
         // process must prove the preserved table as its own.
@@ -543,6 +544,20 @@ fn ipv6_posture(config: &SystemConfig) -> protonwire_net::route_drift::Ipv6Desir
     }
 }
 
+/// The kill-switch posture from the config's `features.kill_switch`
+/// — all three modes, not just "is it permanent": `off` must skip the
+/// switch entirely (the live-test regression: an `off` config armed
+/// the switch anyway and a stuck negotiation cut the host's network).
+fn kill_switch_posture(config: &SystemConfig) -> protonwire_net::session::KillSwitchPosture {
+    use protonwire_net::session::KillSwitchPosture;
+    use protonwire_store::config::KillSwitchMode;
+    match config.features.kill_switch {
+        KillSwitchMode::Off => KillSwitchPosture::Off,
+        KillSwitchMode::On => KillSwitchPosture::On,
+        KillSwitchMode::Permanent => KillSwitchPosture::Permanent,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,6 +610,31 @@ mod tests {
                 "{mode:?} blocks (FR-37's leak floor)"
             );
         }
+    }
+
+    /// The kill-switch posture maps all three config modes: `off`
+    /// reaches the lane as `Off` (no switch armed), never as the
+    /// armed-but-removable `On` it used to collapse into.
+    #[test]
+    fn kill_switch_posture_maps_every_mode() {
+        use protonwire_net::session::KillSwitchPosture;
+        use protonwire_store::config::KillSwitchMode;
+        let mut config = SystemConfig::default();
+        assert_eq!(
+            kill_switch_posture(&config),
+            KillSwitchPosture::On,
+            "the default is on"
+        );
+        for (mode, posture) in [
+            (KillSwitchMode::Off, KillSwitchPosture::Off),
+            (KillSwitchMode::On, KillSwitchPosture::On),
+            (KillSwitchMode::Permanent, KillSwitchPosture::Permanent),
+        ] {
+            config.features.kill_switch = mode;
+            assert_eq!(kill_switch_posture(&config), posture, "{mode:?}");
+        }
+        config.features.kill_switch = KillSwitchMode::Off;
+        assert!(!kill_switch_posture(&config).arms(), "off never arms");
     }
 
     /// M6 slice 2 (T-18): the feature posture maps every knob, and

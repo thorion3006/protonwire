@@ -10,7 +10,7 @@ use protonwire_net::kill_switch::GenerationId;
 use protonwire_net::netns;
 use protonwire_net::route_drift::Ipv6Desired;
 use protonwire_net::route_txn::{NetlinkExecutor, RtnetlinkExecutor};
-use protonwire_net::session::{self, ConnectInputs};
+use protonwire_net::session::{self, ConnectInputs, KillSwitchPosture};
 
 #[tokio::test]
 async fn it_session_lifecycle() {
@@ -101,6 +101,7 @@ async fn it_session_lifecycle() {
         generation: GenerationId(1),
         prior_generation: None,
         persisted_tables: None,
+        kill_switch: KillSwitchPosture::On,
     };
 
     // === CONNECT (the full sequence: kill switch → routes → DNS) ===
@@ -130,7 +131,7 @@ async fn it_session_lifecycle() {
         &mut executor,
         &state,
         "pw-tun0",
-        false,
+        KillSwitchPosture::On,
         Some(GenerationId(1)),
     )
     .await

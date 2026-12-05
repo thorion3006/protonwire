@@ -36,6 +36,7 @@ const GATED_TARGETS: &[(&str, &str)] = &[
     ("protonwire-net", "it_kill_switch"),
     ("protonwire-net", "it_dns_lifecycle"),
     ("protonwire-net", "it_session"),
+    ("protonwire-net", "it_session_off"),
     ("protonwire-net", "it_mark"),
     // M6 3c (IT-34): the NAT-PMP exchange over the TUN-pinned socket and
     // the FR-94A publisher's production walk (a private tmpfs `/run`).

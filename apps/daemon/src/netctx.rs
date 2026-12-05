@@ -18,6 +18,7 @@ use protonwire_net::kill_switch::GenerationId;
 use protonwire_net::mark::MarkError;
 use protonwire_net::route_drift::Ipv6Desired;
 use protonwire_net::route_txn::RtnetlinkExecutor;
+use protonwire_net::session::KillSwitchPosture;
 use protonwire_store::StateStore;
 
 /// The kill-switch OWNERSHIP RECORD: the generation of the table the
@@ -146,12 +147,13 @@ pub struct NetContext {
     /// `None` (no default route at boot) REFUSES connects typed
     /// until a default route exists; the lane re-detects per connect.
     pub uplink_ifname: Option<String>,
-    /// The administrator's permanent-mode policy (FR-63): when set,
-    /// every teardown KEEPS the kill switch (session::disconnect's
-    /// permanent_kill_switch) — the switch survives disconnect,
-    /// reconnect teardown, engine-fatal cleanup, and daemon drain
-    /// until an explicit authorized disable (the bot round's P1).
-    pub permanent_kill_switch: bool,
+    /// The administrator's kill-switch posture (the config's
+    /// `features.kill_switch`): `Off` never arms the switch (routes and
+    /// DNS still apply); `On` arms it per session and removes it on
+    /// teardown; `Permanent` (FR-63) KEEPS it through every teardown —
+    /// disconnect, reconnect teardown, engine-fatal cleanup, and daemon
+    /// drain — until an explicit authorized disable (the bot round's P1).
+    pub kill_switch_posture: KillSwitchPosture,
     /// The kill-switch ownership record (the persisted prior every
     /// apply proves the live table against) — held per DAEMON, not
     /// per session: a permanent switch outlives its session.
@@ -169,7 +171,7 @@ impl NetContext {
         tun_ifname: String,
         dns: DnsConfig,
         ipv6: Ipv6Desired,
-        permanent_kill_switch: bool,
+        kill_switch_posture: KillSwitchPosture,
         state: Option<StateStore>,
     ) -> Result<Self, NetStartupError> {
         // Everything netlink runs INSIDE one block_on: the
@@ -209,7 +211,7 @@ impl NetContext {
             dns,
             ipv6,
             uplink_ifname,
-            permanent_kill_switch,
+            kill_switch_posture,
             kill_switch,
             generation,
         })
@@ -413,7 +415,7 @@ pub async fn detect_uplink(handle: &rtnetlink::Handle) -> Option<String> {
 #[cfg(test)]
 pub(crate) fn test_context(
     runtime: &tokio::runtime::Runtime,
-    permanent_kill_switch: bool,
+    kill_switch_posture: KillSwitchPosture,
     state: Option<StateStore>,
 ) -> NetContext {
     // The rtnetlink handle needs a reactor even to CONSTRUCT — the
@@ -435,7 +437,7 @@ pub(crate) fn test_context(
         },
         ipv6: Ipv6Desired::Blocked,
         uplink_ifname: None,
-        permanent_kill_switch,
+        kill_switch_posture,
         kill_switch,
         generation,
     }
@@ -464,7 +466,7 @@ mod tests {
     #[test]
     fn generations_advance_from_one() {
         let runtime = runtime();
-        let context = test_context(&runtime, false, None);
+        let context = test_context(&runtime, KillSwitchPosture::On, None);
         assert_eq!(context.next_generation(), GenerationId(1));
         assert_eq!(context.next_generation(), GenerationId(2));
         assert_eq!(context.next_generation(), GenerationId(3));
@@ -478,13 +480,13 @@ mod tests {
     fn the_kill_switch_record_survives_a_restart() {
         let store = test_state_store("restart");
         let runtime = runtime();
-        let first = test_context(&runtime, true, Some(store.clone()));
+        let first = test_context(&runtime, KillSwitchPosture::Permanent, Some(store.clone()));
         assert_eq!(first.kill_switch.installed(), None);
         let generation = first.next_generation();
         first.kill_switch.record_installed(generation);
         drop(first);
 
-        let restarted = test_context(&runtime, true, Some(store.clone()));
+        let restarted = test_context(&runtime, KillSwitchPosture::Permanent, Some(store.clone()));
         assert_eq!(restarted.kill_switch.installed(), Some(generation));
         assert_eq!(
             protonwire_net::kill_switch::decide_live(
