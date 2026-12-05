@@ -65,6 +65,12 @@ pub mod tun_contract {
     pub const IPV6_ADDRESS: &str = "2a07:b944::2:2/128";
     /// TUN interface IPv6 gateway.
     pub const IPV6_GATEWAY: &str = "2a07:b944::2:1";
+    /// pvpnclient's local-service address (client + 1; pvpnclient
+    /// 6.0.0 `net/addresses.rs`): answered by the engine itself, never
+    /// tunnelled — the kill switch drops host traffic to it.
+    pub const IPV4_LOCAL_SERVICE: &str = "10.2.0.3";
+    /// The IPv6 local-service address (reserved by pvpnclient).
+    pub const IPV6_LOCAL_SERVICE: &str = "2a07:b944::2:3";
 }
 
 /// Protocol capability reporting.

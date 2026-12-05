@@ -469,6 +469,7 @@ mod tests {
                 allow_dhcp_v4: false,
                 lan_permits: Vec::new(),
                 bypass_mark: 0x0020_2020,
+                blocked_destinations: Vec::new(),
             },
         )
         .await

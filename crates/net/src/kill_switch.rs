@@ -14,7 +14,9 @@
 //! Permitted traffic (FR-61): loopback, the TUN itself, the exact
 //! v4 DHCP bootstrap (udp/67), the daemon's bypass MARK (sockets
 //! ProTUN itself marked — identity, not a destination allowlist),
-//! and the LAN interface when LAN access is enabled. Everything
+//! and the LAN interface when LAN access is enabled — but FIRST, the
+//! policy's blocked destinations (pvpnclient's local-service address,
+//! whose SOCKS relay leaves the tunnel) drop before any permit. Everything
 //! else — including IPv6 — hits the default drop with a COUNTER on
 //! it (the netns IT reads that counter back as the enforcement
 //! proof).
@@ -68,6 +70,12 @@ pub struct KillSwitchPolicy {
     /// daemon/ProTUN instance marked match (identity, not a
     /// destination allowlist; FR-61).
     pub bypass_mark: u32,
+    /// Destinations dropped BEFORE every permit — the TUN accept and
+    /// the bypass mark included: pvpnclient 6.0.0's local-service
+    /// address (client address + 1, both families), which it answers
+    /// itself and whose SOCKS service relays OUTSIDE the tunnel.
+    /// Defence in depth on top of the engine's always-deny.
+    pub blocked_destinations: Vec<IpAddr>,
 }
 
 /// One LAN access permit: traffic to `dest` leaving via `oif`.
@@ -204,7 +212,8 @@ fn marker_generations(table: &Table) -> Result<Vec<GenerationId>, KillSwitchErro
 /// future edit to one without the other fails the plain test lane,
 /// not only the netns IT.
 fn expected_rule_count(policy: &KillSwitchPolicy) -> usize {
-    2 /* tun + loopback */
+    policy.blocked_destinations.len()
+        + 2 /* tun + loopback */
         + usize::from(policy.allow_dhcp_v4)
         + policy.lan_permits.len()
         + 1 /* bypass mark */
@@ -229,10 +238,13 @@ fn allow_oif(chain: &Chain, ifindex: u32) -> Result<Rule, KillSwitchError> {
 /// first, the counted terminal drop last (the counter is the IT's
 /// enforcement proof).
 fn render_rules(chain: &Chain, policy: &KillSwitchPolicy) -> Result<Vec<Rule>, KillSwitchError> {
-    let mut rules = vec![
-        allow_oif(chain, policy.tun_ifindex)?,
-        allow_oif(chain, iface_index("lo")? as u32)?,
-    ];
+    let mut rules = Vec::new();
+    // FIRST: a blocked destination dies even on the TUN or marked.
+    for destination in &policy.blocked_destinations {
+        rules.push(drop_destination(chain, *destination)?);
+    }
+    rules.push(allow_oif(chain, policy.tun_ifindex)?);
+    rules.push(allow_oif(chain, iface_index("lo")? as u32)?);
     if policy.allow_dhcp_v4 {
         rules.push(
             Rule::new(chain)?
@@ -285,6 +297,27 @@ fn render_rules(chain: &Chain, policy: &KillSwitchPolicy) -> Result<Vec<Rule>, K
             .with_expr(Immediate::new_verdict(VerdictKind::Drop)),
     );
     Ok(rules)
+}
+
+/// Drop every packet to exactly `destination` (family first — an inet
+/// chain sees both; addresses in network byte order).
+fn drop_destination(chain: &Chain, destination: IpAddr) -> Result<Rule, KillSwitchError> {
+    let rule = Rule::new(chain)?.with_expr(Meta::new(MetaType::NfProto));
+    let rule = match destination {
+        IpAddr::V4(addr) => rule
+            .with_expr(Cmp::new(CmpOp::Eq, [2_u8]))
+            .with_expr(
+                HighLevelPayload::Network(NetworkHeaderField::IPv4(IPv4HeaderField::Daddr)).build(),
+            )
+            .with_expr(Cmp::new(CmpOp::Eq, addr.octets())),
+        IpAddr::V6(addr) => rule
+            .with_expr(Cmp::new(CmpOp::Eq, [10_u8]))
+            .with_expr(
+                HighLevelPayload::Network(NetworkHeaderField::IPv6(IPv6HeaderField::Daddr)).build(),
+            )
+            .with_expr(Cmp::new(CmpOp::Eq, addr.octets())),
+    };
+    Ok(rule.with_expr(Immediate::new_verdict(VerdictKind::Drop)))
 }
 
 /// One validated LAN permit: destination PREFIX + output interface.
@@ -763,6 +796,7 @@ mod tests {
             allow_dhcp_v4: false,
             lan_permits: Vec::new(),
             bypass_mark: 0x21,
+            blocked_destinations: Vec::new(),
         };
         assert_eq!(expected_rule_count(&base), 5);
         assert_eq!(
@@ -783,9 +817,21 @@ mod tests {
             expected_rule_count(&KillSwitchPolicy {
                 allow_dhcp_v4: true,
                 lan_permits: vec![lan("192.168.1.0", 24, 9), lan("fe80::", 10, 9)],
-                ..base
+                ..base.clone()
             }),
             8
+        );
+        // One drop per blocked destination (pvpnclient's local-service
+        // address, both families).
+        assert_eq!(
+            expected_rule_count(&KillSwitchPolicy {
+                blocked_destinations: vec![
+                    "10.2.0.3".parse().unwrap(),
+                    "2a07:b944::2:3".parse().unwrap(),
+                ],
+                ..base
+            }),
+            7
         );
     }
 
@@ -802,12 +848,17 @@ mod tests {
                 allow_dhcp_v4: false,
                 lan_permits: Vec::new(),
                 bypass_mark: 0x21,
+                blocked_destinations: Vec::new(),
             },
             KillSwitchPolicy {
                 tun_ifindex: 5,
                 allow_dhcp_v4: true,
                 lan_permits: vec![lan("192.168.1.0", 24, 9)],
                 bypass_mark: 0x21,
+                blocked_destinations: vec![
+                    "10.2.0.3".parse().unwrap(),
+                    "2a07:b944::2:3".parse().unwrap(),
+                ],
             },
         ] {
             let rendered = render_rules(&chain, &policy).expect("offline render");
@@ -827,6 +878,7 @@ mod tests {
             allow_dhcp_v4: false,
             lan_permits: Vec::new(),
             bypass_mark: 0,
+            blocked_destinations: Vec::new(),
         };
         let refusal = apply("lo", "lo", &policy, GenerationId(1), None)
             .expect_err("zero mark refuses before any netfilter work");
@@ -853,6 +905,7 @@ mod tests {
                 allow_dhcp_v4: false,
                 lan_permits: vec![LanPermit { dest, oif: 9 }],
                 bypass_mark: 0x21,
+                blocked_destinations: Vec::new(),
             };
             let refusal = apply("lo", "lo", &policy, GenerationId(1), None)
                 .expect_err("unusable prefix refuses");
