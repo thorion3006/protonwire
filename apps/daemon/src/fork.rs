@@ -57,15 +57,39 @@ impl AcceptsForkSelector for protonwire_protocol::ActiveConnection {
     }
 }
 
+/// A fork asked for by a connection other than the one the running
+/// fork answers: it runs once that fork finishes.
+type QueuedFork = Box<dyn FnOnce() + Send>;
+
 /// The single-flight fork worker and the account's reauthentication
 /// flag (shared by the connection lane, which requests forks, and the
 /// account surface, which reports the flag).
-#[derive(Default)]
 pub struct ForkBroker {
     source: RwLock<Option<Arc<dyn ForkSource>>>,
-    in_flight: AtomicBool,
+    /// The connection slot the running fork answers (its address), if
+    /// one runs. A request for the SAME slot joins it; a request for
+    /// another slot (a replacement connection) is queued, never
+    /// dropped: the running fork's selector goes only to its own slot.
+    in_flight: Mutex<Option<usize>>,
+    /// The latest queued request from another slot (taken under the
+    /// `in_flight` lock, so a request is never lost between them).
+    queued: Mutex<Option<QueuedFork>>,
     last_fork: Mutex<Option<Instant>>,
+    floor: Duration,
     reauthentication_required: AtomicBool,
+}
+
+impl Default for ForkBroker {
+    fn default() -> Self {
+        Self {
+            source: RwLock::new(None),
+            in_flight: Mutex::new(None),
+            queued: Mutex::new(None),
+            last_fork: Mutex::new(None),
+            floor: FORK_MIN_INTERVAL,
+            reauthentication_required: AtomicBool::new(false),
+        }
+    }
 }
 
 impl ForkBroker {
@@ -113,8 +137,8 @@ impl ForkBroker {
 
     /// Answers the engine's request for a selector: forks on a worker
     /// thread and hands the result to the connection in `slot`, if it
-    /// is still there. A request while a fork runs joins it (the
-    /// running fork answers the same connection).
+    /// is still there. A request for the same slot while a fork runs
+    /// joins it; a request for another slot runs after it.
     pub(crate) fn request<C: AcceptsForkSelector>(
         self: &Arc<Self>,
         slot: &Arc<Mutex<Option<C>>>,
@@ -126,8 +150,21 @@ impl ForkBroker {
             );
             return None;
         };
-        if self.in_flight.swap(true, Ordering::SeqCst) {
-            return None;
+        let key = Arc::as_ptr(slot).cast::<()>() as usize;
+        {
+            let mut in_flight = self.in_flight.lock().expect("fork flight lock");
+            match *in_flight {
+                Some(running) if running == key => return None,
+                Some(_) => {
+                    let broker = Arc::clone(self);
+                    let slot = Arc::clone(slot);
+                    *self.queued.lock().expect("fork queue lock") = Some(Box::new(move || {
+                        let _ = broker.request(&slot);
+                    }));
+                    return None;
+                }
+                None => *in_flight = Some(key),
+            }
         }
         let broker = Arc::clone(self);
         let slot = Arc::clone(slot);
@@ -169,7 +206,14 @@ impl ForkBroker {
                     tracing::warn!(%reason, "the API session fork failed; the engine will ask again");
                 }
             }
-            broker.in_flight.store(false, Ordering::SeqCst);
+            let queued = {
+                let mut in_flight = broker.in_flight.lock().expect("fork flight lock");
+                *in_flight = None;
+                broker.queued.lock().expect("fork queue lock").take()
+            };
+            if let Some(queued) = queued {
+                queued();
+            }
         }))
     }
 
@@ -177,8 +221,8 @@ impl ForkBroker {
         let last = *self.last_fork.lock().expect("fork floor lock");
         if let Some(last) = last {
             let since = last.elapsed();
-            if since < FORK_MIN_INTERVAL {
-                std::thread::sleep(FORK_MIN_INTERVAL - since);
+            if since < self.floor {
+                std::thread::sleep(self.floor - since);
             }
         }
     }
@@ -306,11 +350,68 @@ mod tests {
     }
 
     #[test]
-    fn a_request_while_a_fork_runs_joins_it() {
+    fn a_request_from_the_same_connection_joins_the_running_fork() {
         let broker = broker(vec![Ok(selector())]);
-        broker.in_flight.store(true, Ordering::SeqCst);
         let slot: Arc<Mutex<Option<Live>>> = Arc::new(Mutex::new(None));
+        *broker.in_flight.lock().unwrap() = Some(Arc::as_ptr(&slot).cast::<()>() as usize);
         assert!(broker.request(&slot).is_none(), "no second worker");
+        assert!(broker.queued.lock().unwrap().is_none(), "nothing queued");
+    }
+
+    /// A fork source that blocks until released (the running fork).
+    struct Gated {
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        forks: Mutex<usize>,
+    }
+
+    impl ForkSource for Gated {
+        fn fork(&self) -> Result<EngineForkSelector, ForkFailure> {
+            let first = {
+                let mut forks = self.forks.lock().unwrap();
+                *forks += 1;
+                *forks == 1
+            };
+            if first {
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            Ok(selector())
+        }
+    }
+
+    #[test]
+    fn a_replacement_connection_gets_its_own_fork_after_the_running_one() {
+        let (release, gate) = std::sync::mpsc::channel();
+        let source = Arc::new(Gated {
+            release: Mutex::new(gate),
+            forks: Mutex::new(0),
+        });
+        let broker = Arc::new(ForkBroker {
+            floor: Duration::ZERO,
+            ..ForkBroker::default()
+        });
+        broker.install(Arc::clone(&source) as Arc<dyn ForkSource>);
+        // The first connection asks, then retires mid-fork.
+        let old = Arc::new(Mutex::new(Some(Live(Arc::new(Recorder::default())))));
+        let running = broker.request(&old).expect("a fork starts");
+        old.lock().unwrap().take();
+        // Its replacement asks while that fork still runs.
+        let recorder = Arc::new(Recorder::default());
+        let replacement = Arc::new(Mutex::new(Some(Live(Arc::clone(&recorder)))));
+        assert!(
+            broker.request(&replacement).is_none(),
+            "queued, not started"
+        );
+        release.send(()).unwrap();
+        running.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *recorder.provided.lock().unwrap() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the replacement never got a selector"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*source.forks.lock().unwrap(), 2);
     }
 
     #[test]

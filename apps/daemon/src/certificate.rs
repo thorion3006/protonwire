@@ -18,6 +18,13 @@
 //! It first refreshes with the stored engine API session; only when
 //! none is usable does it fork the account session. One refresh runs at
 //! a time; concurrent callers join it.
+//!
+//! Every refresh is FENCED to the account session it started under. A
+//! logout or account switch calls [`CertificateWarmer::invalidate`]
+//! BEFORE the cache is cleared: it bumps the session epoch (waiting out
+//! any cache write in progress) and detaches the running flight, so the
+//! old worker's later writes are dropped, the new account never joins
+//! the old flight, and the old flight reports no certificate.
 
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
@@ -59,15 +66,75 @@ impl std::fmt::Display for CertificateFailure {
     }
 }
 
+/// The account session a refresh belongs to: the epoch it started
+/// under. A cache write holds the epoch's read lock across its check
+/// and the write, and [`CertificateWarmer::invalidate`] takes the write
+/// lock, so no stale write can land after an invalidation returns.
+#[derive(Clone)]
+pub struct Fence {
+    epoch: Arc<RwLock<u64>>,
+    expected: u64,
+}
+
+impl Fence {
+    /// Runs `write` only while the fence's session is still current.
+    /// Returns whether it ran.
+    pub fn write(&self, write: impl FnOnce()) -> bool {
+        let epoch = self.epoch.read().expect("certificate epoch lock");
+        if *epoch != self.expected {
+            return false;
+        }
+        write();
+        true
+    }
+
+    /// Whether the fence's session is still current.
+    pub fn current(&self) -> bool {
+        *self.epoch.read().expect("certificate epoch lock") == self.expected
+    }
+}
+
 /// The certificate operations over the connection's cache (production:
-/// protun's certificate manager over the persistence facade).
+/// protun's certificate manager over the persistence facade). Every
+/// cache write goes through `fence`.
 pub trait CertificateStore: Send + Sync {
     /// Whether no current certificate is stored for `user`.
     fn due(&self, user: &str) -> bool;
     /// Refreshes with the stored engine API session.
-    fn refresh_stored(&self, user: &str) -> CertificateOutcome;
+    fn refresh_stored(&self, user: &str, fence: &Fence) -> CertificateOutcome;
     /// Opens a new engine API session from `selector` and refreshes.
-    fn refresh_with(&self, user: &str, selector: &EngineForkSelector) -> CertificateOutcome;
+    fn refresh_with(
+        &self,
+        user: &str,
+        selector: &EngineForkSelector,
+        fence: &Fence,
+    ) -> CertificateOutcome;
+}
+
+/// The facade cache with its writes fenced to one account session (a
+/// stale refresh's reads see nothing either).
+struct FencedCache {
+    inner: protonwire_protocol::SharedFacadeCache,
+    fence: Fence,
+}
+
+impl protonwire_protocol::protun::api::connection::PersistentCache for FencedCache {
+    fn put(&self, key: protonwire_protocol::protun::api::connection::CacheKey, bytes: Vec<u8>) {
+        self.fence.write(|| self.inner.put(key, bytes));
+    }
+    fn get(&self, key: protonwire_protocol::protun::api::connection::CacheKey) -> Option<Vec<u8>> {
+        if self.fence.current() {
+            self.inner.get(key)
+        } else {
+            None
+        }
+    }
+    fn remove(&self, key: protonwire_protocol::protun::api::connection::CacheKey) {
+        self.fence.write(|| self.inner.remove(key));
+    }
+    fn clear_all(&self) {
+        self.fence.write(|| self.inner.clear_all());
+    }
 }
 
 /// The production store: protun's manager over the daemon's facade.
@@ -93,21 +160,44 @@ impl EngineCertificateStore {
             &self.facade,
         )))
     }
+
+    fn fenced(
+        &self,
+        fence: &Fence,
+    ) -> Box<dyn protonwire_protocol::protun::api::connection::PersistentCache> {
+        Box::new(FencedCache {
+            inner: protonwire_protocol::SharedFacadeCache(Arc::clone(&self.facade)),
+            fence: fence.clone(),
+        })
+    }
 }
 
 impl CertificateStore for EngineCertificateStore {
     fn due(&self, user: &str) -> bool {
         self.certificates.due(user, self.cache())
     }
-    fn refresh_stored(&self, user: &str) -> CertificateOutcome {
-        self.certificates.refresh_stored(user, self.cache())
+    fn refresh_stored(&self, user: &str, fence: &Fence) -> CertificateOutcome {
+        self.certificates.refresh_stored(user, self.fenced(fence))
     }
-    fn refresh_with(&self, user: &str, selector: &EngineForkSelector) -> CertificateOutcome {
-        self.certificates.refresh_with(user, self.cache(), selector)
+    fn refresh_with(
+        &self,
+        user: &str,
+        selector: &EngineForkSelector,
+        fence: &Fence,
+    ) -> CertificateOutcome {
+        self.certificates
+            .refresh_with(user, self.fenced(fence), selector)
     }
 }
 
-type Flight = Arc<(Mutex<Option<Result<(), CertificateFailure>>>, Condvar)>;
+/// One refresh: the epoch it runs under, and its result once done.
+struct FlightState {
+    epoch: u64,
+    result: Mutex<Option<Result<(), CertificateFailure>>>,
+    done: Condvar,
+}
+
+type Flight = Arc<FlightState>;
 
 /// The single-flight certificate refresher.
 pub struct CertificateWarmer {
@@ -115,6 +205,8 @@ pub struct CertificateWarmer {
     forks: Arc<ForkBroker>,
     account: Mutex<Option<String>>,
     flight: Mutex<Option<Flight>>,
+    /// The account-session epoch (see [`Fence`]).
+    epoch: Arc<RwLock<u64>>,
 }
 
 impl CertificateWarmer {
@@ -126,6 +218,7 @@ impl CertificateWarmer {
             forks,
             account: Mutex::new(None),
             flight: Mutex::new(None),
+            epoch: Arc::new(RwLock::new(0)),
         }
     }
 
@@ -134,9 +227,25 @@ impl CertificateWarmer {
         *self.store.write().expect("certificate store lock") = Some(store);
     }
 
+    /// Ends the current account session's refreshes: bumps the epoch
+    /// (returning only once no fenced cache write is in progress) and
+    /// detaches the running flight. Call it BEFORE clearing the
+    /// engine's cache on a logout or account switch.
+    pub fn invalidate(&self) {
+        // The account first: a start() racing this sees either the
+        // old account with the old epoch (its flight is detached below
+        // and its writes are fenced) or no account.
+        *self.account.lock().expect("certificate account lock") = None;
+        let mut slot = self.flight.lock().expect("certificate flight slot lock");
+        *self.epoch.write().expect("certificate epoch lock") += 1;
+        *slot = None;
+    }
+
     /// The account session changed: `account` is the new account (None
-    /// after a logout). A logged-in account warms in the background.
+    /// after a logout). Invalidates the old session's refreshes; a
+    /// logged-in account warms in the background.
     pub fn session_changed(self: &Arc<Self>, account: Option<String>) {
+        self.invalidate();
         *self.account.lock().expect("certificate account lock") = account.clone();
         if account.is_some() {
             let _ = self.start();
@@ -174,15 +283,15 @@ impl CertificateWarmer {
         let Some(flight) = self.start() else {
             return Err(CertificateFailure::NotLoggedIn);
         };
-        let (result, done) = &*flight;
-        let guard = result.lock().expect("certificate flight lock");
-        let (guard, _) = done
+        let guard = flight.result.lock().expect("certificate flight lock");
+        let (guard, _) = flight
+            .done
             .wait_timeout_while(guard, wait, |outcome| outcome.is_none())
             .expect("certificate flight wait");
         guard.clone().unwrap_or(Err(CertificateFailure::Pending))
     }
 
-    /// Starts a refresh, or joins the running one.
+    /// Starts a refresh, or joins the running one of the SAME session.
     fn start(self: &Arc<Self>) -> Option<Flight> {
         let store = self.store.read().expect("certificate store lock").clone()?;
         let account = self
@@ -191,26 +300,55 @@ impl CertificateWarmer {
             .expect("certificate account lock")
             .clone()?;
         let mut slot = self.flight.lock().expect("certificate flight slot lock");
-        if let Some(flight) = slot.as_ref() {
+        // Read under the slot lock: invalidate() bumps the epoch and
+        // detaches the flight under it, so the two always agree.
+        let epoch = *self.epoch.read().expect("certificate epoch lock");
+        if let Some(flight) = slot.as_ref().filter(|flight| flight.epoch == epoch) {
             return Some(Arc::clone(flight));
         }
-        let flight: Flight = Arc::new((Mutex::new(None), Condvar::new()));
+        let flight: Flight = Arc::new(FlightState {
+            epoch,
+            result: Mutex::new(None),
+            done: Condvar::new(),
+        });
         *slot = Some(Arc::clone(&flight));
         drop(slot);
+        let fence = Fence {
+            epoch: Arc::clone(&self.epoch),
+            expected: epoch,
+        };
         let warmer = Arc::clone(self);
         let worker_flight = Arc::clone(&flight);
         std::thread::spawn(move || {
-            let outcome = warmer.refresh(store.as_ref(), &account);
+            let mut outcome = warmer.refresh(store.as_ref(), &account, &fence);
+            if outcome.is_ok() && !fence.current() {
+                // The session changed mid-refresh: whatever it fetched
+                // was dropped by the fence.
+                outcome = Err(CertificateFailure::Failed(
+                    "the account session changed during the fetch".to_owned(),
+                ));
+            }
             match &outcome {
                 Ok(()) => tracing::info!("the VPN certificate is stored"),
                 Err(failure) => tracing::warn!(%failure, "the VPN certificate is not stored"),
             }
-            // The slot clears BEFORE the result publishes: a caller
-            // woken by it that asks again starts a fresh refresh.
-            *warmer.flight.lock().expect("certificate flight slot lock") = None;
-            let (result, done) = &*worker_flight;
-            *result.lock().expect("certificate flight lock") = Some(outcome);
-            done.notify_all();
+            // The slot clears (if it still holds THIS flight) BEFORE the
+            // result publishes: a caller woken by it that asks again
+            // starts a fresh refresh.
+            {
+                let mut slot = warmer.flight.lock().expect("certificate flight slot lock");
+                if slot
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &worker_flight))
+                {
+                    *slot = None;
+                }
+            }
+            *worker_flight
+                .result
+                .lock()
+                .expect("certificate flight lock") = Some(outcome);
+            worker_flight.done.notify_all();
         });
         Some(flight)
     }
@@ -219,11 +357,12 @@ impl CertificateWarmer {
         &self,
         store: &dyn CertificateStore,
         account: &str,
+        fence: &Fence,
     ) -> Result<(), CertificateFailure> {
         if !store.due(account) {
             return Ok(());
         }
-        match store.refresh_stored(account) {
+        match store.refresh_stored(account, fence) {
             CertificateOutcome::Stored | CertificateOutcome::Deferred => return Ok(()),
             CertificateOutcome::SessionNeeded => {}
             // A stored session that failed for another reason may still
@@ -234,7 +373,7 @@ impl CertificateWarmer {
             ForkFailure::ReauthenticationRequired => CertificateFailure::ReauthenticationRequired,
             ForkFailure::Failed(reason) => CertificateFailure::Failed(reason),
         })?;
-        match store.refresh_with(account, &selector) {
+        match store.refresh_with(account, &selector, fence) {
             CertificateOutcome::Stored | CertificateOutcome::Deferred => Ok(()),
             CertificateOutcome::SessionNeeded => Err(CertificateFailure::Failed(
                 "the API rejected the forked session".to_owned(),
@@ -262,21 +401,115 @@ mod tests {
         fn due(&self, _user: &str) -> bool {
             !self.stored.load(Ordering::SeqCst)
         }
-        fn refresh_stored(&self, _user: &str) -> CertificateOutcome {
+        fn refresh_stored(&self, _user: &str, fence: &Fence) -> CertificateOutcome {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
             if self.session.load(Ordering::SeqCst) {
-                self.stored.store(true, Ordering::SeqCst);
+                fence.write(|| self.stored.store(true, Ordering::SeqCst));
                 CertificateOutcome::Stored
             } else {
                 CertificateOutcome::SessionNeeded
             }
         }
-        fn refresh_with(&self, _user: &str, _selector: &EngineForkSelector) -> CertificateOutcome {
+        fn refresh_with(
+            &self,
+            _user: &str,
+            _selector: &EngineForkSelector,
+            fence: &Fence,
+        ) -> CertificateOutcome {
             self.fed.fetch_add(1, Ordering::SeqCst);
-            self.session.store(true, Ordering::SeqCst);
-            self.stored.store(true, Ordering::SeqCst);
+            fence.write(|| {
+                self.session.store(true, Ordering::SeqCst);
+                self.stored.store(true, Ordering::SeqCst);
+            });
             CertificateOutcome::Stored
         }
+    }
+
+    /// A store whose fork-fed refresh blocks until released, then
+    /// writes through the fence (the old account's slow refresh).
+    struct SlowStore {
+        inner: FakeStore,
+        entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl CertificateStore for SlowStore {
+        fn due(&self, user: &str) -> bool {
+            self.inner.due(user)
+        }
+        fn refresh_stored(&self, user: &str, fence: &Fence) -> CertificateOutcome {
+            self.inner.refresh_stored(user, fence)
+        }
+        fn refresh_with(
+            &self,
+            user: &str,
+            selector: &EngineForkSelector,
+            fence: &Fence,
+        ) -> CertificateOutcome {
+            if let Some(entered) = self.entered.lock().unwrap().take() {
+                entered.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            self.inner.refresh_with(user, selector, fence)
+        }
+    }
+
+    #[test]
+    fn an_account_change_fences_the_old_refresh_and_starts_a_new_one() {
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let store = Arc::new(SlowStore {
+            inner: FakeStore::default(),
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+        });
+        let broker = Arc::new(ForkBroker::default());
+        broker.install(Arc::new(Forks(Ok(()))));
+        let warmer = Arc::new(CertificateWarmer::new(broker));
+        warmer.install(Arc::clone(&store) as Arc<dyn CertificateStore>);
+        *warmer.account.lock().unwrap() = Some("alice".into());
+        let old = warmer.start().expect("alice's refresh starts");
+        entered.recv().unwrap();
+        // Logout/switch: invalidate before the cache is cleared.
+        warmer.invalidate();
+        *warmer.account.lock().unwrap() = Some("bob".into());
+        let new = warmer.start().expect("bob's refresh starts");
+        assert!(!Arc::ptr_eq(&old, &new), "bob must not join alice's flight");
+        // Alice's worker finishes AFTER the invalidation: its writes
+        // are dropped and its flight reports no certificate.
+        release.send(()).unwrap();
+        let guard = old.result.lock().unwrap();
+        let (guard, _) = old
+            .done
+            .wait_timeout_while(guard, WAIT, |outcome| outcome.is_none())
+            .unwrap();
+        assert!(
+            matches!(guard.clone(), Some(Err(CertificateFailure::Failed(_)))),
+            "{:?}",
+            *guard
+        );
+        drop(guard);
+        // Bob's own flight stores his certificate.
+        let guard = new.result.lock().unwrap();
+        let (guard, _) = new
+            .done
+            .wait_timeout_while(guard, WAIT, |outcome| outcome.is_none())
+            .unwrap();
+        assert_eq!(guard.clone(), Some(Ok(())));
+    }
+
+    #[test]
+    fn a_stale_fence_drops_the_write() {
+        let epoch = Arc::new(RwLock::new(0));
+        let fence = Fence {
+            epoch: Arc::clone(&epoch),
+            expected: 0,
+        };
+        assert!(fence.write(|| {}));
+        *epoch.write().unwrap() += 1;
+        let mut wrote = false;
+        assert!(!fence.write(|| wrote = true));
+        assert!(!wrote && !fence.current());
     }
 
     struct Forks(Result<(), ForkFailure>);
