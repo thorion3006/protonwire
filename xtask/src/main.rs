@@ -1,8 +1,8 @@
-//! `cargo xtask` — validation and code-generation tooling for the ProtonWire
+//! `cargo xtask` — validation and code-generation tooling for the Veilport
 //! monorepo.
 //!
 //! Subcommands enforce the repository contracts described in
-//! `docs/PRD-proton-wire.md`: the official-parity capability manifest (T-19),
+//! `docs/PRD-veilport.md`: the official-parity capability manifest (T-19),
 //! the connection-groups catalog, the vendored UN M49 snapshot, the monorepo
 //! dependency rules (T-23 / NFR-39), and the generated frontend JSON Schemas.
 //!
@@ -34,7 +34,7 @@ subcommands:
   m49-verify             verify resources/geo/un-m49.csv against docs/connection-groups.yaml
   groups-gen [--check]   regenerate (or check) crates/core/src/groups/registry.rs (FR-23I)
   dep-graph              enforce monorepo dependency rules (forbidden edges, lockfiles, wildcards)
-  schema-gen [--check]   regenerate (or check) JSON Schemas from protonwire-frontend-api
+  schema-gen [--check]   regenerate (or check) JSON Schemas from veilport-frontend-api
   license-scan           license inventory: unlicensed-baseline drift + GPL-3 compatibility (NFR-35)
   release-guard          distribution gate: re-runs the live license scan, then requires the clearance marker
   sbom                   SBOM generation (stub; lands in Milestone 8)

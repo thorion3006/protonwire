@@ -16,7 +16,7 @@
 //!   floor.
 //! * **Rollback guard (T-26/FR-13H):** all deadlines are absolute wall
 //!   times persisted beside a *wall high-water mark* (see
-//!   [`protonwire_store::deadlines`]). The effective "now" is clamped
+//!   [`veilport_store::deadlines`]). The effective "now" is clamped
 //!   to the high-water mark, so a wall clock that jumps backward cannot
 //!   make any persisted deadline look already-due — no
 //!   immediate-refetch storm, across restarts as well, because the
@@ -33,8 +33,8 @@
 //! ## The fetch seam (architecture note)
 //!
 //! Core must not depend on a transport ([ADR-0001], this crate's own
-//! module docs), and `protonwire-api` already depends on
-//! `protonwire-core`, so the scheduler consumes the S6 adapter surface
+//! module docs), and `veilport-api` already depends on
+//! `veilport-core`, so the scheduler consumes the S6 adapter surface
 //! through [`CatalogFetch`] — a mirror of `CatalogApi::fetch(etag) ->
 //! Changed{etag,body}|NotModified` whose failure side carries the
 //! rate-limit classification. The daemon bridges `&dyn CatalogApi`
@@ -46,12 +46,12 @@
 
 use std::path::Path;
 
-use protonwire_frontend_api::ConfirmationRequirement;
-use protonwire_store::catalog::{
+use veilport_frontend_api::ConfirmationRequirement;
+use veilport_store::catalog::{
     CATALOG_CACHE_SCHEMA_VERSION as CACHE_SCHEMA_VERSION, CachedCatalog, CatalogDocument,
 };
-use protonwire_store::config::MetadataCacheSection;
-use protonwire_store::deadlines::IntervalSource;
+use veilport_store::config::MetadataCacheSection;
+use veilport_store::deadlines::IntervalSource;
 
 /// The hard product floor on the automatic catalog-refresh interval:
 /// three hours (FR-12). Every shorter configured value — config,
@@ -84,10 +84,10 @@ pub enum SchedulerError {
     Config(String),
     /// The persisted deadlines could not be loaded or written.
     #[error("deadline store failure: {0}")]
-    Deadlines(#[from] protonwire_store::deadlines::DeadlineStoreError),
+    Deadlines(#[from] veilport_store::deadlines::DeadlineStoreError),
     /// The catalog cache could not be loaded or written.
     #[error("catalog cache failure: {0}")]
-    CatalogCache(#[from] protonwire_store::catalog::CatalogCacheError),
+    CatalogCache(#[from] veilport_store::catalog::CatalogCacheError),
 }
 
 /// Validated scheduler policy derived from configuration (T-25).
@@ -551,7 +551,7 @@ struct RollbackTracker {
 
 #[derive(Debug, Default)]
 struct Inner {
-    persisted: protonwire_store::deadlines::SchedulerDeadlines,
+    persisted: veilport_store::deadlines::SchedulerDeadlines,
     etag: Option<String>,
     generation: u64,
     in_flight: Option<u64>,
@@ -600,8 +600,8 @@ impl Default for MintSource {
 /// The wired catalog cache and its current document.
 #[derive(Debug, Clone)]
 struct CacheState {
-    cache: protonwire_store::catalog::CatalogCache,
-    current: Option<protonwire_store::catalog::CachedCatalog>,
+    cache: veilport_store::catalog::CatalogCache,
+    current: Option<veilport_store::catalog::CachedCatalog>,
 }
 
 /// Which door a refresh came through (separate counters, FR-13I). The
@@ -629,7 +629,7 @@ pub struct Scheduler {
     config: SchedulerConfig,
     clock: std::sync::Arc<dyn Clock>,
     fetch: CatalogFetch,
-    store: protonwire_store::deadlines::DeadlineStore,
+    store: veilport_store::deadlines::DeadlineStore,
     inner: std::sync::Mutex<Inner>,
     cv: std::sync::Condvar,
 }
@@ -643,8 +643,8 @@ impl Scheduler {
         config: SchedulerConfig,
         clock: std::sync::Arc<dyn Clock>,
         fetch: CatalogFetch,
-        store: protonwire_store::deadlines::DeadlineStore,
-        persisted: protonwire_store::deadlines::SchedulerDeadlines,
+        store: veilport_store::deadlines::DeadlineStore,
+        persisted: veilport_store::deadlines::SchedulerDeadlines,
         etag: Option<String>,
     ) -> Self {
         Self::new_with_cache(config, clock, fetch, store, persisted, etag, None)
@@ -657,8 +657,8 @@ impl Scheduler {
         config: SchedulerConfig,
         clock: std::sync::Arc<dyn Clock>,
         fetch: CatalogFetch,
-        store: protonwire_store::deadlines::DeadlineStore,
-        persisted: protonwire_store::deadlines::SchedulerDeadlines,
+        store: veilport_store::deadlines::DeadlineStore,
+        persisted: veilport_store::deadlines::SchedulerDeadlines,
         etag: Option<String>,
         cache: Option<CacheState>,
     ) -> Self {
@@ -696,7 +696,7 @@ impl Scheduler {
         config: SchedulerConfig,
         clock: std::sync::Arc<dyn Clock>,
         fetch: CatalogFetch,
-        paths: &protonwire_store::paths::ConfigPaths,
+        paths: &veilport_store::paths::ConfigPaths,
     ) -> Result<Self, SchedulerError> {
         Self::production_with_trust_root(config, clock, fetch, paths, Path::new("/"))
     }
@@ -717,13 +717,13 @@ impl Scheduler {
         config: SchedulerConfig,
         clock: std::sync::Arc<dyn Clock>,
         fetch: CatalogFetch,
-        paths: &protonwire_store::paths::ConfigPaths,
+        paths: &veilport_store::paths::ConfigPaths,
         trust_root: &Path,
     ) -> Result<Self, SchedulerError> {
         let store =
-            protonwire_store::deadlines::DeadlineStore::new(paths.cache_dir.join("deadlines.json"));
+            veilport_store::deadlines::DeadlineStore::new(paths.cache_dir.join("deadlines.json"));
         let cache =
-            protonwire_store::catalog::CatalogCache::new(paths.cache_dir.join("servers.json"));
+            veilport_store::catalog::CatalogCache::new(paths.cache_dir.join("servers.json"));
         let persisted = store.load_strict(trust_root)?.unwrap_or_default();
         let current = cache.load_strict(trust_root)?;
         let etag = current.as_ref().and_then(|doc| doc.etag.clone());
@@ -747,7 +747,7 @@ impl Scheduler {
     /// survivable window: re-deriving it at construction can only push
     /// eligibility further out, never shorten a greater surviving
     /// deadline.
-    fn rederive_crash_pacing(persisted: &mut protonwire_store::deadlines::SchedulerDeadlines) {
+    fn rederive_crash_pacing(persisted: &mut veilport_store::deadlines::SchedulerDeadlines) {
         let Some(last_request) = persisted.last_request_unix else {
             return; // never fetched: the FR-13F bootstrap stays due
         };
@@ -760,7 +760,7 @@ impl Scheduler {
 
     /// A snapshot of the persisted deadlines (restart-survival tests,
     /// FR-123 status fields).
-    pub fn persisted(&self) -> protonwire_store::deadlines::SchedulerDeadlines {
+    pub fn persisted(&self) -> veilport_store::deadlines::SchedulerDeadlines {
         self.inner.lock().expect("scheduler lock").persisted.clone()
     }
 
@@ -1784,8 +1784,8 @@ mod runtime_tests {
     use std::sync::mpsc;
 
     use super::*;
-    use protonwire_store::deadlines::{DeadlineStore, SchedulerDeadlines};
     use testkit::ScenarioRng;
+    use veilport_store::deadlines::{DeadlineStore, SchedulerDeadlines};
 
     const T0: u64 = 1_771_000_000;
     /// The default jitter ceiling used across the suite (10 min, the
@@ -2936,10 +2936,10 @@ mod runtime_tests {
 
     use std::os::unix::fs::PermissionsExt as _;
 
-    use protonwire_store::catalog::{
+    use veilport_store::catalog::{
         CATALOG_CACHE_SCHEMA_VERSION as CACHE_SCHEMA, CachedCatalog, CatalogCache,
     };
-    use protonwire_store::paths::ConfigPaths;
+    use veilport_store::paths::ConfigPaths;
 
     /// A minimal body that parses against the live catalog model.
     const VALID_BODY: &str = r#"{"Code":1000,"StatusID":"t","LogicalServers":[]}"#;
@@ -3397,7 +3397,7 @@ mod runtime_tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ConfigPaths::rooted(dir.path());
         std::fs::create_dir_all(&paths.cache_dir).unwrap();
-        DeadlineStore::new(dir.path().join("var/cache/protonwire/deadlines.json"))
+        DeadlineStore::new(dir.path().join("var/cache/veilport/deadlines.json"))
             .save(&SchedulerDeadlines {
                 last_request_unix: Some(T0),
                 last_success_unix: Some(T0),
@@ -3407,10 +3407,10 @@ mod runtime_tests {
                 ..SchedulerDeadlines::default()
             })
             .unwrap();
-        CatalogCache::new(dir.path().join("var/cache/protonwire/servers.json"))
+        CatalogCache::new(dir.path().join("var/cache/veilport/servers.json"))
             .store(&stored_doc(Some("\"rev-9\""), T0, VALID_BODY))
             .unwrap();
-        let root_owned = std::fs::metadata(dir.path().join("var/cache/protonwire/servers.json"))
+        let root_owned = std::fs::metadata(dir.path().join("var/cache/veilport/servers.json"))
             .map(|m| m.uid() == 0 && m.gid() == 0)
             .unwrap_or(false);
         if !root_owned {
@@ -3483,9 +3483,9 @@ mod runtime_tests {
         assert!(
             matches!(
                 &err,
-                SchedulerError::Deadlines(
-                    protonwire_store::deadlines::DeadlineStoreError::FsTrust(_)
-                )
+                SchedulerError::Deadlines(veilport_store::deadlines::DeadlineStoreError::FsTrust(
+                    _
+                ))
             ),
             "{err}"
         );
@@ -3546,9 +3546,9 @@ mod runtime_tests {
         assert!(
             matches!(
                 &err,
-                SchedulerError::CatalogCache(
-                    protonwire_store::catalog::CatalogCacheError::FsTrust(_)
-                )
+                SchedulerError::CatalogCache(veilport_store::catalog::CatalogCacheError::FsTrust(
+                    _
+                ))
             ),
             "{err}"
         );

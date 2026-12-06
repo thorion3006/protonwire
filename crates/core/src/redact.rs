@@ -368,13 +368,13 @@ const MODULE_CAPS: [(&str, Level); 9] = [
 /// levels its previous WARN cap deliberately kept — and the WARN path
 /// fires at the DEFAULT production level on the routine token-expiry
 /// cycle. Diagnostics lost here are compensated adapter-side: redacted,
-/// protonwire-owned events where the typed `AuthErr` surfaces.
+/// veilport-owned events where the typed `AuthErr` surfaces.
 const MODULE_DROP_ALL: [&str; 1] = ["muon::common::auth"];
 
 /// Release blanket (FR-121): targets outside this repository's own
-/// crates (`protonwire*`) are capped at DEBUG — dependency `trace` is
+/// crates (`veilport*`) are capped at DEBUG — dependency `trace` is
 /// off entirely in release builds.
-const OWN_TARGET_PREFIX: &str = "protonwire";
+const OWN_TARGET_PREFIX: &str = "veilport";
 const DEPENDENCY_RELEASE_CAP: Level = Level::DEBUG;
 
 impl SecretSuppressFilter {
@@ -525,7 +525,7 @@ pub fn peer_secret(value: impl Into<String>) -> PeerSecret {
 }
 
 /// THE production boundary seam (S5b, FR-7C): every credential value
-/// read by `protonwire_store::credential_input` enters guarded storage
+/// read by `veilport_store::credential_input` enters guarded storage
 /// through this impl. The trait lives in store, the guarded type here —
 /// core is the one crate where both are visible without a dependency
 /// cycle. Proven by `boundary_seam_tests` in THIS crate's test build
@@ -536,7 +536,7 @@ pub fn peer_secret(value: impl Into<String>) -> PeerSecret {
 /// test-only dev edge, which cargo's dev-cycle handling made unable to
 /// see this impl — two store instances; the lesson is recorded in the
 /// credential_input module doc.)
-impl protonwire_store::credential_input::SecretBoundary for PeerSecret {
+impl veilport_store::credential_input::SecretBoundary for PeerSecret {
     fn ingress(value: String) -> Self {
         peer_secret(value)
     }
@@ -1168,7 +1168,7 @@ mod suppression_policy_tests {
         // muon modules NOT in the table keep info (doh diagnostics).
         assert!(f.allows("muon::doh", &Level::INFO));
         // Own crates keep everything.
-        assert!(f.allows("protonwire_core::state", &Level::TRACE));
+        assert!(f.allows("veilport_core::state", &Level::TRACE));
     }
 
     /// FR-7P/FR-121: in release builds dependency `trace` is off
@@ -1184,7 +1184,7 @@ mod suppression_policy_tests {
         // Trace off, debug stays.
         assert!(release.allows("protun::tunnel", &Level::DEBUG));
         // Own crates are exempt from the blanket.
-        assert!(release.allows("protonwire_core::state", &Level::TRACE));
+        assert!(release.allows("veilport_core::state", &Level::TRACE));
         // Debug builds: the blanket is inert outside MODULE_CAPS.
         let debug_build = SecretSuppressFilter::for_build(false);
         assert!(debug_build.allows("protun::tunnel", &Level::TRACE));
@@ -1254,7 +1254,7 @@ mod canary_suite_tests {
         }
         fn emit(&self, c: &Canaries) {
             tracing::event!(
-                target: "protonwire_core::redact",
+                target: "veilport_core::redact",
                 tracing::Level::INFO,
                 "control leak: {}", c.token
             );
@@ -1275,7 +1275,7 @@ mod canary_suite_tests {
 
 /// The production boundary seam's proof (S5b): the `SecretBoundary`
 /// impl below is THE ingress every credential value from
-/// `protonwire_store::credential_input` crosses. Proven HERE — core's
+/// `veilport_store::credential_input` crosses. Proven HERE — core's
 /// build sees store exactly once, the way the daemon's acyclic build
 /// resolves the impl; store's own dev-cycle double-build cannot see it
 /// (its test-only edge built two store instances — recorded in the
@@ -1283,7 +1283,7 @@ mod canary_suite_tests {
 #[cfg(test)]
 mod boundary_seam_tests {
     use super::{PeerSecret, peer_secret, register_secret, scrub};
-    use protonwire_store::credential_input::SecretBoundary;
+    use veilport_store::credential_input::SecretBoundary;
 
     #[test]
     fn the_production_impl_round_trips_and_renders_redacted() {

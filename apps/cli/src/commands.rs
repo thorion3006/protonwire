@@ -4,8 +4,8 @@ use std::io::IsTerminal as _;
 use std::path::Path;
 
 use clap::Subcommand;
-use protonwire_client::ClientError;
-use protonwire_frontend_api::{
+use veilport_client::ClientError;
+use veilport_frontend_api::{
     AgentFeatures, DaemonState, NatMode, NetshieldLevel, PhysicalCountrySource, RpcError,
     RpcErrorCode, SelectionFeature, SelectionModifiers, SelectionProtocol,
 };
@@ -175,7 +175,7 @@ pub enum Command {
         sub: Option<GroupSub>,
     },
     /// Resolve a target without connecting (Milestone 3, PRD §7.3:
-    /// `protonwire select fastest --dry-run --json`) — a pure read of
+    /// `veilport select fastest --dry-run --json`) — a pure read of
     /// the daemon's selection surface; never establishes a tunnel.
     Select {
         /// Target words, as on `connect` (fastest | country GB |
@@ -271,7 +271,7 @@ pub enum Command {
     },
 }
 
-/// `protonwire credentials` subcommands (PRD 9.6).
+/// `veilport credentials` subcommands (PRD 9.6).
 #[derive(Debug, Subcommand)]
 pub enum CredentialsSub {
     /// Show credential storage status.
@@ -292,7 +292,7 @@ pub enum CredentialsSub {
     ForgetPassword,
 }
 
-/// `protonwire servers` subcommands (PRD 9.4 manual refresh examples).
+/// `veilport servers` subcommands (PRD 9.4 manual refresh examples).
 #[derive(Debug, Subcommand)]
 pub enum ServersSub {
     /// Force a catalog refresh (warned + confirmed; Milestone 2).
@@ -304,13 +304,13 @@ pub enum ServersSub {
     },
 }
 
-/// `protonwire group` subcommands (PRD §7.3B examples).
+/// `veilport group` subcommands (PRD §7.3B examples).
 #[derive(Debug, Subcommand)]
 pub enum GroupSub {
     /// List the built-in connection groups with availability
     /// (FR-23S/U). No network request (FR-23R).
     List {
-        /// Filter by origin (proton|protonwire).
+        /// Filter by origin (proton|veilport).
         #[arg(long)]
         origin: Option<String>,
         /// Machine-readable output: the typed catalog verbatim.
@@ -327,7 +327,7 @@ pub enum GroupSub {
     },
 }
 
-/// `protonwire daemon` subcommands.
+/// `veilport daemon` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum DaemonSub {
     /// Start the daemon (managed by systemd; development runs the binary).
@@ -338,7 +338,7 @@ pub enum DaemonSub {
     Status,
 }
 
-/// `protonwire features` subcommands (M6 S4).
+/// `veilport features` subcommands (M6 S4).
 #[derive(Debug, Subcommand)]
 pub enum FeaturesSub {
     /// Change the ACTIVE connection's features without reconnecting.
@@ -361,7 +361,7 @@ pub enum FeaturesSub {
     },
 }
 
-/// `protonwire port` subcommands (M6 3b, FR-92/93).
+/// `veilport port` subcommands (M6 3b, FR-92/93).
 #[derive(Debug, Subcommand)]
 pub enum PortSub {
     /// Show the forwarded port (exit 12 when none is assigned).
@@ -381,7 +381,7 @@ pub enum PortSub {
     },
 }
 
-/// `protonwire debug` subcommands (PRD 7.16 examples).
+/// `veilport debug` subcommands (PRD 7.16 examples).
 #[derive(Debug, Subcommand)]
 pub enum DebugSub {
     /// Watch daemon events.
@@ -520,7 +520,7 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
             )?;
             let mut client = connect(socket)?;
             client.update_features(modifiers)?;
-            println!("features updated; `protonwire status` shows what the server applied");
+            println!("features updated; `veilport status` shows what the server applied");
             Ok(())
         }
         Command::Disconnect => {
@@ -605,14 +605,14 @@ fn planned_refusal(command: &Command) -> RunResult {
     )))
 }
 
-/// `protonwire servers [refresh --yes]` — the cached catalog, and the
+/// `veilport servers [refresh --yes]` — the cached catalog, and the
 /// manual refresh with its warned+confirmed ceremony (FR-11/FR-13I).
 fn servers_command(socket: Option<&Path>, sub: &Option<ServersSub>, no_input: bool) -> RunResult {
-    use protonwire_frontend_api::{ConfirmationRequirement, RpcErrorCode};
+    use veilport_frontend_api::{ConfirmationRequirement, RpcErrorCode};
     let mut client = connect(socket)?;
     match sub {
         None => {
-            let protonwire_client::ServersSnapshot {
+            let veilport_client::ServersSnapshot {
                 etag,
                 fetched_unix,
                 body,
@@ -674,8 +674,8 @@ fn servers_command(socket: Option<&Path>, sub: &Option<ServersSub>, no_input: bo
 /// failed) renders AND returns a typed error — scripts must distinguish
 /// a refreshed catalog from an unsuccessful attempt by exit code
 /// (Codex PR#4 round 3).
-fn refresh_report_result(report: &protonwire_frontend_api::ServersRefreshReport) -> RunResult {
-    use protonwire_frontend_api::ServersRefreshOutcome;
+fn refresh_report_result(report: &veilport_frontend_api::ServersRefreshReport) -> RunResult {
+    use veilport_frontend_api::ServersRefreshOutcome;
     print_refresh_report(report);
     match &report.outcome {
         ServersRefreshOutcome::Changed { .. } | ServersRefreshOutcome::NotModified => Ok(()),
@@ -691,8 +691,8 @@ fn refresh_report_result(report: &protonwire_frontend_api::ServersRefreshReport)
     }
 }
 
-fn print_refresh_report(report: &protonwire_frontend_api::ServersRefreshReport) {
-    use protonwire_frontend_api::ServersRefreshOutcome;
+fn print_refresh_report(report: &veilport_frontend_api::ServersRefreshReport) {
+    use veilport_frontend_api::ServersRefreshOutcome;
     match &report.outcome {
         ServersRefreshOutcome::Changed { etag } => println!(
             "Refreshed:          new revision ({})",
@@ -714,7 +714,7 @@ fn print_refresh_report(report: &protonwire_frontend_api::ServersRefreshReport) 
     println!("Next eligible:      {}", report.next_eligible_unix);
 }
 
-/// `protonwire account [--json]` — the FR-7H snapshot, human-rendered
+/// `veilport account [--json]` — the FR-7H snapshot, human-rendered
 /// or serialized verbatim (the automation contract: `--json` prints
 /// the TYPED document, never a human rendering re-parsed).
 fn account_command(socket: Option<&Path>, json: bool) -> RunResult {
@@ -767,7 +767,7 @@ fn account_command(socket: Option<&Path>, json: bool) -> RunResult {
     Ok(())
 }
 
-/// `protonwire credentials` (status view): the credential facts of the
+/// `veilport credentials` (status view): the credential facts of the
 /// FR-7H snapshot.
 fn credentials_status(socket: Option<&Path>) -> RunResult {
     account_command(socket, false)
@@ -846,8 +846,8 @@ fn parse_modifiers(
     netshield: Option<&str>,
     nat: Option<&str>,
     vpn_accelerator: Option<&str>,
-) -> Result<protonwire_frontend_api::ConnectModifiers, ClientError> {
-    Ok(protonwire_frontend_api::ConnectModifiers {
+) -> Result<veilport_frontend_api::ConnectModifiers, ClientError> {
+    Ok(veilport_frontend_api::ConnectModifiers {
         netshield: netshield.map(parse_netshield).transpose()?,
         nat: nat.map(parse_nat).transpose()?,
         vpn_accelerator: vpn_accelerator
@@ -875,13 +875,13 @@ fn parse_nat(value: &str) -> Result<NatMode, ClientError> {
     }
 }
 
-/// `protonwire select <target> [modifiers]` and `connect --dry-run`:
+/// `veilport select <target> [modifiers]` and `connect --dry-run`:
 /// the pure read of the daemon's selection surface (never a tunnel).
 /// `--json` prints the TYPED FR-23T document verbatim (the automation
 /// contract — a human rendering is never re-parsed).
 fn select_command(
     socket: Option<&Path>,
-    target: protonwire_frontend_api::ConnectTarget,
+    target: veilport_frontend_api::ConnectTarget,
     modifiers: SelectionModifiers,
     json: bool,
 ) -> RunResult {
@@ -902,7 +902,7 @@ fn select_command(
 /// terminal user needs (policy + provenance, group identity, the
 /// physical-country composition, and where every other candidate
 /// went).
-fn print_selection_human(result: &protonwire_frontend_api::SelectionResult) {
+fn print_selection_human(result: &veilport_frontend_api::SelectionResult) {
     println!(
         "Selected:           {} ({}, tier {})",
         result.winner.name, result.winner.exit_country, result.winner.tier
@@ -971,12 +971,12 @@ fn print_selection_human(result: &protonwire_frontend_api::SelectionResult) {
     }
 }
 
-/// `protonwire group [list|show]` (FR-23U): the registry-served
+/// `veilport group [list|show]` (FR-23U): the registry-served
 /// catalog with availability (FR-23S), or one group's definition.
 fn group_command(socket: Option<&Path>, sub: &Option<GroupSub>) -> RunResult {
     let mut client = connect(socket)?;
     match sub {
-        // The bare `protonwire group` is the list (PRD 9.1).
+        // The bare `veilport group` is the list (PRD 9.1).
         None | Some(GroupSub::List { .. }) => {
             let (origin, json) = match sub {
                 Some(GroupSub::List { origin, json }) => (origin.clone(), *json),
@@ -1072,7 +1072,7 @@ fn group_command(socket: Option<&Path>, sub: &Option<GroupSub>) -> RunResult {
 
 /// The availability rendering the list and show surfaces share
 /// (`available`, or `unavailable` with the FR-23S reason token).
-fn availability_line(availability: &protonwire_frontend_api::GroupAvailability) -> String {
+fn availability_line(availability: &veilport_frontend_api::GroupAvailability) -> String {
     match (&availability.available, &availability.reason) {
         (true, _) => "available".to_owned(),
         (false, Some(reason)) => format!("unavailable ({reason})"),
@@ -1087,10 +1087,10 @@ fn availability_line(availability: &protonwire_frontend_api::GroupAvailability) 
 /// document construction is what the suite pins; the one-line wiring is
 /// type-checked).
 fn filtered_groups_catalog(
-    catalog: &protonwire_frontend_api::GroupsCatalog,
+    catalog: &veilport_frontend_api::GroupsCatalog,
     origin: Option<&str>,
-) -> protonwire_frontend_api::GroupsCatalog {
-    protonwire_frontend_api::GroupsCatalog {
+) -> veilport_frontend_api::GroupsCatalog {
+    veilport_frontend_api::GroupsCatalog {
         catalog_revision: catalog.catalog_revision.clone(),
         taxonomy_revision: catalog.taxonomy_revision.clone(),
         groups: catalog
@@ -1102,7 +1102,7 @@ fn filtered_groups_catalog(
     }
 }
 
-/// `protonwire login` — interactive-source login over the SDK.
+/// `veilport login` — interactive-source login over the SDK.
 ///
 /// Credentials arrive on NON-TTY stdin only (piped/scripted use): a
 /// terminal prompt would echo the password (no echo control in std,
@@ -1114,7 +1114,7 @@ fn login_with_inputs(
     is_tty: bool,
     read_line: &mut dyn FnMut() -> std::io::Result<String>,
 ) -> RunResult {
-    use protonwire_frontend_api::LoginOutcome;
+    use veilport_frontend_api::LoginOutcome;
     if is_tty {
         return Err(ClientError::Rpc(RpcError::new(
             RpcErrorCode::InvalidParams,
@@ -1219,10 +1219,10 @@ fn print_status_human(state: &DaemonState) {
         println!("Connection owner UID: {owner}");
     }
     match &state.agent_wait {
-        Some(protonwire_frontend_api::AgentWaitState::SoftJailed) => {
+        Some(veilport_frontend_api::AgentWaitState::SoftJailed) => {
             println!("Account hold:         soft jail (features restricted)");
         }
-        Some(protonwire_frontend_api::AgentWaitState::HardJailed { jails }) => {
+        Some(veilport_frontend_api::AgentWaitState::HardJailed { jails }) => {
             for jail in jails {
                 println!(
                     "Account hold:         {} (code {}): {}",
@@ -1274,7 +1274,7 @@ fn daemon(sub: &DaemonSub, socket: Option<&Path>) -> RunResult {
         DaemonSub::Start => Err(ClientError::Rpc(RpcError::new(
             RpcErrorCode::NotImplemented,
             "the daemon is started by its systemd unit (packaged in milestone 8); \
-             for development run `protonwire-daemon` directly",
+             for development run `veilport-daemon` directly",
         ))),
         DaemonSub::Stop => {
             let mut client = connect(socket)?;
@@ -1296,8 +1296,8 @@ fn daemon(sub: &DaemonSub, socket: Option<&Path>) -> RunResult {
 
 fn connect_command_with_modifiers(
     socket: Option<&Path>,
-    target: protonwire_frontend_api::ConnectTarget,
-    modifiers: protonwire_frontend_api::ConnectModifiers,
+    target: veilport_frontend_api::ConnectTarget,
+    modifiers: veilport_frontend_api::ConnectModifiers,
 ) -> RunResult {
     let mut client = connect(socket)?;
     client.connect_vpn_with_modifiers(target, modifiers)
@@ -1436,9 +1436,9 @@ mod tests {
     #[test]
     fn m6_feature_flags_parse_into_connect_modifiers() {
         use clap::Parser;
-        use protonwire_frontend_api::{NatMode, NetshieldLevel};
+        use veilport_frontend_api::{NatMode, NetshieldLevel};
         let cli = crate::Cli::try_parse_from([
-            "protonwire",
+            "veilport",
             "connect",
             "fastest",
             "--netshield",
@@ -1478,7 +1478,7 @@ mod tests {
         assert!(error.to_string().contains("strict or moderate"), "{error}");
 
         // Dropped flags: every field None (the configured defaults win).
-        let cli = crate::Cli::try_parse_from(["protonwire", "connect", "fastest"])
+        let cli = crate::Cli::try_parse_from(["veilport", "connect", "fastest"])
             .expect("bare connect parses");
         let Command::Connect {
             netshield,
@@ -1498,9 +1498,9 @@ mod tests {
     #[test]
     fn s4_features_set_parses_into_modifiers_and_needs_a_flag() {
         use clap::Parser;
-        use protonwire_frontend_api::{ConnectModifiers, NetshieldLevel};
+        use veilport_frontend_api::{ConnectModifiers, NetshieldLevel};
         let cli = crate::Cli::try_parse_from([
-            "protonwire",
+            "veilport",
             "features",
             "set",
             "--netshield",
@@ -1533,9 +1533,9 @@ mod tests {
                 vpn_accelerator: Some(true),
             }
         );
-        assert!(crate::Cli::try_parse_from(["protonwire", "features", "set"]).is_err());
+        assert!(crate::Cli::try_parse_from(["veilport", "features", "set"]).is_err());
         assert!(
-            crate::Cli::try_parse_from(["protonwire", "features", "set", "--nat", "open"]).is_err()
+            crate::Cli::try_parse_from(["veilport", "features", "set", "--nat", "open"]).is_err()
         );
     }
 
@@ -1546,13 +1546,13 @@ mod tests {
     /// pre-fix (the document ignored the filter), then green.
     #[test]
     fn the_filtered_groups_json_document_carries_only_the_filtered_groups() {
-        use protonwire_frontend_api::{GroupAvailability, GroupSummary, GroupsCatalog};
+        use veilport_frontend_api::{GroupAvailability, GroupSummary, GroupsCatalog};
         fn summary(id: &str, origin: &str) -> GroupSummary {
             GroupSummary {
                 id: id.to_owned(),
                 label: format!("Label {id}"),
                 origin: origin.to_owned(),
-                definition_source: "protonwire".to_owned(),
+                definition_source: "veilport".to_owned(),
                 entitlement: "plan-dependent".to_owned(),
                 ranking_policy: "proton-score".to_owned(),
                 allowed_ranking_overrides: Vec::new(),
@@ -1567,7 +1567,7 @@ mod tests {
             taxonomy_revision: "tax-1".to_owned(),
             groups: vec![
                 summary("proton:fastest-country", "proton"),
-                summary("protonwire:fastest-europe", "protonwire"),
+                summary("veilport:fastest-europe", "veilport"),
             ],
         };
         let filtered = filtered_groups_catalog(&catalog, Some("proton"));
@@ -1600,8 +1600,8 @@ mod tests {
             agent_wait: None,
             protocol_version: 1,
             daemon_version: "0.1.0".into(),
-            vpn_state: protonwire_frontend_api::VpnState::Disconnected,
-            network_integration: protonwire_frontend_api::NetworkIntegration::Auto,
+            vpn_state: veilport_frontend_api::VpnState::Disconnected,
+            network_integration: veilport_frontend_api::NetworkIntegration::Auto,
             active_owner_uid: None,
             latest_event_seq: None,
             features: None,
@@ -1626,7 +1626,7 @@ mod tests {
     /// and refused settings render as their kebab-case identities.
     #[test]
     fn status_json_carries_the_features_block_when_present() {
-        use protonwire_frontend_api::{
+        use veilport_frontend_api::{
             AgentFeatures, FeatureSetting, FeaturesState, NetshieldLevel, VpnState,
         };
         let state = DaemonState {
@@ -1635,7 +1635,7 @@ mod tests {
             protocol_version: 1,
             daemon_version: "0.1.0".into(),
             vpn_state: VpnState::Connected,
-            network_integration: protonwire_frontend_api::NetworkIntegration::Auto,
+            network_integration: veilport_frontend_api::NetworkIntegration::Auto,
             active_owner_uid: Some(1000),
             latest_event_seq: Some(3),
             features: Some(FeaturesState {
@@ -1683,8 +1683,8 @@ mod tests {
 
         // M6 3b (FR-92): the lease rides the document when present.
         let mut leased = state.clone();
-        leased.forwarded_port = Some(protonwire_frontend_api::ForwardedPortState {
-            phase: protonwire_frontend_api::ForwardedPortPhase::Active,
+        leased.forwarded_port = Some(veilport_frontend_api::ForwardedPortState {
+            phase: veilport_frontend_api::ForwardedPortPhase::Active,
             port: Some(41234),
             renew_at_unix: Some(30),
             expires_at_unix: Some(60),
@@ -1701,7 +1701,7 @@ mod tests {
     fn port_subcommands_parse() {
         use clap::Parser;
         let parse = |args: &[&str]| {
-            crate::Cli::try_parse_from(std::iter::once("protonwire").chain(args.iter().copied()))
+            crate::Cli::try_parse_from(std::iter::once("veilport").chain(args.iter().copied()))
         };
         assert!(matches!(
             parse(&["port"]).unwrap().command,
@@ -1821,7 +1821,7 @@ mod tests {
     fn connect_dry_run_accepts_the_full_selection_modifier_surface() {
         use clap::Parser;
         let cli = crate::Cli::try_parse_from([
-            "protonwire",
+            "veilport",
             "connect",
             "group",
             "proton:fastest-excluding-my-country",
@@ -1933,7 +1933,7 @@ mod tests {
     #[test]
     fn the_u7_surface_dispatches_to_the_client() {
         let socket =
-            std::env::temp_dir().join(format!("protonwire-cli-u7-{}.sock", std::process::id()));
+            std::env::temp_dir().join(format!("veilport-cli-u7-{}.sock", std::process::id()));
         let cases = vec![
             Command::Select {
                 target: vec!["country".to_string(), "GB".to_string()],
@@ -2004,10 +2004,8 @@ mod tests {
     /// BEFORE any daemon connection is attempted.
     #[test]
     fn u7_vocabulary_refusals_are_typed_and_pre_connection() {
-        let socket = std::env::temp_dir().join(format!(
-            "protonwire-cli-u7-vocab-{}.sock",
-            std::process::id()
-        ));
+        let socket =
+            std::env::temp_dir().join(format!("veilport-cli-u7-vocab-{}.sock", std::process::id()));
         for (require, protocol, needle) in [
             (vec!["wifi".to_string()], None, "unknown feature `wifi`"),
             (
@@ -2046,14 +2044,14 @@ mod tests {
     ///
     /// FU-4 (rust-review round-5 follow-up, Low): the socket is a path
     /// that cannot exist (an explicit `Some(path)` also wins over
-    /// PROTONWIRE_SOCKET and the /run/protonwire default), so only the
+    /// VEILPORT_SOCKET and the /run/veilport default), so only the
     /// DaemonUnavailable branch is reachable — previously `None` fell
     /// back to the default socket, and a live dev daemon from another
     /// build made this assertion read whatever that build answered.
     #[test]
     fn bare_connect_and_json_only_still_dispatch() {
         let socket = std::env::temp_dir().join(format!(
-            "protonwire-cli-nonexistent-{}.sock",
+            "veilport-cli-nonexistent-{}.sock",
             std::process::id()
         ));
         for command in [
@@ -2108,7 +2106,7 @@ mod tests {
         }
     }
 
-    /// The `protonwire servers [refresh --yes]` dispatch reaches the
+    /// The `veilport servers [refresh --yes]` dispatch reaches the
     /// CLIENT now (the M2 surface; Codex PR#4 round 2): without a
     /// daemon, the typed connection error — never the planned refusal,
     /// and never a clap panic (the subcommand fix this test's ancestor
@@ -2134,10 +2132,10 @@ mod tests {
     }
 
     /// Round 7 (Zj_QN) — the class killer: EVERY `Command` variant must
-    /// survive `run()` without panicking. `protonwire reconnect` panicked
+    /// survive `run()` without panicking. `veilport reconnect` panicked
     /// because `planned()` routed it into the typed-refusal path while
     /// `planned_milestone` had no arm for it (`_ => unreachable!()`), and
-    /// `protonwire servers refresh` panicked the same shape before the
+    /// `veilport servers refresh` panicked the same shape before the
     /// round-4 subcommand fix. Per-variant refusal tests only cover the
     /// variants someone thought to test; this walks the whole enum. The
     /// socket is a path that cannot exist, so each dispatch reaches only
@@ -2181,7 +2179,7 @@ mod tests {
         }
 
         let socket = std::env::temp_dir().join(format!(
-            "protonwire-cli-dispatch-meta-{}.sock",
+            "veilport-cli-dispatch-meta-{}.sock",
             std::process::id()
         ));
         let cases: Vec<(&str, Command)> = vec![
@@ -2314,7 +2312,7 @@ mod tests {
     #[test]
     fn secure_core_entry_exit_flags_are_scoped_to_secure_core() {
         use crate::target::ConnectTargetArgs;
-        use protonwire_frontend_api::ConnectTarget;
+        use veilport_frontend_api::ConnectTarget;
 
         let refused = || Command::Connect {
             target: vec!["fastest".to_string()],

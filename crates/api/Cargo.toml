@@ -1,5 +1,5 @@
 [package]
-name = "protonwire-api"
+name = "veilport-api"
 description = "Muon adapter: the required Proton API, authentication, session, and alternative-routing layer (PRD 6.5)"
 version.workspace = true
 edition.workspace = true
@@ -14,8 +14,8 @@ workspace = true
 muon = { workspace = true }
 # Peer-secret front door for wire-supplied credentials (M2 S4, S1's
 # finding-10 gate): zeroizing, unregistered storage for peer values.
-protonwire-core = { workspace = true }
-protonwire-frontend-api = { workspace = true }
+veilport-core = { workspace = true }
+veilport-frontend-api = { workspace = true }
 thiserror = { workspace = true }
 # The engine runtime (M2 S4): declared directly for M2 exactly as the
 # spike record anticipated ("tokio ... declared centrally when M2+ code
@@ -54,4 +54,4 @@ tracing-subscriber = { workspace = true }
 proton-srp = { version = "0.8", registry = "proton", default-features = false, features = ["pgpinternal"] }
 # FR-7C envelope bridge: the adapter's observed credentials round-trip
 # through the store-side versioned envelope.
-protonwire-store = { workspace = true }
+veilport-store = { workspace = true }

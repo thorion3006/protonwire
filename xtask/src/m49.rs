@@ -970,7 +970,7 @@ regional_taxonomy:
 
     #[test]
     fn to_hex_matches_expected_digest_length() {
-        let hex = to_hex(Sha256::digest(b"protonwire").as_slice());
+        let hex = to_hex(Sha256::digest(b"veilport").as_slice());
         assert_eq!(hex.len(), 64);
         assert!(is_sha256_hex(&hex));
     }

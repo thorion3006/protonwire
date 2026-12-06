@@ -21,16 +21,16 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use protonwire_api::muon::rt::TcpConnect as _;
-use protonwire_api::runtime::{BypassMark, TokioDialer};
-use protonwire_net::dns::{DnsConfig, DnsMode, DnsRouting};
-use protonwire_net::kill_switch::GenerationId;
-use protonwire_net::netns;
-use protonwire_net::route_drift::Ipv6Desired;
-use protonwire_net::route_txn::{
+use veilport_api::muon::rt::TcpConnect as _;
+use veilport_api::runtime::{BypassMark, TokioDialer};
+use veilport_net::dns::{DnsConfig, DnsMode, DnsRouting};
+use veilport_net::kill_switch::GenerationId;
+use veilport_net::netns;
+use veilport_net::route_drift::Ipv6Desired;
+use veilport_net::route_txn::{
     DestPrefix, KERNEL_MAIN, NetOp, NetlinkExecutor, RouteSpec, RtnetlinkExecutor,
 };
-use protonwire_net::session::{self, ConnectInputs, KillSwitchPosture};
+use veilport_net::session::{self, ConnectInputs, KillSwitchPosture};
 
 /// The session's bypass mark (inside the allocator's space).
 const MARK: u32 = 0x0012_3457;
@@ -126,7 +126,7 @@ async fn it_api_traffic_takes_the_bypass_while_the_tunnel_owns_the_default_route
         .expect("the host's default route");
 
     // === CONNECT: switch armed, tunnel rule + default route, bypass ===
-    let kill_policy = protonwire_net::kill_switch::KillSwitchPolicy {
+    let kill_policy = veilport_net::kill_switch::KillSwitchPolicy {
         tun_ifindex,
         allow_dhcp_v4: false,
         lan_permits: Vec::new(),

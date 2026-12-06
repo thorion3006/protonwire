@@ -328,7 +328,7 @@ fn render_group(
     let id = group.id.as_str();
     let origin = match group.origin.as_str() {
         "proton" => "GroupOrigin::Proton",
-        "protonwire" => "GroupOrigin::Protonwire",
+        "veilport" => "GroupOrigin::Veilport",
         other => bail!("{id}: unmappable origin `{other}`"),
     };
     anyhow::ensure!(
@@ -339,7 +339,7 @@ fn render_group(
     let definition_source = match group.definition_source.as_str() {
         "proton-api" => "DefinitionSource::ProtonApi",
         "official-client-compat" => "DefinitionSource::OfficialClientCompat",
-        "protonwire" => "DefinitionSource::Protonwire",
+        "veilport" => "DefinitionSource::Veilport",
         other => bail!("{id}: unmappable definition_source `{other}`"),
     };
     let entitlement = match group.entitlement.as_str() {

@@ -5,12 +5,12 @@
 //! surface (the sequencing proof) and the M5 exit's integration
 //! test.
 
-use protonwire_net::dns::{DnsConfig, DnsMode, DnsRouting};
-use protonwire_net::kill_switch::GenerationId;
-use protonwire_net::netns;
-use protonwire_net::route_drift::Ipv6Desired;
-use protonwire_net::route_txn::{NetlinkExecutor, RtnetlinkExecutor};
-use protonwire_net::session::{self, ConnectInputs, KillSwitchPosture};
+use veilport_net::dns::{DnsConfig, DnsMode, DnsRouting};
+use veilport_net::kill_switch::GenerationId;
+use veilport_net::netns;
+use veilport_net::route_drift::Ipv6Desired;
+use veilport_net::route_txn::{NetlinkExecutor, RtnetlinkExecutor};
+use veilport_net::session::{self, ConnectInputs, KillSwitchPosture};
 
 #[tokio::test]
 async fn it_session_lifecycle() {
@@ -75,7 +75,7 @@ async fn it_session_lifecycle() {
         .await
         .expect("uplink addr");
 
-    let kill_policy = protonwire_net::kill_switch::KillSwitchPolicy {
+    let kill_policy = veilport_net::kill_switch::KillSwitchPolicy {
         tun_ifindex,
         allow_dhcp_v4: false,
         lan_permits: Vec::new(),
@@ -111,7 +111,7 @@ async fn it_session_lifecycle() {
 
     // VERIFY: the kill switch is enforced (the probe already ran
     // inside apply; this is the external re-check).
-    protonwire_net::kill_switch::enforcement_probe("pw-uplink0")
+    veilport_net::kill_switch::enforcement_probe("pw-uplink0")
         .expect("the switch is still enforced after connect returns");
 
     // VERIFY: the routes are present.
@@ -120,7 +120,7 @@ async fn it_session_lifecycle() {
         survey.occupied.contains(
             &state
                 .plan
-                .assignment(protonwire_net::tables::TableKind::Main)
+                .assignment(veilport_net::tables::TableKind::Main)
                 .id
         ),
         "the plan's main table is occupied by the session's routes"
@@ -139,7 +139,7 @@ async fn it_session_lifecycle() {
 
     // VERIFY: the switch is gone.
     assert!(
-        protonwire_net::kill_switch::dropped_packets().is_err(),
+        veilport_net::kill_switch::dropped_packets().is_err(),
         "the kill switch table is gone after disconnect"
     );
 

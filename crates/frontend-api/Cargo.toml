@@ -1,5 +1,5 @@
 [package]
-name = "protonwire-frontend-api"
+name = "veilport-frontend-api"
 description = "Versioned frontend API schema: the single source of truth for daemon IPC wire types (PRD NFR-40)"
 version.workspace = true
 edition.workspace = true

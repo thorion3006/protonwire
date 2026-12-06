@@ -13,13 +13,13 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use protonwire_net::dns::DnsConfig;
-use protonwire_net::kill_switch::{GenerationId, KillSwitchError};
-use protonwire_net::mark::MarkError;
-use protonwire_net::route_drift::Ipv6Desired;
-use protonwire_net::route_txn::RtnetlinkExecutor;
-use protonwire_net::session::KillSwitchPosture;
-use protonwire_store::StateStore;
+use veilport_net::dns::DnsConfig;
+use veilport_net::kill_switch::{GenerationId, KillSwitchError};
+use veilport_net::mark::MarkError;
+use veilport_net::route_drift::Ipv6Desired;
+use veilport_net::route_txn::RtnetlinkExecutor;
+use veilport_net::session::KillSwitchPosture;
+use veilport_store::StateStore;
 
 /// The kill-switch OWNERSHIP RECORD: the generation of the table the
 /// daemon last installed and has not removed — the persisted prior
@@ -124,7 +124,7 @@ pub struct NetContext {
     /// The allocated bypass mark — the engine's outer sockets carry
     /// it (SO_MARK), the kill switch permits it, the policy rules
     /// route it. The SAME value reaches every layer through this
-    /// context and the lane's [`protonwire_protocol::engine`]
+    /// context and the lane's [`veilport_protocol::engine`]
     /// configuration built from it.
     pub mark: u32,
     /// The shared netlink handle (the rtnetlink connection is
@@ -183,7 +183,7 @@ impl NetContext {
                 rtnetlink::new_connection().map_err(|e| NetStartupError::Netlink(e.to_string()))?;
             tokio::spawn(connection);
             let mut executor = RtnetlinkExecutor::new(handle.clone());
-            let allocation = protonwire_net::mark::allocate(&mut executor).await?;
+            let allocation = veilport_net::mark::allocate(&mut executor).await?;
             // Warn-and-continue (the 2026-12-05 owner decision): a
             // foreign rule that uses the mark in a way the survey
             // cannot resolve does not block startup, but the operator
@@ -215,7 +215,7 @@ impl NetContext {
             kill_switch,
             generation,
         };
-        context.release_preserved_switch(protonwire_net::session::release_preserved);
+        context.release_preserved_switch(veilport_net::session::release_preserved);
         Ok(context)
     }
 
@@ -225,7 +225,7 @@ impl NetContext {
     /// the host until a connect. Never fails startup: a refused
     /// removal (a lookalike, a netfilter error) is logged and the
     /// record kept, so the next apply still proves the table.
-    /// `release` is [`protonwire_net::session::release_preserved`] in
+    /// `release` is [`veilport_net::session::release_preserved`] in
     /// production.
     pub fn release_preserved_switch(
         &self,
@@ -300,7 +300,7 @@ pub async fn assign_tun_addresses(
     ifindex: u32,
     ipv6_tunneled: bool,
 ) -> Result<(), String> {
-    let plan = protonwire_protocol::tun::TunAddressPlan::contract();
+    let plan = veilport_protocol::tun::TunAddressPlan::contract();
     let mut failures = Vec::new();
     for address in [Some(plan.ipv4), ipv6_tunneled.then_some(plan.ipv6)]
         .into_iter()
@@ -467,9 +467,9 @@ pub(crate) fn test_context(
         tun_ifname: "pw-test0".to_owned(),
         rt_tables: String::new(),
         dns: DnsConfig {
-            mode: protonwire_net::dns::DnsMode::None,
+            mode: veilport_net::dns::DnsMode::None,
             servers: vec![],
-            routing: protonwire_net::dns::DnsRouting::ThroughVpn,
+            routing: veilport_net::dns::DnsRouting::ThroughVpn,
         },
         ipv6: Ipv6Desired::Blocked,
         uplink_ifname: None,
@@ -525,11 +525,11 @@ mod tests {
         let restarted = test_context(&runtime, KillSwitchPosture::Permanent, Some(store.clone()));
         assert_eq!(restarted.kill_switch.installed(), Some(generation));
         assert_eq!(
-            protonwire_net::kill_switch::decide_live(
+            veilport_net::kill_switch::decide_live(
                 Some(&[generation]),
                 restarted.kill_switch.installed()
             ),
-            protonwire_net::kill_switch::ApplyDecision::ReplaceOwned(generation),
+            veilport_net::kill_switch::ApplyDecision::ReplaceOwned(generation),
             "the preserved table is ours after a restart"
         );
         assert_ne!(
@@ -633,7 +633,7 @@ mod tests {
 
         let permanent = test_context(&runtime, KillSwitchPosture::Permanent, None);
         permanent.kill_switch.record_installed(preserved);
-        permanent.release_preserved_switch(protonwire_net::session::release_preserved);
+        permanent.release_preserved_switch(veilport_net::session::release_preserved);
         assert_eq!(permanent.kill_switch.installed(), Some(preserved));
     }
 }

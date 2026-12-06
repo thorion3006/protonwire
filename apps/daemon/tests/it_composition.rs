@@ -15,20 +15,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use protonwire_core::state::{DaemonCore, EventSink};
-use protonwire_frontend_api::{EventEnvelope, VpnState};
-use protonwire_net::dns::{DnsConfig, DnsMode, DnsRouting};
-use protonwire_net::kill_switch;
-use protonwire_net::netns;
-use protonwire_net::route_drift::Ipv6Desired;
-use protonwire_protocol::engine::{EngineMode, EngineVpnState};
-use protonwire_protocol::params::{
+use veilport_core::state::{DaemonCore, EventSink};
+use veilport_frontend_api::{EventEnvelope, VpnState};
+use veilport_net::dns::{DnsConfig, DnsMode, DnsRouting};
+use veilport_net::kill_switch;
+use veilport_net::netns;
+use veilport_net::route_drift::Ipv6Desired;
+use veilport_protocol::engine::{EngineMode, EngineVpnState};
+use veilport_protocol::params::{
     ClientPrivateKey, PeerParams, SniStrategy, TransportEndpoint, TunnelParams,
 };
-use protonwire_protocol::{PersistenceFacade, Protocol};
+use veilport_protocol::{PersistenceFacade, Protocol};
 
-use protonwire_daemon::connect::ConnectionLane;
-use protonwire_daemon::netctx::NetContext;
+use veilport_daemon::connect::ConnectionLane;
+use veilport_daemon::netctx::NetContext;
 
 const UPLINK: &str = "pw-comp-uplink";
 const TUN: &str = "pw-comp-tun";
@@ -305,8 +305,8 @@ fn it32_the_lane_composes_engine_and_net_session() {
             routing: DnsRouting::ThroughVpn,
         },
         Ipv6Desired::Blocked,
-        protonwire_net::session::KillSwitchPosture::On, // the IT tears down non-permanently
-        None,                                           // the ownership record stays in memory
+        veilport_net::session::KillSwitchPosture::On, // the IT tears down non-permanently
+        None,                                         // the ownership record stays in memory
     )
     .expect("the net context starts (mark allocated)");
     assert_ne!(net.mark, 0);
@@ -317,14 +317,14 @@ fn it32_the_lane_composes_engine_and_net_session() {
     let sink = Arc::new(CollectingSink(std::sync::Mutex::new(Vec::new())));
     let core = Arc::new(DaemonCore::new(
         "0.1.0-it",
-        Arc::new(protonwire_store::config::SystemConfig::default()),
+        Arc::new(veilport_store::config::SystemConfig::default()),
         sink.clone(),
     ));
     let dir = std::env::temp_dir().join(format!("pw-it32-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("cache dir");
     let cache = Arc::new(
-        protonwire_protocol::EncryptedCache::with_key_bytes(&dir, &[7u8; 32]).expect("cache"),
+        veilport_protocol::EncryptedCache::with_key_bytes(&dir, &[7u8; 32]).expect("cache"),
     );
     let facade = Arc::new(PersistenceFacade::start(cache));
 
@@ -376,8 +376,8 @@ fn it32_the_lane_composes_engine_and_net_session() {
     assert!(
         matches!(
             refused,
-            protonwire_daemon::connect::LaneError::Refused(
-                protonwire_daemon::connect::LaneRefusal::NotOwner { owner: 1000 }
+            veilport_daemon::connect::LaneError::Refused(
+                veilport_daemon::connect::LaneRefusal::NotOwner { owner: 1000 }
             )
         ),
         "the owner gate refuses cross-UID: {refused:?}"
@@ -403,5 +403,5 @@ fn it32_the_lane_composes_engine_and_net_session() {
 /// vocabulary (the IT's await_state reads `state().vpn`).
 #[allow(dead_code)]
 fn vpn_state_shape(state: &EngineVpnState) -> VpnState {
-    protonwire_daemon::connect::map_vpn_state(state)
+    veilport_daemon::connect::map_vpn_state(state)
 }

@@ -27,9 +27,9 @@
 //! the T-20 ledger and the T-39 status block (FR-54) rather than a
 //! guessed pre-connect refusal.
 
-use protonwire_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
-use protonwire_protocol::engine::{EngineAgentSettings, EngineNetshield};
-use protonwire_store::config::{DnsMode, NetShieldLevel, SystemConfig};
+use veilport_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
+use veilport_protocol::engine::{EngineAgentSettings, EngineNetshield};
+use veilport_store::config::{DnsMode, NetShieldLevel, SystemConfig};
 
 /// Whether the account is known to hold the plan port forwarding
 /// requires (FR-7: paid-only).
@@ -77,8 +77,8 @@ pub enum FeaturesError {
 impl FeaturesError {
     /// The wire code: an impossible COMBINATION is the caller's
     /// parameters; a missing plan is the account's.
-    pub fn to_rpc(&self) -> protonwire_frontend_api::RpcError {
-        use protonwire_frontend_api::{RpcError, RpcErrorCode};
+    pub fn to_rpc(&self) -> veilport_frontend_api::RpcError {
+        use veilport_frontend_api::{RpcError, RpcErrorCode};
         let code = match self {
             Self::NatPortForwardingConflict | Self::NetShieldCustomDnsConflict => {
                 RpcErrorCode::InvalidParams
@@ -115,7 +115,7 @@ pub fn posture(config: &SystemConfig) -> Result<EngineAgentSettings, FeaturesErr
     let settings = EngineAgentSettings {
         netshield_level: Some(netshield_level),
         split_tcp: Some(config.features.vpn_accelerator),
-        random_nat: Some(config.features.nat == protonwire_store::config::NatMode::Moderate),
+        random_nat: Some(config.features.nat == veilport_store::config::NatMode::Moderate),
         port_forwarding: Some(config.features.port_forwarding),
         ..Default::default()
     };
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn t18_the_config_level_nat_pf_conflict_refuses_startup() {
         let mut config = SystemConfig::default();
-        config.features.nat = protonwire_store::config::NatMode::Moderate;
+        config.features.nat = veilport_store::config::NatMode::Moderate;
         config.features.port_forwarding = true;
         let error = posture(&config).expect_err("the conflict refuses");
         assert_eq!(error, FeaturesError::NatPortForwardingConflict);
@@ -278,7 +278,7 @@ mod tests {
         );
         config.features.port_forwarding = false;
         assert_eq!(posture(&config).unwrap().random_nat, Some(true));
-        config.features.nat = protonwire_store::config::NatMode::Strict;
+        config.features.nat = veilport_store::config::NatMode::Strict;
         config.features.port_forwarding = true;
         // Port forwarding ALONE is a valid posture at startup — its
         // entitlement is the connect path's check, not startup's.
@@ -507,7 +507,7 @@ mod tests {
     /// (EntitlementMissing — the selection gates' vocabulary).
     #[test]
     fn errors_map_onto_the_wire_vocabulary() {
-        use protonwire_frontend_api::RpcErrorCode;
+        use veilport_frontend_api::RpcErrorCode;
         assert_eq!(
             FeaturesError::NatPortForwardingConflict.to_rpc().code,
             RpcErrorCode::InvalidParams

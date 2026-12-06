@@ -1,5 +1,5 @@
 //! The daemon connection lane (M4 PR-5, FR-24/28/32A): the bridge
-//! between the frontend's `Connect`/`Disconnect` and ProtonWire's
+//! between the frontend's `Connect`/`Disconnect` and Veilport's
 //! engine.
 //!
 //! One [`ConnectionLane`] per daemon owns the engine, the process-wide
@@ -19,17 +19,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use protonwire_core::state::DaemonCore as CoreState;
-use protonwire_frontend_api::VpnState;
-use protonwire_net::kill_switch::{GenerationId, KillSwitchPolicy};
-pub use protonwire_net::session::SessionError;
-use protonwire_net::session::{self, SessionState};
-use protonwire_protocol::engine::{
+use veilport_core::state::DaemonCore as CoreState;
+use veilport_frontend_api::VpnState;
+use veilport_net::kill_switch::{GenerationId, KillSwitchPolicy};
+pub use veilport_net::session::SessionError;
+use veilport_net::session::{self, SessionState};
+use veilport_protocol::engine::{
     ActiveConnection, ConnectionEngine, EngineConfig, EngineConnectionState, EngineEvent,
     EngineMode, EngineMuonEnv, EngineVpnState,
 };
-use protonwire_protocol::params::TunnelParams;
-use protonwire_protocol::{EngineError, PersistenceFacade, SharedFacadeCache};
+use veilport_protocol::params::TunnelParams;
+use veilport_protocol::{EngineError, PersistenceFacade, SharedFacadeCache};
 
 use crate::fork::ForkBroker;
 use crate::netctx::NetContext;
@@ -78,12 +78,12 @@ pub enum LaneRefusal {
 /// receives an overlay computed from its predecessor's request.
 pub struct LiveFeatures {
     slot: ConnectionSlot,
-    requested: protonwire_protocol::engine::EngineAgentSettings,
+    requested: veilport_protocol::engine::EngineAgentSettings,
 }
 
 impl LiveFeatures {
     /// The live request the change overlays.
-    pub fn requested(&self) -> protonwire_protocol::engine::EngineAgentSettings {
+    pub fn requested(&self) -> veilport_protocol::engine::EngineAgentSettings {
         self.requested
     }
 }
@@ -236,7 +236,7 @@ fn finish_tear(
 /// lookalike/live-marker discipline governs what remains.
 fn revert_session(net: &NetContext, state: Option<&SessionState>, if_name: &str) {
     let Some(state) = state else { return };
-    let mut executor = protonwire_net::route_txn::RtnetlinkExecutor::new(net.handle.clone());
+    let mut executor = veilport_net::route_txn::RtnetlinkExecutor::new(net.handle.clone());
     let result = net.runtime.block_on(session::disconnect(
         &mut executor,
         state,
@@ -264,7 +264,7 @@ fn revert_session(net: &NetContext, state: Option<&SessionState>, if_name: &str)
 /// depth on top of the engine's always-deny of the out-of-tunnel
 /// SOCKS relay they serve.
 fn local_service_destinations() -> Vec<std::net::IpAddr> {
-    use protonwire_protocol::tun_contract::{IPV4_LOCAL_SERVICE, IPV6_LOCAL_SERVICE};
+    use veilport_protocol::tun_contract::{IPV4_LOCAL_SERVICE, IPV6_LOCAL_SERVICE};
     [IPV4_LOCAL_SERVICE, IPV6_LOCAL_SERVICE]
         .iter()
         .map(|address| address.parse().expect("contract address literal"))
@@ -312,12 +312,12 @@ fn session_inputs(
 /// Under `Off` nothing was armed, so nothing is recorded (and a
 /// record a former `permanent` posture left stands untouched).
 ///
-/// [`kill_switch::live_generation`]: protonwire_net::kill_switch::live_generation
+/// [`kill_switch::live_generation`]: veilport_net::kill_switch::live_generation
 fn settle_compose(
     net: &NetContext,
     generation: GenerationId,
     result: &Result<SessionState, SessionError>,
-    live: impl FnOnce() -> Result<Option<GenerationId>, protonwire_net::kill_switch::KillSwitchError>,
+    live: impl FnOnce() -> Result<Option<GenerationId>, veilport_net::kill_switch::KillSwitchError>,
 ) {
     if !net.kill_switch_posture.arms() {
         return;
@@ -485,7 +485,7 @@ impl ConnectionLane {
     fn engine_cache(
         &self,
         approval: Option<&crate::certificate::Fence>,
-    ) -> Box<dyn protonwire_protocol::protun::api::connection::PersistentCache> {
+    ) -> Box<dyn veilport_protocol::protun::api::connection::PersistentCache> {
         match (approval, &self.session_fence) {
             (Some(fence), _) => Box::new(crate::certificate::FencedCache::new(
                 Arc::clone(&self.facade),
@@ -507,7 +507,7 @@ impl ConnectionLane {
     /// later writes cannot restore what this removes. A
     /// live connection keeps what it already opened.
     pub fn forget_api_session(&self) {
-        use protonwire_protocol::protun::api::connection::{CacheKey, PersistentCache};
+        use veilport_protocol::protun::api::connection::{CacheKey, PersistentCache};
         self.facade.remove(CacheKey::ApiSession);
         self.facade.remove(CacheKey::Certificate);
     }
@@ -530,7 +530,7 @@ impl ConnectionLane {
         net: NetContext,
         user_agent: String,
         app_version: String,
-        settings: protonwire_protocol::engine::EngineAgentSettings,
+        settings: veilport_protocol::engine::EngineAgentSettings,
         facade: Arc<PersistenceFacade>,
         core: Arc<CoreState>,
     ) -> Self {
@@ -559,7 +559,7 @@ impl ConnectionLane {
     /// only to clone the slot Arc (no lock nesting: the slot locks
     /// after the guard drops, the same discipline the pump's split
     /// arms use).
-    pub fn reconciliation_snapshot(&self) -> Option<protonwire_protocol::FeatureReconciliation> {
+    pub fn reconciliation_snapshot(&self) -> Option<veilport_protocol::FeatureReconciliation> {
         let slot: ConnectionSlot = {
             let lane = self
                 .state
@@ -622,7 +622,7 @@ impl ConnectionLane {
         &self,
         uid: u32,
         live: &LiveFeatures,
-        settings: protonwire_protocol::engine::EngineAgentSettings,
+        settings: veilport_protocol::engine::EngineAgentSettings,
     ) -> Result<(), LaneRefusal> {
         let slot = self.owned_slot(uid)?;
         if !Arc::ptr_eq(&slot, &live.slot) {
@@ -651,7 +651,7 @@ impl ConnectionLane {
     /// latest state; `None` with no connection or no wait.
     pub fn agent_wait_snapshot(
         &self,
-    ) -> Option<(Option<u32>, protonwire_protocol::engine::EngineAgentWait)> {
+    ) -> Option<(Option<u32>, veilport_protocol::engine::EngineAgentWait)> {
         let (owner, slot): (Option<u32>, ConnectionSlot) = {
             let lane = self
                 .state
@@ -698,7 +698,7 @@ impl ConnectionLane {
         &self,
         uid: u32,
         params: &TunnelParams,
-        agent_settings: protonwire_protocol::engine::EngineAgentSettings,
+        agent_settings: veilport_protocol::engine::EngineAgentSettings,
     ) -> Result<(), LaneError> {
         self.connect_approved(uid, params, agent_settings, None)
     }
@@ -712,7 +712,7 @@ impl ConnectionLane {
         &self,
         uid: u32,
         params: &TunnelParams,
-        agent_settings: protonwire_protocol::engine::EngineAgentSettings,
+        agent_settings: veilport_protocol::engine::EngineAgentSettings,
         approval: Option<crate::certificate::Fence>,
     ) -> Result<(), LaneError> {
         // M6 3b: the port-forwarding owner resolves HERE, before any
@@ -993,10 +993,7 @@ impl ConnectionLane {
             .block_on(crate::netctx::assign_tun_addresses(
                 &net.handle,
                 tun_ifindex,
-                matches!(
-                    net.ipv6,
-                    protonwire_net::route_drift::Ipv6Desired::Tunnelled
-                ),
+                matches!(net.ipv6, veilport_net::route_drift::Ipv6Desired::Tunnelled),
             ))
             .map_err(SessionError::Plan)?;
         // The uplink: re-detect per connect (a DHCP renew may have
@@ -1008,7 +1005,7 @@ impl ConnectionLane {
             .ok_or_else(|| {
                 SessionError::Plan("no default route — no uplink for the kill switch".to_owned())
             })?;
-        let mut executor = protonwire_net::route_txn::RtnetlinkExecutor::new(net.handle.clone());
+        let mut executor = veilport_net::route_txn::RtnetlinkExecutor::new(net.handle.clone());
         let inputs = session_inputs(net, tun_ifindex, uplink_ifname);
         let policy = KillSwitchPolicy {
             tun_ifindex,
@@ -1027,7 +1024,7 @@ impl ConnectionLane {
             net,
             inputs.generation,
             &result,
-            protonwire_net::kill_switch::live_generation,
+            veilport_net::kill_switch::live_generation,
         );
         result.map_err(Into::into)
     }
@@ -1610,7 +1607,7 @@ fn retire_lane<C>(slot: &Slot<C>, lane: &std::sync::Weak<Mutex<LaneState>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protonwire_net::session::KillSwitchPosture;
+    use veilport_net::session::KillSwitchPosture;
 
     /// The kill switch blocks exactly pvpnclient's local-service
     /// address, v4 AND v6, and never the client address itself.
@@ -1635,12 +1632,12 @@ mod tests {
     fn claim_session_takes_only_this_pumps_entry_once() {
         fn session_state(generation: u64) -> SessionState {
             SessionState {
-                plan: protonwire_net::tables::plan_tables(&Default::default()),
+                plan: veilport_net::tables::plan_tables(&Default::default()),
                 installed_ops: Vec::new(),
                 dns_evidence: None,
-                dns_backend: protonwire_net::dns::DnsBackend::ResolvConf,
+                dns_backend: veilport_net::dns::DnsBackend::ResolvConf,
                 dns_mutated: false,
-                generation: protonwire_net::kill_switch::GenerationId(generation),
+                generation: veilport_net::kill_switch::GenerationId(generation),
                 kill_switch_armed: true,
             }
         }
@@ -1686,7 +1683,7 @@ mod tests {
         let claimed = claim_session(&our_slot, &weak).expect("our entry's session");
         assert_eq!(
             claimed.generation,
-            protonwire_net::kill_switch::GenerationId(7)
+            veilport_net::kill_switch::GenerationId(7)
         );
         assert!(
             claim_session(&our_slot, &weak).is_none(),
@@ -1698,10 +1695,10 @@ mod tests {
 
     fn session_state(generation: GenerationId) -> SessionState {
         SessionState {
-            plan: protonwire_net::tables::plan_tables(&Default::default()),
+            plan: veilport_net::tables::plan_tables(&Default::default()),
             installed_ops: Vec::new(),
             dns_evidence: None,
-            dns_backend: protonwire_net::dns::DnsBackend::ResolvConf,
+            dns_backend: veilport_net::dns::DnsBackend::ResolvConf,
             dns_mutated: false,
             generation,
             kill_switch_armed: true,
@@ -1715,7 +1712,7 @@ mod tests {
     /// rolled-back switch, or an unreadable table leaves it as it was.
     #[test]
     fn a_failed_composition_records_only_a_committed_switch() {
-        use protonwire_net::kill_switch::KillSwitchError;
+        use veilport_net::kill_switch::KillSwitchError;
         let runtime = test_runtime();
         let net = crate::netctx::test_context(&runtime, KillSwitchPosture::Permanent, None);
         let kept = net.next_generation();
@@ -1805,7 +1802,7 @@ mod tests {
     /// after the first, traffic blocked for good.
     #[test]
     fn a_permanent_switch_stays_replaceable_after_its_session_ends() {
-        use protonwire_net::kill_switch::{ApplyDecision, decide_live};
+        use veilport_net::kill_switch::{ApplyDecision, decide_live};
         let runtime = test_runtime();
         let net = crate::netctx::test_context(&runtime, KillSwitchPosture::Permanent, None);
         // Connect #1: a fresh install (no table, no record).
@@ -2023,10 +2020,10 @@ mod tests {
             interface_up: true,
             interface_error: None,
             connection: EngineConnectionState::ConnectingToAgent {
-                peer: protonwire_protocol::engine::EnginePeerRef {
+                peer: veilport_protocol::engine::EnginePeerRef {
                     peer_id: "uk-42".to_owned(),
                     entry_ip: "185.159.158.1".parse().unwrap(),
-                    protocol: protonwire_protocol::engine::EngineTransport::WireGuardUdp,
+                    protocol: veilport_protocol::engine::EngineTransport::WireGuardUdp,
                     port: 51820,
                 },
                 wait: None,
@@ -2036,10 +2033,10 @@ mod tests {
             interface_up: true,
             interface_error: None,
             connection: EngineConnectionState::Connected {
-                peer: protonwire_protocol::engine::EnginePeerRef {
+                peer: veilport_protocol::engine::EnginePeerRef {
                     peer_id: "uk-42".to_owned(),
                     entry_ip: "185.159.158.1".parse().unwrap(),
-                    protocol: protonwire_protocol::engine::EngineTransport::WireGuardUdp,
+                    protocol: veilport_protocol::engine::EngineTransport::WireGuardUdp,
                     port: 51820,
                 },
                 agent: None,
@@ -2059,7 +2056,7 @@ mod tests {
         Arc<crate::port_forward::PfCell>,
     ) {
         use crate::port_forward::tests::{FakeEnv, Seen, cell, granted};
-        use protonwire_pf::nat_pmp::Protocol;
+        use veilport_pf::nat_pmp::Protocol;
         let env = FakeEnv::with_answers(vec![granted(Protocol::Udp), granted(Protocol::Tcp)]);
         let pf = Arc::new(cell(&env));
         pf.sync(true);
@@ -2074,7 +2071,7 @@ mod tests {
     #[test]
     fn finish_tear_releases_port_forwarding_and_closes_the_cell() {
         use crate::port_forward::tests::{Seen, release_request};
-        use protonwire_pf::nat_pmp::Protocol;
+        use veilport_pf::nat_pmp::Protocol;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2094,7 +2091,7 @@ mod tests {
     #[test]
     fn drain_teardown_releases_port_forwarding() {
         use crate::port_forward::tests::{Seen, release_request};
-        use protonwire_pf::nat_pmp::Protocol;
+        use veilport_pf::nat_pmp::Protocol;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2121,14 +2118,14 @@ mod tests {
     mod pump_arms {
         use super::*;
         use crate::port_forward::tests::{FakeEnv, Seen, granted};
-        use protonwire_core::state::EventSinkFn;
-        use protonwire_pf::nat_pmp::Protocol;
-        use protonwire_protocol::engine::{
-            EngineAgentInfo, EngineAgentSettings, EnginePeerRef, EngineTransport,
-        };
-        use protonwire_store::config::SystemConfig;
         use std::net::{IpAddr, Ipv4Addr};
         use std::sync::mpsc;
+        use veilport_core::state::EventSinkFn;
+        use veilport_pf::nat_pmp::Protocol;
+        use veilport_protocol::engine::{
+            EngineAgentInfo, EngineAgentSettings, EnginePeerRef, EngineTransport,
+        };
+        use veilport_store::config::SystemConfig;
 
         struct ScriptedConnection {
             events: mpsc::Receiver<EngineEvent>,
@@ -2139,7 +2136,7 @@ mod tests {
         }
 
         impl crate::fork::AcceptsForkSelector for ScriptedConnection {
-            fn provide_fork_selector(&self, _selector: &protonwire_protocol::EngineForkSelector) {
+            fn provide_fork_selector(&self, _selector: &veilport_protocol::EngineForkSelector) {
                 self.provided.fetch_add(1, Ordering::SeqCst);
             }
         }
@@ -2206,9 +2203,9 @@ mod tests {
         impl crate::fork::ForkSource for AlwaysForks {
             fn fork(
                 &self,
-            ) -> Result<protonwire_protocol::EngineForkSelector, crate::fork::ForkFailure>
+            ) -> Result<veilport_protocol::EngineForkSelector, crate::fork::ForkFailure>
             {
-                Ok(protonwire_protocol::EngineForkSelector::new(
+                Ok(veilport_protocol::EngineForkSelector::new(
                     "selector".into(),
                     Vec::new(),
                 ))
@@ -2405,7 +2402,7 @@ mod tests {
             let provided = Arc::clone(&rig.provided);
             run_pump(&mut rig, &Arc::downgrade(&lane), move |sender, critical| {
                 critical.lock().unwrap().push(EngineEvent::ApiError {
-                    endpoint: protonwire_protocol::engine::EngineApiEndpoint::Auth,
+                    endpoint: veilport_protocol::engine::EngineApiEndpoint::Auth,
                     http_code: Some(401),
                     refresh_token_invalid: true,
                 });

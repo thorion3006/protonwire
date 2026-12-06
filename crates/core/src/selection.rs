@@ -4,7 +4,7 @@
 //!
 //! The pure function `(catalog, target, policy, constraints) → ranked
 //! candidates` over the S6 catalog document
-//! ([`protonwire_store::catalog::CatalogDocument`]). It performs NO I/O
+//! ([`veilport_store::catalog::CatalogDocument`]). It performs NO I/O
 //! and NO network access: selection reads the *cached* catalog the
 //! daemon strictly loaded (FR-23R — fetching is the S7 single-flight
 //! scheduler's job, never selection's). Everything here is deterministic
@@ -42,7 +42,7 @@
 //!   [`SelectionError::OfficialScoreUnavailable`] refusal (T-1/FR-19A):
 //!   never a silent drop, never a silent substitution of the balanced
 //!   model.
-//! * [`RankingPolicy::Balanced`] — ProtonWire's weighted policy (FR-16;
+//! * [`RankingPolicy::Balanced`] — Veilport's weighted policy (FR-16;
 //!   lower is better) over caller-supplied weights. A positive latency
 //!   weight requires caller-supplied latency observations (the bounded
 //!   on-demand prober is [`crate::probe`]); stability and history have
@@ -112,7 +112,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use protonwire_store::catalog::LogicalServer;
+use veilport_store::catalog::LogicalServer;
 
 /// Latency observations keyed by logical server ID — the caller-supplied
 /// probe results (the bounded on-demand prober, [`crate::probe`], fills
@@ -176,7 +176,7 @@ pub enum RankingPolicy {
     /// Proton's opaque catalog score ascending — official Fastest
     /// semantics (FR-14/FR-19A).
     Official,
-    /// ProtonWire's weighted policy over `weights` (FR-16).
+    /// Veilport's weighted policy over `weights` (FR-16).
     Balanced {
         /// The weighted signals (see [`WeightedSignals`]).
         weights: WeightedSignals,
@@ -717,10 +717,10 @@ pub enum SelectionError {
     InvalidCountry(String),
     /// An official-policy request where eligible candidates carry no
     /// Proton score: refuse — request an eligible catalog refresh or
-    /// use an explicit ProtonWire policy; never silently substitute the
+    /// use an explicit Veilport policy; never silently substitute the
     /// balanced model (FR-19A, T-1).
     #[error(
-        "official-score-unavailable: {lacking} of {eligible} eligible servers expose no Proton catalog Score — request an eligible catalog refresh or use an explicit ProtonWire policy"
+        "official-score-unavailable: {lacking} of {eligible} eligible servers expose no Proton catalog Score — request an eligible catalog refresh or use an explicit Veilport policy"
     )]
     OfficialScoreUnavailable {
         /// Eligible candidates lacking a score.
@@ -1233,7 +1233,7 @@ fn needs_port_forwarding_composition(request: &SelectionRequest) -> bool {
 /// nothing returns an empty survivor set with the report; [`select`]
 /// turns that into [`SelectionError::ConstraintsNotSatisfied`].
 pub fn filter_candidates<'a>(
-    catalog: &'a protonwire_store::catalog::CatalogDocument,
+    catalog: &'a veilport_store::catalog::CatalogDocument,
     request: &SelectionRequest,
     context: &SelectionContext,
 ) -> Result<(Vec<&'a LogicalServer>, EliminationReport), SelectionError> {
@@ -1333,7 +1333,7 @@ pub fn filter_candidates<'a>(
 /// no I/O, no network, no clock, no RNG. See the module docs for the
 /// stage order and the policy semantics.
 pub fn select<'a>(
-    catalog: &'a protonwire_store::catalog::CatalogDocument,
+    catalog: &'a veilport_store::catalog::CatalogDocument,
     request: &SelectionRequest,
     context: &SelectionContext,
 ) -> Result<SelectionOutcome<'a>, SelectionError> {
@@ -1584,7 +1584,7 @@ fn optional_match_ratio(
     held as f32 / optional.len() as f32
 }
 
-/// The ProtonWire `balanced` policy (FR-16, lower is better): the
+/// The Veilport `balanced` policy (FR-16, lower is better): the
 /// weighted sum over load (Proton-exposed, normalized 0–1), latency
 /// (caller-supplied, normalized against the observed set), feature
 /// match, and — uniformly zero until their data sources exist post-M4 —
@@ -1740,7 +1740,7 @@ mod tests {
             "ID":"s1","Name":"X#1","EntryCountry":"GB","ExitCountry":"GB",
             "Tier":0,"Features":4,"Status":1,"Load":10,"Score":1.0,
             "Servers":[]}]}"#;
-        let catalog = protonwire_store::catalog::CatalogDocument::from_bytes(body.as_bytes())
+        let catalog = veilport_store::catalog::CatalogDocument::from_bytes(body.as_bytes())
             .expect("the minimal document parses");
         let server = &catalog.logical_servers[0];
         let context = SelectionContext::default();
@@ -2093,13 +2093,13 @@ mod tests {
         }
     }
 
-    fn build_catalog(specs: &[Spec]) -> protonwire_store::catalog::CatalogDocument {
+    fn build_catalog(specs: &[Spec]) -> veilport_store::catalog::CatalogDocument {
         let servers: Vec<String> = specs.iter().map(|s| s.json()).collect();
         let body = format!(
             r#"{{"Code":1000,"StatusID":"t","LogicalServers":[{}]}}"#,
             servers.join(",")
         );
-        protonwire_store::catalog::CatalogDocument::from_bytes(body.as_bytes())
+        veilport_store::catalog::CatalogDocument::from_bytes(body.as_bytes())
             .unwrap_or_else(|e| panic!("test catalog must parse against the S6 contract: {e}"))
     }
 
@@ -3548,7 +3548,7 @@ mod tests {
         // under --nocapture and must stay generous, not sit at the bar.
         let body = synthetic_catalog_20k();
         let started = std::time::Instant::now();
-        let catalog = protonwire_store::catalog::CatalogDocument::from_bytes(body.as_bytes())
+        let catalog = veilport_store::catalog::CatalogDocument::from_bytes(body.as_bytes())
             .expect("the synthetic 20k document must parse against the S6 contract");
         let parsed_after = started.elapsed();
         let request = SelectionRequest {

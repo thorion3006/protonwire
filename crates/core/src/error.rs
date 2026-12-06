@@ -1,6 +1,6 @@
 //! Core error taxonomy mapped onto the frontend API's RPC codes.
 
-use protonwire_frontend_api::{RpcError, RpcErrorCode};
+use veilport_frontend_api::{RpcError, RpcErrorCode};
 
 /// Errors produced by core request handling.
 #[derive(Debug, thiserror::Error)]

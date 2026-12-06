@@ -8,11 +8,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use protonwire_frontend_api::{
+use veilport_frontend_api::{
     DaemonState, Event, EventEnvelope, ForwardedPortState, NetworkIntegration, NoticeLevel,
     PROTOCOL_VERSION, Request, RequestResult, RpcError, VpnState,
 };
-use protonwire_store::config::SystemConfig;
+use veilport_store::config::SystemConfig;
 
 use crate::error::CoreError;
 
@@ -304,7 +304,7 @@ mod tests {
     /// and the snapshot's stamp covers it under the same lock.
     #[test]
     fn forwarded_port_events_fire_on_port_changes_only() {
-        use protonwire_frontend_api::ForwardedPortPhase;
+        use veilport_frontend_api::ForwardedPortPhase;
         let lease = |phase, port| ForwardedPortState {
             phase,
             port,
@@ -348,7 +348,7 @@ mod tests {
     /// retired generation left (emitting the loss).
     #[test]
     fn a_superseded_forwarded_port_generation_is_ignored() {
-        use protonwire_frontend_api::ForwardedPortPhase;
+        use veilport_frontend_api::ForwardedPortPhase;
         let active = |port| ForwardedPortState {
             phase: ForwardedPortPhase::Active,
             port: Some(port),
@@ -521,7 +521,7 @@ mod tests {
             .handle_request(
                 1000,
                 Request::Connect {
-                    target: protonwire_frontend_api::ConnectTarget::Fastest,
+                    target: veilport_frontend_api::ConnectTarget::Fastest,
                     modifiers: None,
                 },
             )
@@ -529,7 +529,7 @@ mod tests {
         // M6: core's arm is the defensive Internal refusal (the
         // daemon's lane owns Connect); the CONTRACT under test — no
         // owner state committed on a refusal — is unchanged.
-        assert_eq!(err.code, protonwire_frontend_api::RpcErrorCode::Internal);
+        assert_eq!(err.code, veilport_frontend_api::RpcErrorCode::Internal);
         // No owner was recorded: a failed request must not squat the
         // host-global owner slot (any subsequent user is equally free to
         // request, and status shows no owner).
@@ -538,12 +538,12 @@ mod tests {
             .handle_request(
                 2000,
                 Request::Connect {
-                    target: protonwire_frontend_api::ConnectTarget::Fastest,
+                    target: veilport_frontend_api::ConnectTarget::Fastest,
                     modifiers: None,
                 },
             )
             .unwrap_err();
-        assert_eq!(err.code, protonwire_frontend_api::RpcErrorCode::Internal);
+        assert_eq!(err.code, veilport_frontend_api::RpcErrorCode::Internal);
     }
 
     #[test]

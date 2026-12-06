@@ -1,6 +1,6 @@
 [package]
-name = "protonwire-daemon"
-description = "ProtonWire privileged host: a thin root daemon around protonwire-core serving the frontend API over a Unix socket (PRD 6.1)"
+name = "veilport-daemon"
+description = "Veilport privileged host: a thin root daemon around veilport-core serving the frontend API over a Unix socket (PRD 6.1)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "protonwire-daemon"
+name = "veilport-daemon"
 path = "src/main.rs"
 
 [lints]
@@ -22,8 +22,8 @@ proton-boringtun = { workspace = true }
 base64 = { workspace = true }
 futures-util = { workspace = true }
 rtnetlink = { workspace = true }
-protonwire-net = { workspace = true }
-protonwire-store = { workspace = true }
+veilport-net = { workspace = true }
+veilport-store = { workspace = true }
 # IT-34's owner-record IT mounts a private tmpfs /run (mount namespace).
 nix = { workspace = true, features = ["mount"] }
 
@@ -38,20 +38,20 @@ nix = { workspace = true }
 # (constructing MuonAuth/MuonCatalog) belongs to the session lane and
 # installs through the provider cells in `services.rs`. The daemon is a
 # server-side app, so the client-side dep gate (frontends reach the
-# service only through protonwire-client) does not apply to this edge.
-protonwire-api = { workspace = true }
-protonwire-core = { workspace = true }
+# service only through veilport-client) does not apply to this edge.
+veilport-api = { workspace = true }
+veilport-core = { workspace = true }
 # M6 slice 3b: the NAT-PMP lease FSM, gateway transport and FR-94A
 # publisher driven by the per-connection port-forwarding worker.
-protonwire-pf = { workspace = true }
-protonwire-protocol = { workspace = true }
-protonwire-frontend-api = { workspace = true }
-protonwire-ipc = { workspace = true }
-protonwire-store = { workspace = true }
+veilport-pf = { workspace = true }
+veilport-protocol = { workspace = true }
+veilport-frontend-api = { workspace = true }
+veilport-ipc = { workspace = true }
+veilport-store = { workspace = true }
 # M6 slice 1b: the lane composition — the M5 session orchestrator,
 # the kill switch, and the mark allocator (all already in-graph via
-# the netns IT harness's dependency on protonwire-net).
-protonwire-net = { workspace = true }
+# the netns IT harness's dependency on veilport-net).
+veilport-net = { workspace = true }
 rtnetlink = { workspace = true }
 futures-util = { workspace = true }
 tokio = { workspace = true }

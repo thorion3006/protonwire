@@ -1,13 +1,13 @@
-# ProtonWire licensing
+# Veilport licensing
 
-Unless a file or bundled dependency says otherwise, ProtonWire is free software:
+Unless a file or bundled dependency says otherwise, Veilport is free software:
 you may redistribute it and/or modify it under the terms of the GNU General
 Public License as published by the Free Software Foundation, either version 3
 of the License, or (at your option) any later version.
 
 See [LICENSE](LICENSE) for the full GNU General Public License version 3 text.
 
-ProtonWire is an independent project and is not affiliated with or endorsed by
+Veilport is an independent project and is not affiliated with or endorsed by
 Proton AG. Proton, Proton VPN, ProTUN, and other names may be trademarks of their
 respective owners.
 

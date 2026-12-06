@@ -1,4 +1,4 @@
-//! `protonwire-tui` — the Ratatui client skeleton (PRD 9.9, FR-127F).
+//! `veilport-tui` — the Ratatui client skeleton (PRD 9.9, FR-127F).
 //!
 //! Milestone 1 renders the Dashboard view from live daemon state over the
 //! shared client SDK and demonstrates the terminal-lifecycle guarantees:
@@ -29,8 +29,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use protonwire_client::{ClientError, ProtonwireClient};
-use protonwire_frontend_api::{
+use veilport_client::{ClientError, VeilportClient};
+use veilport_frontend_api::{
     AgentFeatures, AgentWaitState, ClientSurface, ConnectModifiers, DaemonState, FeaturesState,
     NatMode, NetshieldLevel,
 };
@@ -122,12 +122,12 @@ fn main() {
     // touched. Failure only costs the signal-driven restore (the default
     // disposition returns), so it is reported, not fatal.
     if let Err(e) = install_terminate_handler() {
-        eprintln!("protonwire-tui: cannot install SIGTERM/SIGHUP/SIGINT/SIGQUIT handlers: {e}");
+        eprintln!("veilport-tui: cannot install SIGTERM/SIGHUP/SIGINT/SIGQUIT handlers: {e}");
     }
     let mut terminal = match setup_terminal() {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("protonwire-tui: cannot initialize terminal: {e}");
+            eprintln!("veilport-tui: cannot initialize terminal: {e}");
             std::process::exit(1);
         }
     };
@@ -138,7 +138,7 @@ fn main() {
     let result = run(&mut terminal, options);
     let _ = restore();
     if let Err(e) = result {
-        eprintln!("protonwire-tui: {e}");
+        eprintln!("veilport-tui: {e}");
         std::process::exit(1);
     }
 }
@@ -162,16 +162,16 @@ fn parse_args() -> Options {
             "--socket" => match args.next() {
                 Some(value) => socket = Some(PathBuf::from(value)),
                 None => {
-                    eprintln!("protonwire-tui: --socket requires a value");
+                    eprintln!("veilport-tui: --socket requires a value");
                     std::process::exit(2);
                 }
             },
             "--version" => {
-                println!("protonwire-tui {}", env!("CARGO_PKG_VERSION"));
+                println!("veilport-tui {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             other => {
-                eprintln!("protonwire-tui: unknown argument {other}");
+                eprintln!("veilport-tui: unknown argument {other}");
                 std::process::exit(2);
             }
         }
@@ -231,10 +231,10 @@ fn attempt_both(
     }
 }
 
-fn connect(options: &Options) -> Result<ProtonwireClient, ClientError> {
+fn connect(options: &Options) -> Result<VeilportClient, ClientError> {
     // Trust-check policy (including the debug-only bypass) lives in the
     // SDK (refactorer step 3).
-    protonwire_client::connect_with_socket_override(options.socket.as_deref(), ClientSurface::Tui)
+    veilport_client::connect_with_socket_override(options.socket.as_deref(), ClientSurface::Tui)
 }
 
 /// Set by the SIGTERM/SIGHUP/SIGINT/SIGQUIT handler (R7-4); polled by the
@@ -352,7 +352,7 @@ impl RefreshWorker {
         let flag = Arc::clone(&stop);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let handle = std::thread::Builder::new()
-            .name("protonwire-refresh".into())
+            .name("veilport-refresh".into())
             .spawn(move || {
                 while !flag.load(Ordering::SeqCst) {
                     // R9-4 single-slot newest-wins: publishing REPLACES
@@ -452,7 +452,7 @@ fn change_sender(options: Options) -> (ChangeSender, Arc<OutcomeSlot>) {
         let options = options.clone();
         let worker_slot = Arc::clone(&slot);
         let spawned = std::thread::Builder::new()
-            .name("protonwire-change".into())
+            .name("veilport-change".into())
             .spawn(move || {
                 let outcome = connect(&options)
                     .and_then(|mut client| client.update_features(modifiers))
@@ -807,7 +807,7 @@ fn render(frame: &mut ratatui::Frame, view: &DashboardView<'_>) {
     let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" ProtonWire — Dashboard "),
+            .title(" Veilport — Dashboard "),
     );
     frame.render_widget(paragraph, area);
 }
@@ -911,8 +911,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use protonwire_frontend_api::{NetworkIntegration, PROTOCOL_VERSION, VpnState};
     use ratatui::crossterm::event::KeyCode;
+    use veilport_frontend_api::{NetworkIntegration, PROTOCOL_VERSION, VpnState};
 
     use super::{
         DashboardView, Flow, KeyInput, LoopState, RefreshWorker, STALE_AFTER, Snapshot,
@@ -987,7 +987,7 @@ mod tests {
     /// processing blocks inside the fetch.
     #[test]
     fn keys_and_redraws_keep_flowing_while_the_daemon_stalls() {
-        let dir = std::env::temp_dir().join(format!("protonwire-tui-r73-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("veilport-tui-r73-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket_path = dir.join("stalled.sock");
         let _ = std::fs::remove_file(&socket_path);
@@ -1136,7 +1136,7 @@ mod tests {
     /// M6 S4: each feature key overlays ONE knob on the current request.
     #[test]
     fn feature_keys_change_one_knob_from_the_live_request() {
-        use protonwire_frontend_api::{AgentFeatures, ConnectModifiers, NatMode, NetshieldLevel};
+        use veilport_frontend_api::{AgentFeatures, ConnectModifiers, NatMode, NetshieldLevel};
         let requested = AgentFeatures {
             netshield_level: Some(NetshieldLevel::AdultAdsTrackersMalware),
             split_tcp: Some(true),
@@ -1178,7 +1178,7 @@ mod tests {
     /// notice.
     #[test]
     fn a_feature_key_sends_one_change_and_reports_its_outcome() {
-        use protonwire_frontend_api::{AgentFeatures, ConnectModifiers, FeaturesState};
+        use veilport_frontend_api::{AgentFeatures, ConnectModifiers, FeaturesState};
         let sent = Arc::new(std::sync::Mutex::new(Vec::<ConnectModifiers>::new()));
         let record = Arc::clone(&sent);
         let outcomes = Arc::new(super::OutcomeSlot::default());
@@ -1273,7 +1273,7 @@ mod tests {
     /// the requested/applied/refused feature block.
     #[test]
     fn the_dashboard_renders_jails_and_features() {
-        use protonwire_frontend_api::{
+        use veilport_frontend_api::{
             AgentFeatures, AgentJail, AgentJailReason, AgentWaitState, FeatureSetting,
             FeaturesState, NetshieldLevel,
         };
@@ -1507,10 +1507,8 @@ mod tests {
     /// worker detaches after the grace period and quit stays responsive.
     #[test]
     fn shutdown_detaches_a_stalled_fetch_instead_of_waiting() {
-        let dir = std::env::temp_dir().join(format!(
-            "protonwire-tui-r73-shutdown-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("veilport-tui-r73-shutdown-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket_path = dir.join("stalled.sock");
         let _ = std::fs::remove_file(&socket_path);

@@ -909,8 +909,8 @@ mod tests {
 
     #[test]
     fn rule_location_is_reported() {
-        let r = survey_rule(&rule("protonwire", &[])).unwrap();
-        assert_eq!(r.table.as_deref(), Some("protonwire"));
+        let r = survey_rule(&rule("veilport", &[])).unwrap();
+        assert_eq!(r.table.as_deref(), Some("veilport"));
         assert_eq!(r.chain.as_deref(), Some("chain"));
         assert_eq!(r.handle, Some(7));
     }

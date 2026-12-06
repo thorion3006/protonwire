@@ -1,9 +1,9 @@
-# ProtonWire
+# Veilport
 
 A compiled, Linux-first Proton VPN client built as one Rust workspace,
 reusing Proton's own engines: **ProTUN** as the tunnel/protocol engine and
 **Muon** as the Proton API, authentication, session, and anti-censorship
-transport. ProtonWire is a local VPN control plane — not a wrapper around
+transport. Veilport is a local VPN control plane — not a wrapper around
 `wg-quick` — with a privileged daemon and three unprivileged first-party
 clients (CLI, Ratatui TUI, Tauri GUI) speaking one versioned Unix-socket
 frontend API.
@@ -35,7 +35,7 @@ and runs today:
   registry with UN M49 regional groups, routed Secure Core targets,
   and a bounded on-demand latency prober; over the wire as
   `select`/`groups-list`/`group-show` with the FR-23T provenance set,
-  and in the CLI as `protonwire select <target> [--dry-run --json]`,
+  and in the CLI as `veilport select <target> [--dry-run --json]`,
   `group list|show`, and `connect <target> --dry-run`
 
 Next per the PRD: Milestone 4 (the ProTUN tunnel — the first engine
@@ -44,7 +44,7 @@ prints, `connect` without `--dry-run` is a typed refusal, and
 connecting is not possible in this tree today. The authoritative
 specification set is:
 
-- `docs/PRD-proton-wire.md` — the product requirements (normative)
+- `docs/PRD-veilport.md` — the product requirements (normative)
 - `docs/ADR-0001-monorepo-core-and-clients.md` — the architecture decision
 - `docs/official-parity.yaml` — the official-client parity contract
 - `docs/connection-groups.yaml` — the connection-group catalog
@@ -82,14 +82,14 @@ schemas/    generated JSON Schemas for the frontend API
 packaging/  systemd/Nix/Debian/Fedora/Arch packaging (M8)
 ```
 
-Dependency direction is one-way: clients depend on `protonwire-client` and
+Dependency direction is one-way: clients depend on `veilport-client` and
 frontend schemas only; the daemon depends on core; core depends on
 infrastructure traits and adapters. `cargo run -p xtask -- dep-graph`
 enforces this (PRD NFR-39).
 
 ## Building
 
-ProtonWire builds on any mainstream Linux distribution — CI proves every
+Veilport builds on any mainstream Linux distribution — CI proves every
 commit on stock Ubuntu runners. Two supported paths:
 
 **Nix devshell (recommended, any distro with Nix installed)** — the
@@ -101,8 +101,8 @@ With direnv it activates on entry:
 
 ```sh
 direnv allow                # once: toolchain active in every shell here
-PROTONWIRE_GUI=1 direnv allow   # opt in to the webkit2gtk stack:
-                                # cargo check -p protonwire-gui works
+VEILPORT_GUI=1 direnv allow   # opt in to the webkit2gtk stack:
+                                # cargo check -p veilport-gui works
 ```
 
 Without direnv: `nix-shell` (or `nix-shell --arg gui true`).
@@ -139,16 +139,16 @@ a default member.
 ## Running (development)
 
 ```sh
-cargo run -p protonwire-daemon -- --socket-dir /run/user/$UID/protonwire  # unprivileged dev socket
-PROTONWIRE_DEV_UNSAFE_SOCKET=1 \
-  PROTONWIRE_SOCKET=/run/user/$UID/protonwire/protonwire.sock \
-  cargo run -p protonwire-cli -- status
+cargo run -p veilport-daemon -- --socket-dir /run/user/$UID/veilport  # unprivileged dev socket
+VEILPORT_DEV_UNSAFE_SOCKET=1 \
+  VEILPORT_SOCKET=/run/user/$UID/veilport/veilport.sock \
+  cargo run -p veilport-cli -- status
 ```
 
 Stop the dev daemon with Ctrl+C (a stale socket is detected and removed by
-the next start) or, as root, `protonwire daemon stop`.
+the next start) or, as root, `veilport daemon stop`.
 
-Production sockets live at `/run/protonwire/protonwire.sock`, and clients
+Production sockets live at `/run/veilport/veilport.sock`, and clients
 verify root ownership of the socket, its directory, and the connected
 daemon peer. The development bypass variable is honored **only in debug
 builds** and exists for per-user socket directories; release builds always

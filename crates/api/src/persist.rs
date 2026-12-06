@@ -300,56 +300,56 @@ mod tests {
     #[test]
     fn a_full_login_saves_and_a_repeat_is_coalesced() {
         let (sink, seen) = recording();
-        let mut store = DurableSessionStore::new("protonwire", sink);
-        store.set_auth("protonwire".into(), internal("acc-1", &["loggedin"]));
-        store.set_auth("protonwire".into(), internal("acc-1", &["loggedin"]));
-        store.set_auth("protonwire".into(), internal("acc-2", &["loggedin"]));
+        let mut store = DurableSessionStore::new("veilport", sink);
+        store.set_auth("veilport".into(), internal("acc-1", &["loggedin"]));
+        store.set_auth("veilport".into(), internal("acc-1", &["loggedin"]));
+        store.set_auth("veilport".into(), internal("acc-2", &["loggedin"]));
         assert_eq!(*seen.lock().unwrap(), ["save:acc-1", "save:acc-2"]);
     }
 
     #[test]
     fn a_pending_second_factor_is_never_persisted() {
         let (sink, seen) = recording();
-        let mut store = DurableSessionStore::new("protonwire", sink);
-        store.set_auth("protonwire".into(), internal("acc-2fa", &["twofactor"]));
+        let mut store = DurableSessionStore::new("veilport", sink);
+        store.set_auth("veilport".into(), internal("acc-2fa", &["twofactor"]));
         assert!(seen.lock().unwrap().is_empty());
         // Completing the second factor persists.
-        store.set_auth("protonwire".into(), internal("acc-full", &["full"]));
+        store.set_auth("veilport".into(), internal("acc-full", &["full"]));
         assert_eq!(*seen.lock().unwrap(), ["save:acc-full"]);
     }
 
     #[test]
     fn an_anonymous_mint_on_a_fresh_store_clears_nothing() {
         let (sink, seen) = recording();
-        let mut store = DurableSessionStore::new("protonwire", sink);
+        let mut store = DurableSessionStore::new("veilport", sink);
         store.set_auth(
-            "protonwire".into(),
+            "veilport".into(),
             Auth::anonymous(
                 "anon",
                 Tokens::access("anon-acc", "anon-ref", Vec::<String>::new()),
             ),
         );
-        store.remove_auth(&"protonwire".to_owned());
+        store.remove_auth(&"veilport".to_owned());
         assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]
     fn logout_after_a_save_clears_once() {
         let (sink, seen) = recording();
-        let mut store = DurableSessionStore::new("protonwire", sink);
-        store.set_auth("protonwire".into(), internal("acc-1", &["full"]));
-        store.remove_auth(&"protonwire".to_owned());
-        store.remove_auth(&"protonwire".to_owned());
+        let mut store = DurableSessionStore::new("veilport", sink);
+        store.set_auth("veilport".into(), internal("acc-1", &["full"]));
+        store.remove_auth(&"veilport".to_owned());
+        store.remove_auth(&"veilport".to_owned());
         assert_eq!(*seen.lock().unwrap(), ["save:acc-1", "clear"]);
     }
 
     #[test]
     fn a_refresh_only_auth_keeps_the_durable_envelope() {
         let (sink, seen) = recording();
-        let mut store = DurableSessionStore::new("protonwire", sink);
-        store.set_auth("protonwire".into(), internal("acc-1", &["full"]));
+        let mut store = DurableSessionStore::new("veilport", sink);
+        store.set_auth("veilport".into(), internal("acc-1", &["full"]));
         store.set_auth(
-            "protonwire".into(),
+            "veilport".into(),
             Auth::internal("user-1", "uid-1", Tokens::refresh("refresh-1")),
         );
         assert_eq!(*seen.lock().unwrap(), ["save:acc-1"]);
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn other_keys_never_reach_the_sink() {
         let (sink, seen) = recording();
-        let mut store = DurableSessionStore::new("protonwire", sink);
+        let mut store = DurableSessionStore::new("veilport", sink);
         store.set_auth("other".into(), internal("acc-other", &["full"]));
         store.remove_auth(&"other".to_owned());
         assert!(seen.lock().unwrap().is_empty());
@@ -369,14 +369,14 @@ mod tests {
     fn a_preloaded_session_is_visible_to_muon_and_counts_as_durable() {
         let (sink, seen) = recording();
         let mut store =
-            DurableSessionStore::preloaded("protonwire", credentials("acc-disk"), sink).unwrap();
+            DurableSessionStore::preloaded("veilport", credentials("acc-disk"), sink).unwrap();
         let all = store.get_all_auth();
-        let auth = all.get("protonwire").expect("preloaded");
+        let auth = all.get("veilport").expect("preloaded");
         assert_eq!(auth.acc_tok(), Some("acc-disk"));
         assert_eq!(auth.user_id(), Some("user-1"));
         // Rewriting the same session coalesces; a logout clears it.
-        store.set_auth("protonwire".into(), auth.clone());
-        store.remove_auth(&"protonwire".to_owned());
+        store.set_auth("veilport".into(), auth.clone());
+        store.remove_auth(&"veilport".to_owned());
         assert_eq!(*seen.lock().unwrap(), ["clear"]);
     }
 
@@ -390,10 +390,10 @@ mod tests {
             "RefreshToken": "SECRET-REFRESH",
             "Scopes": [],
         });
-        let error = DurableSessionStore::preloaded("protonwire", anonymous, Arc::clone(&sink))
+        let error = DurableSessionStore::preloaded("veilport", anonymous, Arc::clone(&sink))
             .expect_err("anonymous refused");
         assert!(!format!("{error:?}{error}").contains("SECRET"));
-        let error = DurableSessionStore::preloaded("protonwire", json!({"x": "SECRET"}), sink)
+        let error = DurableSessionStore::preloaded("veilport", json!({"x": "SECRET"}), sink)
             .expect_err("garbled refused");
         assert!(!format!("{error:?}{error}").contains("SECRET"));
     }
@@ -402,7 +402,7 @@ mod tests {
     fn debug_never_renders_credentials() {
         let (sink, _) = recording();
         let store =
-            DurableSessionStore::preloaded("protonwire", credentials("SECRET-ACC"), sink).unwrap();
+            DurableSessionStore::preloaded("veilport", credentials("SECRET-ACC"), sink).unwrap();
         let rendered = format!("{store:?}{:?}", PersistOp::Save(credentials("SECRET-ACC")));
         assert!(!rendered.contains("SECRET"), "{rendered}");
     }

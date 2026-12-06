@@ -1,4 +1,4 @@
-//! `protonwire` — the CLI (PRD 9.1, FR-127E).
+//! `veilport` — the CLI (PRD 9.1, FR-127E).
 //!
 //! Implemented surfaces, by milestone: M1 `status` (human and JSON),
 //! `--version`, and the `daemon status`/`stop` lifecycle against the
@@ -21,18 +21,18 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use commands::Command;
 
-use protonwire_client::{ClientError, ProtonwireClient};
+use veilport_client::{ClientError, VeilportClient};
 
 /// Global options shared by every subcommand.
 #[derive(Debug, Parser)]
 #[command(
-    name = "protonwire",
+    name = "veilport",
     version,
-    about = "ProtonWire — Proton VPN control plane for Linux"
+    about = "Veilport — Proton VPN control plane for Linux"
 )]
 pub(crate) struct Cli {
-    /// Daemon socket path (default: $PROTONWIRE_SOCKET or
-    /// /run/protonwire/protonwire.sock).
+    /// Daemon socket path (default: $VEILPORT_SOCKET or
+    /// /run/veilport/veilport.sock).
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
 
@@ -49,7 +49,7 @@ fn main() {
     let code = match commands::run(&cli.command, cli.socket.as_deref(), cli.no_input) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("protonwire: {e}");
+            eprintln!("veilport: {e}");
             e.exit_code()
         }
     };
@@ -59,11 +59,8 @@ fn main() {
 /// Connects a client honoring the socket override, or the SDK defaults.
 /// The trust-check policy (including the debug-only bypass) lives in the
 /// SDK, not here (refactorer step 3).
-pub(crate) fn connect(socket: Option<&Path>) -> Result<ProtonwireClient, ClientError> {
-    protonwire_client::connect_with_socket_override(
-        socket,
-        protonwire_frontend_api::ClientSurface::Cli,
-    )
+pub(crate) fn connect(socket: Option<&Path>) -> Result<VeilportClient, ClientError> {
+    veilport_client::connect_with_socket_override(socket, veilport_frontend_api::ClientSurface::Cli)
 }
 
 #[cfg(test)]
@@ -75,11 +72,11 @@ mod parse_tests {
     /// Codex PR review finding 7 (P2): trailing_var_arg on the Connect
     /// target swallowed every token after the first target word — including
     /// `--by latency` — so the documented invocation
-    /// `protonwire connect country GB --by latency` failed parsing.
+    /// `veilport connect country GB --by latency` failed parsing.
     #[test]
     fn connect_options_after_target_words_parse() {
         let cli = Cli::try_parse_from([
-            "protonwire",
+            "veilport",
             "connect",
             "country",
             "GB",
@@ -113,7 +110,7 @@ mod parse_tests {
     /// The multi-word target grammar still parses without any options.
     #[test]
     fn connect_bare_multiword_target_still_parses() {
-        let cli = Cli::try_parse_from(["protonwire", "connect", "server", "UK#42"])
+        let cli = Cli::try_parse_from(["veilport", "connect", "server", "UK#42"])
             .expect("bare multi-word target must parse");
         match cli.command {
             Command::Connect { target, by, .. } => {
@@ -124,13 +121,13 @@ mod parse_tests {
         }
     }
 
-    /// Review finding: PRD documents `protonwire servers refresh [--yes]`
+    /// Review finding: PRD documents `veilport servers refresh [--yes]`
     /// (~789-790, ~2059), but `refresh` was a positional SetTrue flag, so
     /// clap's debug asserts panicked on parse — the documented invocation
     /// crashed instead of reaching the milestone-2 refusal.
     #[test]
     fn servers_refresh_parses_as_documented_subcommand() {
-        let cli = Cli::try_parse_from(["protonwire", "servers", "refresh"])
+        let cli = Cli::try_parse_from(["veilport", "servers", "refresh"])
             .expect("`servers refresh` must parse (PRD 9.4)");
         match cli.command {
             Command::Servers {
@@ -139,7 +136,7 @@ mod parse_tests {
             other => panic!("expected Servers refresh, got {other:?}"),
         }
 
-        let cli = Cli::try_parse_from(["protonwire", "servers", "refresh", "--yes"])
+        let cli = Cli::try_parse_from(["veilport", "servers", "refresh", "--yes"])
             .expect("`servers refresh --yes` must parse (PRD 9.4)");
         match cli.command {
             Command::Servers {
@@ -153,8 +150,7 @@ mod parse_tests {
     /// planned milestone, subcommand or not.
     #[test]
     fn bare_servers_still_parses() {
-        let cli =
-            Cli::try_parse_from(["protonwire", "servers"]).expect("bare `servers` must parse");
+        let cli = Cli::try_parse_from(["veilport", "servers"]).expect("bare `servers` must parse");
         match cli.command {
             Command::Servers { sub: None } => {}
             other => panic!("expected bare Servers, got {other:?}"),
@@ -166,20 +162,20 @@ mod parse_tests {
     /// pin's original arm — so the unknown-option shape carries it.)
     #[test]
     fn select_target_stops_at_flags() {
-        let err = Cli::try_parse_from(["protonwire", "select", "fastest", "--nonsense"]);
+        let err = Cli::try_parse_from(["veilport", "select", "fastest", "--nonsense"]);
         assert!(
             err.is_err(),
             "unknown select options must not become target words"
         );
     }
 
-    /// The M3 U7 grammar (PRD §7.3: `protonwire select fastest
+    /// The M3 U7 grammar (PRD §7.3: `veilport select fastest
     /// --dry-run --json`, plus §9.3's selection-plane modifiers and the
     /// §7.3B group subcommands): everything the work order's surface
     /// names must parse.
     #[test]
     fn the_u7_grammar_parses() {
-        let cli = Cli::try_parse_from(["protonwire", "select", "fastest", "--dry-run", "--json"])
+        let cli = Cli::try_parse_from(["veilport", "select", "fastest", "--dry-run", "--json"])
             .expect("the PRD's documented invocation must parse");
         match cli.command {
             Command::Select {
@@ -195,7 +191,7 @@ mod parse_tests {
         }
 
         let cli = Cli::try_parse_from([
-            "protonwire",
+            "veilport",
             "select",
             "country",
             "GB",
@@ -237,7 +233,7 @@ mod parse_tests {
 
         // The group subcommands (§7.3B): list with an origin filter,
         // show with an id; the bare `group` is the list.
-        let cli = Cli::try_parse_from(["protonwire", "group", "list", "--origin", "proton"])
+        let cli = Cli::try_parse_from(["veilport", "group", "list", "--origin", "proton"])
             .expect("`group list --origin proton` must parse (PRD §7.3B)");
         match cli.command {
             Command::Group {
@@ -245,7 +241,7 @@ mod parse_tests {
             } => assert_eq!(origin.as_deref(), Some("proton")),
             other => panic!("expected Group list, got {other:?}"),
         }
-        let cli = Cli::try_parse_from(["protonwire", "group", "show", "proton:anti-censorship"])
+        let cli = Cli::try_parse_from(["veilport", "group", "show", "proton:anti-censorship"])
             .expect("`group show <id>` must parse (PRD §7.3B)");
         match cli.command {
             Command::Group {
@@ -253,8 +249,8 @@ mod parse_tests {
             } => assert_eq!(id, "proton:anti-censorship"),
             other => panic!("expected Group show, got {other:?}"),
         }
-        let cli = Cli::try_parse_from(["protonwire", "group"])
-            .expect("bare `group` is the list (PRD 9.1)");
+        let cli =
+            Cli::try_parse_from(["veilport", "group"]).expect("bare `group` is the list (PRD 9.1)");
         match cli.command {
             Command::Group { sub: None } => {}
             other => panic!("expected bare Group, got {other:?}"),
@@ -262,7 +258,7 @@ mod parse_tests {
 
         // `connect <target> --dry-run [--by ...]` shares the surface.
         let cli = Cli::try_parse_from([
-            "protonwire",
+            "veilport",
             "connect",
             "country",
             "GB",

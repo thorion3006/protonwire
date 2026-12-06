@@ -144,16 +144,16 @@ toml = "1"
 sha2 = "0.11"
 
 # --- Workspace crates -----------------------------------------------------
-protonwire-core = { path = "crates/core", version = "0.1.0" }
-protonwire-frontend-api = { path = "crates/frontend-api", version = "0.1.0" }
-protonwire-client = { path = "crates/client", version = "0.1.0" }
-protonwire-ipc = { path = "crates/ipc", version = "0.1.0" }
-protonwire-api = { path = "crates/api", version = "0.1.0" }
-protonwire-protocol = { path = "crates/protocol", version = "0.1.0" }
-protonwire-net = { path = "crates/net", version = "0.1.0" }
-protonwire-policy = { path = "crates/policy", version = "0.1.0" }
-protonwire-pf = { path = "crates/port-forwarding", version = "0.1.0" }
-protonwire-store = { path = "crates/store", version = "0.1.0" }
+veilport-core = { path = "crates/core", version = "0.1.0" }
+veilport-frontend-api = { path = "crates/frontend-api", version = "0.1.0" }
+veilport-client = { path = "crates/client", version = "0.1.0" }
+veilport-ipc = { path = "crates/ipc", version = "0.1.0" }
+veilport-api = { path = "crates/api", version = "0.1.0" }
+veilport-protocol = { path = "crates/protocol", version = "0.1.0" }
+veilport-net = { path = "crates/net", version = "0.1.0" }
+veilport-policy = { path = "crates/policy", version = "0.1.0" }
+veilport-pf = { path = "crates/port-forwarding", version = "0.1.0" }
+veilport-store = { path = "crates/store", version = "0.1.0" }
 proton-boringtun = { version = "=4.9.0", registry = "proton" } # the v4.0.1 train: pvpnclient 6.0.0 requires ^4.9 with feature disable-queuing (4.x dropped the old `std` feature; default features carry it); the M4 exit IT's mocked peer. PROTON_TRAIN in xtask/src/deps.rs
 
 rtnetlink = "0.24"

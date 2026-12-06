@@ -8,13 +8,13 @@
 //! prove ROLLBACK on a doomed op, and clean up by inverse ops.
 
 use futures_util::StreamExt;
-use protonwire_net::netns;
-use protonwire_net::route_drift::{DesiredRoutes, Ipv6Desired, desired_ops, repair_ops};
-use protonwire_net::route_txn::{
+use veilport_net::netns;
+use veilport_net::route_drift::{DesiredRoutes, Ipv6Desired, desired_ops, repair_ops};
+use veilport_net::route_txn::{
     DestPrefix, Family, NetOp, NetlinkExecutor, RouteSpec, RouteTransaction, RtnetlinkExecutor,
     RuleKind, RuleSpec, plan_with,
 };
-use protonwire_net::tables::TableKind;
+use veilport_net::tables::TableKind;
 
 /// The `lo` interface index inside the namespace (the gate shim
 /// brought it up; it stands in for the TUN-to-be as the routes'
@@ -46,7 +46,7 @@ async fn it_route_transactions() {
     assert_eq!(plan.assignment(TableKind::Bypass).id, 51821);
     assert_eq!(plan.assignment(TableKind::Lan).id, 51822);
 
-    // 2. APPLY the full-tunnel shape: a rule into protonwire-main
+    // 2. APPLY the full-tunnel shape: a rule into veilport-main
     //    plus the default route (lo stands in for the TUN).
     let lo = lo_index(&handle).await;
     let rule = RuleSpec {
@@ -431,7 +431,7 @@ async fn it_crash_replan_owns_stale_state() {
         .expect("plan 2");
     assert_eq!(
         plan2.assignment(TableKind::Main).provenance,
-        protonwire_net::tables::Provenance::Persisted,
+        veilport_net::tables::Provenance::Persisted,
         "the crash's stale rules + the entry-level proof reclaim the id"
     );
     assert_eq!(
@@ -456,9 +456,9 @@ async fn it_crash_replan_owns_stale_state() {
 }
 
 fn crate_persisted_from_plan(
-    plan: &protonwire_net::tables::TablePlan,
-) -> protonwire_net::tables::PersistedTables {
-    protonwire_net::tables::PersistedTables {
+    plan: &veilport_net::tables::TablePlan,
+) -> veilport_net::tables::PersistedTables {
+    veilport_net::tables::PersistedTables {
         main: plan.assignment(TableKind::Main).id,
         bypass: plan.assignment(TableKind::Bypass).id,
         lan: plan.assignment(TableKind::Lan).id,

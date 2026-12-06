@@ -17,7 +17,7 @@
 //!
 //! The walk covers the leaf and every ancestor directory up to and
 //! including a *trust root* — `/` for production callers, the sshd
-//! `StrictModes` rule. `/etc` and every parent of `/etc/protonwire` is
+//! `StrictModes` rule. `/etc` and every parent of `/etc/veilport` is
 //! root-owned 0755 on a real system, so walking to `/` adds no false
 //! rejections there. A shallower trust root is an explicit opt-in for
 //! hermetic tests, which construct the whole tree under the temp
@@ -39,9 +39,9 @@
 //! assertable, down to the named defect) by unprivileged test runners,
 //! who cannot `chown` their artifacts to root.
 //!
-//! Placement: the walker lives in `protonwire-store` beside the system
+//! Placement: the walker lives in `veilport-store` beside the system
 //! config loader that consumes it ([`crate::config`]); the runtime
-//! directory pinning track item (`/run/protonwire`) is expected to reuse
+//! directory pinning track item (`/run/veilport`) is expected to reuse
 //! it from here rather than grow a second walker.
 
 use std::fs::Metadata;
@@ -193,7 +193,7 @@ fn component_chain<'a>(path: &'a Path, trust_root: &Path) -> Result<Vec<&'a Path
 
 /// A strict-mode trust violation. Every variant names the offending path
 /// component and the specific defect, so the surfaced error is directly
-/// actionable (`chown root:root /etc/protonwire`, `chmod g-w ...`, remove
+/// actionable (`chown root:root /etc/veilport`, `chmod g-w ...`, remove
 /// the link, ...).
 #[derive(Debug, thiserror::Error)]
 pub enum FsTrustError {
@@ -432,7 +432,7 @@ mod tests {
         // kernel resolve the path against the live tree, escaping the
         // lexical walk — rejected before any inspection.
         let err = verify_trusted_path(
-            Path::new("/etc/../protonwire/config.yaml"),
+            Path::new("/etc/../veilport/config.yaml"),
             Path::new("/"),
             MissingLeaf::Reject,
         )

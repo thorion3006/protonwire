@@ -1,5 +1,5 @@
 [package]
-name = "protonwire-net"
+name = "veilport-net"
 description = "Linux network control: TUN ownership, netlink policy routing, DNS modes, and the integration adapters (PRD 6.6, Milestone 5)"
 version.workspace = true
 edition.workspace = true
@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-protonwire-frontend-api = { workspace = true }
+veilport-frontend-api = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 rtnetlink = { workspace = true }

@@ -1,5 +1,5 @@
 [package]
-name = "protonwire-pf"
+name = "veilport-pf"
 description = "NAT-PMP port forwarding with lease lifecycle (PRD 7.10, Milestone 6)"
 version.workspace = true
 edition.workspace = true
@@ -17,5 +17,5 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # M6 3c (IT-34): the netns/mount-namespace gate, and mount(2) for the
 # FR-94A publisher's private tmpfs `/run`.
-protonwire-net = { workspace = true }
+veilport-net = { workspace = true }
 nix = { workspace = true, features = ["mount", "fs"] }

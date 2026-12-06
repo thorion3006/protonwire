@@ -1,7 +1,7 @@
 //! LocalAgent requested-versus-applied feature reconciliation
 //! (PRD T-20, FR-23E's honest-settings arm).
 //!
-//! ProtonWire REQUESTS a feature set in the LocalAgent connection
+//! Veilport REQUESTS a feature set in the LocalAgent connection
 //! settings; the server APPLIES what it will (plan tier, server
 //! capability, policy) and reports the applied set in
 //! `AgentConnectionInfo.settings`, refusing some settings outright
@@ -32,7 +32,7 @@ use crate::engine::{EngineAgentSettings, EngineNetshield, EngineSettingType};
 pub struct FeatureDivergence {
     /// The setting that diverged.
     pub setting: EngineSettingType,
-    /// What ProtonWire requested (never `None` — unset requests
+    /// What Veilport requested (never `None` — unset requests
     /// cannot diverge).
     pub requested: RequestedValue,
     /// What the server applied. `None` values mean the server did not

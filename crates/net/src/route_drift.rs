@@ -1,7 +1,7 @@
 //! The routing desired-state lifecycle (FR-35/39/40, M5 slice 3):
 //! what a connected full-tunnel session MUST look like on the host,
 //! how drift from it is detected and repaired, and how disconnect
-//! removes exactly the state ProtonWire owns — never a lookalike's,
+//! removes exactly the state Veilport owns — never a lookalike's,
 //! never another manager's.
 //!
 //! [`crate::route_drift::desired_ops`] renders the full-tunnel shape (FR-35, v4 this
@@ -19,9 +19,9 @@
 use crate::route_txn::{DestPrefix, Family, KERNEL_MAIN, NetOp, RouteSpec, RuleKind, RuleSpec};
 use crate::tables::{TableKind, TablePlan};
 
-/// The policy-rule priority band ProtonWire installs its rules at
+/// The policy-rule priority band Veilport installs its rules at
 /// (below the kernel's reserved 0–32766 user range ceiling; one band
-/// for every ProtonWire rule, stable across reconnects).
+/// for every Veilport rule, stable across reconnects).
 pub const FULL_TUNNEL_RULE_PRIORITY: u32 = 31700;
 
 /// What the session wants from IPv6 (FR-35's ::/0 vs FR-37's leak

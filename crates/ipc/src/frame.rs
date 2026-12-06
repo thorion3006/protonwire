@@ -738,7 +738,7 @@ mod tests {
     /// clamped poll slice away (poll budgets top out at u16::MAX ms ≈
     /// 65.5 s) must not expire the write early. The reachable variant: a
     /// 70 s deadline — the shape a large `IpcClient::set_timeout` (or
-    /// `ProtonwireClient::set_request_timeout`) produces — against a
+    /// `VeilportClient::set_request_timeout`) produces — against a
     /// healthy, writable peer completes immediately.
     ///
     /// Honest disclosure: this test ALSO passes pre-fix. The bug's trigger

@@ -1,4 +1,4 @@
-//! Unix-domain-socket IPC transport for the ProtonWire frontend API
+//! Unix-domain-socket IPC transport for the Veilport frontend API
 //! (PRD 6.3, FR-127).
 //!
 //! The daemon side ([`server::IpcServer`]) binds a root-owned socket,

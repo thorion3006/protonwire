@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use protonwire_protocol::EngineForkSelector;
+use veilport_protocol::EngineForkSelector;
 
 /// The floor between two forks: a session that rejects every selector
 /// cannot turn the engine's requests into a fork loop against the API.
@@ -51,9 +51,9 @@ pub(crate) trait AcceptsForkSelector: Send + 'static {
     fn provide_fork_selector(&self, selector: &EngineForkSelector);
 }
 
-impl AcceptsForkSelector for protonwire_protocol::ActiveConnection {
+impl AcceptsForkSelector for veilport_protocol::ActiveConnection {
     fn provide_fork_selector(&self, selector: &EngineForkSelector) {
-        protonwire_protocol::ActiveConnection::provide_fork_selector(self, selector);
+        veilport_protocol::ActiveConnection::provide_fork_selector(self, selector);
     }
 }
 
@@ -337,7 +337,7 @@ impl ForkTicket {
 /// forking for the engine's own app (`child_id`, the name part of the
 /// app version the engine identifies as).
 pub struct AuthForkSource {
-    auth: Arc<dyn Fn() -> Option<Arc<dyn protonwire_api::AuthenticationApi>> + Send + Sync>,
+    auth: Arc<dyn Fn() -> Option<Arc<dyn veilport_api::AuthenticationApi>> + Send + Sync>,
     child_id: String,
 }
 
@@ -345,7 +345,7 @@ impl AuthForkSource {
     /// A source over `auth` (the daemon's auth cell read) forking for
     /// the app named by `app_version` (`name@version`).
     pub fn new(
-        auth: Arc<dyn Fn() -> Option<Arc<dyn protonwire_api::AuthenticationApi>> + Send + Sync>,
+        auth: Arc<dyn Fn() -> Option<Arc<dyn veilport_api::AuthenticationApi>> + Send + Sync>,
         app_version: &str,
     ) -> Self {
         let child_id = app_version
@@ -367,7 +367,7 @@ impl ForkSource for AuthForkSource {
                 selector.as_str().to_owned(),
                 Vec::new(),
             )),
-            Err(protonwire_api::ApiError::InvalidState(_)) => {
+            Err(veilport_api::ApiError::InvalidState(_)) => {
                 Err(ForkFailure::ReauthenticationRequired)
             }
             Err(error) => Err(ForkFailure::Failed(error.to_string())),

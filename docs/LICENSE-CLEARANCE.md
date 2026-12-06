@@ -1,4 +1,4 @@
-# ProtonWire dependency license clearance
+# Veilport dependency license clearance
 
 **Cleared: 2026-10-08** (owner decision); **extended 2026-12-05** to
 the protun v4.0.1 train (owner decision; see the extension section

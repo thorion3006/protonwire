@@ -1,5 +1,5 @@
 [package]
-name = "protonwire-credential-agent"
+name = "veilport-credential-agent"
 description = "Optional unprivileged per-user keyring broker: same-UID Secret Service/KWallet access registering outbound to the root daemon (PRD 6.3, 7.1A)"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "protonwire-credential-agent"
+name = "veilport-credential-agent"
 path = "src/main.rs"
 
 [lints]

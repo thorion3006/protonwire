@@ -22,22 +22,22 @@ impl ConfigPaths {
     /// The production locations.
     pub fn system() -> Self {
         Self {
-            system_config: PathBuf::from("/etc/protonwire/config.yaml"),
-            state_file: PathBuf::from("/var/lib/protonwire/state.json"),
-            cache_dir: PathBuf::from("/var/cache/protonwire"),
-            socket_dir: PathBuf::from("/run/protonwire"),
-            socket_name: "protonwire.sock".into(),
+            system_config: PathBuf::from("/etc/veilport/config.yaml"),
+            state_file: PathBuf::from("/var/lib/veilport/state.json"),
+            cache_dir: PathBuf::from("/var/cache/veilport"),
+            socket_dir: PathBuf::from("/run/veilport"),
+            socket_name: "veilport.sock".into(),
         }
     }
 
     /// Locations rooted under a single directory (tests, development).
     pub fn rooted(root: &Path) -> Self {
         Self {
-            system_config: root.join("etc/protonwire/config.yaml"),
-            state_file: root.join("var/lib/protonwire/state.json"),
-            cache_dir: root.join("var/cache/protonwire"),
-            socket_dir: root.join("run/protonwire"),
-            socket_name: "protonwire.sock".into(),
+            system_config: root.join("etc/veilport/config.yaml"),
+            state_file: root.join("var/lib/veilport/state.json"),
+            cache_dir: root.join("var/cache/veilport"),
+            socket_dir: root.join("run/veilport"),
+            socket_name: "veilport.sock".into(),
         }
     }
 
@@ -54,18 +54,12 @@ mod tests {
     #[test]
     fn system_paths_match_prd() {
         let paths = ConfigPaths::system();
-        assert_eq!(
-            paths.system_config,
-            Path::new("/etc/protonwire/config.yaml")
-        );
-        assert_eq!(
-            paths.state_file,
-            Path::new("/var/lib/protonwire/state.json")
-        );
-        assert_eq!(paths.cache_dir, Path::new("/var/cache/protonwire"));
+        assert_eq!(paths.system_config, Path::new("/etc/veilport/config.yaml"));
+        assert_eq!(paths.state_file, Path::new("/var/lib/veilport/state.json"));
+        assert_eq!(paths.cache_dir, Path::new("/var/cache/veilport"));
         assert_eq!(
             paths.socket_path(),
-            Path::new("/run/protonwire/protonwire.sock")
+            Path::new("/run/veilport/veilport.sock")
         );
     }
 }

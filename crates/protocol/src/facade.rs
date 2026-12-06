@@ -188,7 +188,7 @@ impl PersistenceFacade {
         let worker_health = Arc::clone(&health);
         let worker_overflow = Arc::clone(&overflow);
         let worker = std::thread::Builder::new()
-            .name("protonwire-cache-worker".to_owned())
+            .name("veilport-cache-worker".to_owned())
             .spawn(move || {
                 worker_loop(cache, receiver, &worker_health, &worker_overflow);
             })
@@ -882,7 +882,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-facade-{name}-{}-{}",
+            "veilport-facade-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -964,7 +964,7 @@ mod round2_tests {
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-facade2-{name}-{}-{}",
+            "veilport-facade2-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1033,7 +1033,7 @@ mod round3_tests {
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-facade3-{name}-{}-{}",
+            "veilport-facade3-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1128,7 +1128,7 @@ mod round6_tests {
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-r6-{name}-{}-{}",
+            "veilport-r6-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1274,7 +1274,7 @@ mod round7_tests {
     #[test]
     fn shutdown_drains_pending_retries() {
         let dir = std::path::PathBuf::from(format!(
-            "/tmp/protonwire-r7-drain-{}-{}",
+            "/tmp/veilport-r7-drain-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1423,7 +1423,7 @@ mod round8_tests {
     #[test]
     fn an_overflow_op_reaches_disk() {
         let dir = std::path::PathBuf::from(format!(
-            "/tmp/protonwire-r8-overflow-{}-{}",
+            "/tmp/veilport-r8-overflow-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1469,7 +1469,7 @@ mod round9_tests {
     #[test]
     fn a_stale_queued_op_cannot_overwrite_a_newer_applied_state() {
         let dir = std::path::PathBuf::from(format!(
-            "/tmp/protonwire-r9-order-{}-{}",
+            "/tmp/veilport-r9-order-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1524,7 +1524,7 @@ mod round9_tests {
     #[test]
     fn overflow_drains_while_the_worker_is_parked_idle() {
         let dir = std::path::PathBuf::from(format!(
-            "/tmp/protonwire-r9-idle-{}-{}",
+            "/tmp/veilport-r9-idle-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1599,7 +1599,7 @@ mod round9_tests {
     #[test]
     fn an_older_clear_does_not_wipe_a_newer_applied_key() {
         let dir = std::path::PathBuf::from(format!(
-            "/tmp/protonwire-r10-clear-{}-{}",
+            "/tmp/veilport-r10-clear-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1644,7 +1644,7 @@ mod round9_tests {
     #[test]
     fn coalesce_keeps_the_max_sequence_per_key_regardless_of_arrival() {
         let dir = std::path::PathBuf::from(format!(
-            "/tmp/protonwire-r11-coalesce-{}-{}",
+            "/tmp/veilport-r11-coalesce-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1698,7 +1698,7 @@ mod round9_tests {
     #[test]
     fn the_max_sequence_clear_survives_the_coalesce() {
         let dir = std::path::PathBuf::from(format!(
-            "/tmp/protonwire-r12-clear-{}-{}",
+            "/tmp/veilport-r12-clear-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1738,7 +1738,7 @@ mod round9_tests {
     #[test]
     fn the_sequence_is_assigned_under_the_memory_lock() {
         let dir = std::path::PathBuf::from(format!(
-            "/tmp/protonwire-r12-seq-{}-{}",
+            "/tmp/veilport-r12-seq-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

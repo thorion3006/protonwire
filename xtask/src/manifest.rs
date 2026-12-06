@@ -146,28 +146,28 @@ const EXPECTED_CAPABILITY_IDS: [&str; EXPECTED_CAPABILITY_COUNT] = [
 ];
 
 const ALLOWED_OWNERS: &[&str] = &[
-    "protonwire-core",
-    "protonwire-frontend-api",
-    "protonwire-client",
-    "protonwire-ipc",
-    "protonwire-api",
-    "protonwire-protocol",
-    "protonwire-net",
-    "protonwire-policy",
-    "protonwire-pf",
-    "protonwire-store",
-    "protonwire-daemon",
-    "protonwire-credential-agent",
-    "protonwire-cli",
-    "protonwire-tui",
-    "protonwire-gui",
+    "veilport-core",
+    "veilport-frontend-api",
+    "veilport-client",
+    "veilport-ipc",
+    "veilport-api",
+    "veilport-protocol",
+    "veilport-net",
+    "veilport-policy",
+    "veilport-pf",
+    "veilport-store",
+    "veilport-daemon",
+    "veilport-credential-agent",
+    "veilport-cli",
+    "veilport-tui",
+    "veilport-gui",
     "none",
     "packaging",
 ];
 
 const CANONICAL_TEST_COUNT: usize = 92;
 
-/// The canonical test inventory (docs/PRD-proton-wire.md sections
+/// The canonical test inventory (docs/PRD-veilport.md sections
 /// 17.1-17.3): 37 unit (T-*), 30 integration (IT-*), and 25 end-to-end
 /// (E2E-*) ids, extracted from the PRD once and recorded here — the same
 /// pin family as EXPECTED_CAPABILITY_IDS. Every `tests:` reference in the
@@ -916,7 +916,7 @@ capabilities:
         .to_string();
         for id in ids {
             yaml.push_str(&format!(
-                "  - id: {id}\n    area: account\n    status: required\n    behavior: Does something.\n    owner: protonwire-api\n    sources: [docs]\n    tests: [T-1]\n"
+                "  - id: {id}\n    area: account\n    status: required\n    behavior: Does something.\n    owner: veilport-api\n    sources: [docs]\n    tests: [T-1]\n"
             ));
         }
         yaml
@@ -1326,7 +1326,7 @@ capabilities:
         // repo-relative path that exists in-tree.
         let yaml = good_manifest_yaml().replacen(
             "  docs: https://example.com",
-            "  docs: docs/PRD-proton-wire.md",
+            "  docs: docs/PRD-veilport.md",
             1,
         );
         let path = temp_yaml("source-in-tree", &yaml);
@@ -1368,7 +1368,7 @@ capabilities:
 
         // The violation must NAME the phantom id.
         let (statuses, sources, test_ids) = contexts();
-        let mut capability = cap("account.login", "account", "required", "protonwire-api");
+        let mut capability = cap("account.login", "account", "required", "veilport-api");
         capability.tests = vec!["T-999999".to_string()];
         assert!(
             check_capability(0, &capability, &statuses, &sources, &test_ids)
@@ -1496,7 +1496,7 @@ capabilities:
         let prd = crate::workspace_root()
             .expect("cannot derive the workspace root")
             .join("docs")
-            .join("PRD-proton-wire.md");
+            .join("PRD-veilport.md");
         let text = fs::read_to_string(&prd)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", prd.display()));
         let prd_ids = bold_test_ids(test_plan_section(&text));
@@ -1567,7 +1567,7 @@ capabilities:
     fn verified_without_evidence_fails() {
         let yaml = good_manifest_yaml().replacen(
             "  - id: legacy.openvpn",
-            "  - id: account.magic\n    area: account\n    status: verified\n    behavior: Magic.\n    owner: protonwire-api\n    sources: [docs]\n    tests: [T-3]\n  - id: legacy.openvpn",
+            "  - id: account.magic\n    area: account\n    status: verified\n    behavior: Magic.\n    owner: veilport-api\n    sources: [docs]\n    tests: [T-3]\n  - id: legacy.openvpn",
             1,
         );
         let path = temp_yaml("verified", &yaml);
@@ -1579,7 +1579,7 @@ capabilities:
     fn blocked_upstream_without_blocker_fails() {
         let yaml = good_manifest_yaml().replacen(
             "  - id: legacy.openvpn",
-            "  - id: account.hv\n    area: account\n    status: blocked-upstream\n    behavior: HV.\n    owner: protonwire-api\n    sources: [docs]\n    tests: [T-4]\n  - id: legacy.openvpn",
+            "  - id: account.hv\n    area: account\n    status: blocked-upstream\n    behavior: HV.\n    owner: veilport-api\n    sources: [docs]\n    tests: [T-4]\n  - id: legacy.openvpn",
             1,
         );
         let path = temp_yaml("blocked", &yaml);
@@ -1618,7 +1618,7 @@ capabilities:
         let (statuses, sources, test_ids) = contexts();
         let violations = check_capability(
             0,
-            &cap("account.login", "accounts", "required", "protonwire-api"),
+            &cap("account.login", "accounts", "required", "veilport-api"),
             &statuses,
             &sources,
             &test_ids,
@@ -1636,7 +1636,7 @@ capabilities:
                     "protocol.smart",
                     "protocols",
                     "required",
-                    "protonwire-protocol"
+                    "veilport-protocol"
                 ),
                 &statuses,
                 &sources,
@@ -1666,7 +1666,7 @@ capabilities:
     #[test]
     fn unknown_status_and_source_are_rejected() {
         let (statuses, sources, test_ids) = contexts();
-        let mut capability = cap("account.login", "account", "dreaming", "protonwire-api");
+        let mut capability = cap("account.login", "account", "dreaming", "veilport-api");
         capability.sources = vec!["nowhere".to_string()];
         let violations = check_capability(0, &capability, &statuses, &sources, &test_ids);
         assert!(
@@ -1684,7 +1684,7 @@ capabilities:
     #[test]
     fn malformed_tests_are_rejected() {
         let (statuses, sources, test_ids) = contexts();
-        let mut capability = cap("account.login", "account", "required", "protonwire-api");
+        let mut capability = cap("account.login", "account", "required", "veilport-api");
         capability.tests = vec!["T-1".to_string(), "unit-9".to_string()];
         let violations = check_capability(0, &capability, &statuses, &sources, &test_ids);
         assert!(violations.iter().any(|v| v.contains("unit-9")));

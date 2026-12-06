@@ -5299,208 +5299,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "protonwire-api"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "muon",
- "nix 0.32.0",
- "proton-srp",
- "protonwire-core",
- "protonwire-frontend-api",
- "protonwire-store",
- "rand 0.10.4",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "zeroize",
-]
-
-[[package]]
-name = "protonwire-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "protonwire-client",
- "protonwire-frontend-api",
- "serde_json",
-]
-
-[[package]]
-name = "protonwire-client"
-version = "0.1.0"
-dependencies = [
- "protonwire-frontend-api",
- "protonwire-ipc",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "protonwire-core"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "protonwire-frontend-api",
- "protonwire-store",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "tracing-subscriber",
- "zeroize",
-]
-
-[[package]]
-name = "protonwire-credential-agent"
-version = "0.1.0"
-dependencies = [
- "clap",
-]
-
-[[package]]
-name = "protonwire-daemon"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "clap",
- "futures-util",
- "getrandom 0.4.3",
- "log",
- "nix 0.32.0",
- "proton-boringtun",
- "protonwire-api",
- "protonwire-core",
- "protonwire-frontend-api",
- "protonwire-ipc",
- "protonwire-net",
- "protonwire-pf",
- "protonwire-protocol",
- "protonwire-store",
- "rtnetlink",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "protonwire-frontend-api"
-version = "0.1.0"
-dependencies = [
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "protonwire-gui"
-version = "0.1.0"
-dependencies = [
- "protonwire-client",
- "protonwire-frontend-api",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
-]
-
-[[package]]
-name = "protonwire-ipc"
-version = "0.1.0"
-dependencies = [
- "nix 0.32.0",
- "protonwire-frontend-api",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "protonwire-net"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "getrandom 0.4.3",
- "nix 0.32.0",
- "protonwire-frontend-api",
- "rtnetlink",
- "rustables",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "protonwire-pf"
-version = "0.1.0"
-dependencies = [
- "nix 0.32.0",
- "protonwire-net",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "protonwire-policy"
-version = "0.1.0"
-dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "protonwire-protocol"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chacha20poly1305",
- "getrandom 0.4.3",
- "libc",
- "log",
- "nix 0.32.0",
- "proton-boringtun",
- "protonwire-net",
- "protun",
- "rustls-pki-types",
- "thiserror 2.0.21",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "protonwire-store"
-version = "0.1.0"
-dependencies = [
- "keyring-core",
- "nix 0.32.0",
- "protonwire-frontend-api",
- "serde",
- "serde_json",
- "serde_norway",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "zbus-secret-service-keyring-store",
- "zeroize",
-]
-
-[[package]]
-name = "protonwire-tui"
-version = "0.1.0"
-dependencies = [
- "nix 0.32.0",
- "protonwire-client",
- "protonwire-frontend-api",
- "ratatui",
-]
-
-[[package]]
 name = "protun"
 version = "4.0.1"
 source = "git+https://github.com/ProtonVPN/protun?rev=4decc6211a9be61d488273b16f4658fa3c9583d0#4bdad7ae99b4f9247e944744857d7192f4abeebf"
@@ -7988,6 +7786,208 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "veilport-api"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "muon",
+ "nix 0.32.0",
+ "proton-srp",
+ "rand 0.10.4",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "veilport-core",
+ "veilport-frontend-api",
+ "veilport-store",
+ "zeroize",
+]
+
+[[package]]
+name = "veilport-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde_json",
+ "veilport-client",
+ "veilport-frontend-api",
+]
+
+[[package]]
+name = "veilport-client"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "veilport-frontend-api",
+ "veilport-ipc",
+]
+
+[[package]]
+name = "veilport-core"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "veilport-frontend-api",
+ "veilport-store",
+ "zeroize",
+]
+
+[[package]]
+name = "veilport-credential-agent"
+version = "0.1.0"
+dependencies = [
+ "clap",
+]
+
+[[package]]
+name = "veilport-daemon"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "futures-util",
+ "getrandom 0.4.3",
+ "log",
+ "nix 0.32.0",
+ "proton-boringtun",
+ "rtnetlink",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "veilport-api",
+ "veilport-core",
+ "veilport-frontend-api",
+ "veilport-ipc",
+ "veilport-net",
+ "veilport-pf",
+ "veilport-protocol",
+ "veilport-store",
+]
+
+[[package]]
+name = "veilport-frontend-api"
+version = "0.1.0"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "veilport-gui"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "veilport-client",
+ "veilport-frontend-api",
+]
+
+[[package]]
+name = "veilport-ipc"
+version = "0.1.0"
+dependencies = [
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "veilport-frontend-api",
+]
+
+[[package]]
+name = "veilport-net"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "getrandom 0.4.3",
+ "nix 0.32.0",
+ "rtnetlink",
+ "rustables",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "veilport-frontend-api",
+]
+
+[[package]]
+name = "veilport-pf"
+version = "0.1.0"
+dependencies = [
+ "nix 0.32.0",
+ "thiserror 2.0.21",
+ "veilport-net",
+]
+
+[[package]]
+name = "veilport-policy"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "veilport-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "getrandom 0.4.3",
+ "libc",
+ "log",
+ "nix 0.32.0",
+ "proton-boringtun",
+ "protun",
+ "rustls-pki-types",
+ "thiserror 2.0.21",
+ "tracing",
+ "veilport-net",
+ "zeroize",
+]
+
+[[package]]
+name = "veilport-store"
+version = "0.1.0"
+dependencies = [
+ "keyring-core",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "veilport-frontend-api",
+ "zbus-secret-service-keyring-store",
+ "zeroize",
+]
+
+[[package]]
+name = "veilport-tui"
+version = "0.1.0"
+dependencies = [
+ "nix 0.32.0",
+ "ratatui",
+ "veilport-client",
+ "veilport-frontend-api",
+]
+
+[[package]]
 name = "version-compare"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8812,14 +8812,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cargo_metadata 0.23.1",
- "protonwire-frontend-api",
- "protonwire-net",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "serde_norway",
  "sha2 0.11.3",
  "toml 1.2.3+spec-1.1.0",
+ "veilport-frontend-api",
+ "veilport-net",
 ]
 
 [[package]]

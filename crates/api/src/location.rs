@@ -4,7 +4,7 @@
 //! ## Endpoint ownership and transport
 //!
 //! Muon models no `/vpn` endpoints (spike memo Q7/Q8): the user's
-//! location is a ProtonWire-owned typed request sent through
+//! location is a Veilport-owned typed request sent through
 //! `Session::send_with_sdk` — PRD 6.5's sanctioned path for endpoints
 //! Muon does not model (the single required transport, its alternative
 //! routing included, FR-13A), exactly as the S6 catalog and S8
@@ -87,7 +87,7 @@
 //!    parse-summary precedent — serde-style Displays embed the
 //!    offending value verbatim, and this payload's offending value is
 //!    the user's IP).
-//! 3. At rest, the S10 store-side cache (`protonwire-store`'s
+//! 3. At rest, the S10 store-side cache (`veilport-store`'s
 //!    `location` module) writes the payload 0600 — this module never
 //!    persists anything itself.
 //!
@@ -110,7 +110,7 @@ use muon::common::sdk::Sdk;
 use muon::http::{HttpReq, Method};
 
 /// The user-location endpoint (android `getLocation`, spike memo Q7:
-/// a ProtonWire-owned typed request over the Muon transport).
+/// a Veilport-owned typed request over the Muon transport).
 pub const LOCATION_PATH: &str = "/vpn/v1/location";
 
 /// End-to-end time budget for one location fetch. The document is a
@@ -364,7 +364,7 @@ pub struct MuonLocation {
 }
 
 impl MuonLocation {
-    /// Wraps `session`. `sdk` identifies ProtonWire in
+    /// Wraps `session`. `sdk` identifies Veilport in
     /// `x-pm-origin-sdk` (register the same [`Sdk`] on the client
     /// builder); `block_on` bridges to the engine runtime.
     pub fn new<C: muon::Context>(session: muon::Session<C>, sdk: Sdk, block_on: BlockOn) -> Self

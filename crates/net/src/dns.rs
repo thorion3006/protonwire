@@ -34,7 +34,7 @@ pub enum DnsMode {
     /// proof (FR-44: every active resolver routes through the VPN
     /// or is an explicitly permitted LAN resolver).
     System,
-    /// ProtonWire selects and mutates nothing (NOT "DNS is safe" —
+    /// Veilport selects and mutates nothing (NOT "DNS is safe" —
     /// FR-43's explicit disclaimer; the caller must declare
     /// externally managed endpoints that pass the same proof).
     None,
@@ -204,7 +204,7 @@ pub fn apply_resolv_conf(
 ) -> Result<(), DnsError> {
     let content = render_resolv_conf(servers);
     let path = &evidence.path;
-    let tmp = path.with_extension("protonwire.tmp");
+    let tmp = path.with_extension("veilport.tmp");
     std::fs::write(&tmp, &content)?;
     // Atomic rename over (or over the symlink — rename replaces the
     // LINK, not the target, which is the safe direction: the
@@ -270,7 +270,7 @@ pub fn revert_resolv_conf(evidence: &ResolvConfEvidence) -> Result<(), DnsError>
 
 /// Render a resolv.conf for the given servers.
 pub fn render_resolv_conf(servers: &[DnsServer]) -> String {
-    let mut content = String::from("# Managed by ProtonWire — DO NOT EDIT\n");
+    let mut content = String::from("# Managed by Veilport — DO NOT EDIT\n");
     for server in servers {
         content.push_str(&format!("nameserver {}\n", server.address));
     }
@@ -393,7 +393,7 @@ mod tests {
         let content = render_resolv_conf(&servers);
         assert!(content.contains("nameserver 10.2.0.1"));
         assert!(content.contains("nameserver 10.2.0.2"));
-        assert!(content.starts_with("# Managed by ProtonWire"));
+        assert!(content.starts_with("# Managed by Veilport"));
     }
 
     #[test]

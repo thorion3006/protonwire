@@ -26,7 +26,7 @@
 //!
 //! ## Document discipline
 //!
-//! [`CachedLocation`] is ProtonWire's OWN document format (not the
+//! [`CachedLocation`] is Veilport's OWN document format (not the
 //! upstream wire): explicit fields, `deny_unknown_fields`, no
 //! defaults — a drifted or hand-edited document is a hard
 //! [`LocationCacheError::Malformed`], the [`crate::catalog`]
@@ -166,7 +166,7 @@ impl LocationCache {
     /// the document is validated. A missing cache is `Ok(None)` — the
     /// legitimate never-fetched state (the floor predicate then says
     /// a request is due). This is the production loader — the daemon
-    /// runs as root over a root-owned `/var/cache/protonwire` tree.
+    /// runs as root over a root-owned `/var/cache/veilport` tree.
     ///
     /// # Errors
     /// [`LocationCacheError::FsTrust`] when the path is untrusted,

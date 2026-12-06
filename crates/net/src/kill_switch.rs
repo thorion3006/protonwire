@@ -1,12 +1,12 @@
 //! The nftables kill switch (FR-56..65, M5 slice 4): a dedicated,
-//! ATOMICALLY REPLACED `inet protonwire` table whose output base
+//! ATOMICALLY REPLACED `inet veilport` table whose output base
 //! chain defaults to DROP — non-VPN traffic dies in the kernel
 //! (G-7), v4 AND v6 (FR-62: an inet-family default drop needs no
 //! per-family rules to leak-proof both).
 //!
 //! Ownership (FR-59): the table carries a MARKER CHAIN named
 //! `pw-gen-<16-hex>` — the generation of the apply that created it,
-//! persisted by the daemon alongside its table mapping. A `protonwire`
+//! persisted by the daemon alongside its table mapping. A `veilport`
 //! table WITHOUT our marker is a LOOKALIKE: apply refuses, nothing is
 //! flushed, the caller fails closed (FR-65). Rules are built as
 //! netlink data — no shell, no interpolated `nft` command.
@@ -42,8 +42,8 @@ use rustables::{
     list_chains_for_table, list_tables,
 };
 
-/// The kill switch's dedicated table (FR-59: `inet protonwire`).
-pub const TABLE_NAME: &str = "protonwire";
+/// The kill switch's dedicated table (FR-59: `inet veilport`).
+pub const TABLE_NAME: &str = "veilport";
 /// The output base chain: policy DROP is the kill.
 pub const OUTPUT_CHAIN: &str = "pw-output";
 /// The ownership marker chain's name prefix; the suffix is the
@@ -112,7 +112,7 @@ impl GenerationId {
 /// What apply should do with the nftables state it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyDecision {
-    /// No `protonwire` table exists — a fresh install.
+    /// No `veilport` table exists — a fresh install.
     FreshApply,
     /// The table's marker matches the PERSISTED prior generation —
     /// an OWNED replace (atomic delete+recreate in one batch).
@@ -152,7 +152,7 @@ pub fn decide_live(
 #[derive(Debug, thiserror::Error)]
 pub enum KillSwitchError {
     #[error(
-        "a `protonwire` nftables table exists without our marker chain — a lookalike; nothing flushed, failing closed (FR-59)"
+        "a `veilport` nftables table exists without our marker chain — a lookalike; nothing flushed, failing closed (FR-59)"
     )]
     Lookalike,
     #[error("netfilter: {0}")]
@@ -183,7 +183,7 @@ impl From<std::io::Error> for KillSwitchError {
     }
 }
 
-/// Tables named `protonwire` (nftables identity is family AND name; rustables keeps the family accessor crate-private, so a same-name other-family table is indistinguishable from here). ZERO = no table; ONE = the candidate; MORE = ambiguity, which the caller treats as a lookalike (refuse — never guess). Ownership is NOT this name match: it is the PERSISTED-PRIOR-verified marker; a same-name wrong-family table carries no marker of ours and refuses on its own.
+/// Tables named `veilport` (nftables identity is family AND name; rustables keeps the family accessor crate-private, so a same-name other-family table is indistinguishable from here). ZERO = no table; ONE = the candidate; MORE = ambiguity, which the caller treats as a lookalike (refuse — never guess). Ownership is NOT this name match: it is the PERSISTED-PRIOR-verified marker; a same-name wrong-family table carries no marker of ours and refuses on its own.
 fn tables_named_us() -> Result<Vec<Table>, KillSwitchError> {
     Ok(list_tables()?
         .into_iter()
@@ -191,7 +191,7 @@ fn tables_named_us() -> Result<Vec<Table>, KillSwitchError> {
         .collect())
 }
 
-/// The marker generations found in the live `protonwire` table
+/// The marker generations found in the live `veilport` table
 /// (zero or one in practice; a marker-shaped chain set).
 fn marker_generations(table: &Table) -> Result<Vec<GenerationId>, KillSwitchError> {
     let mut found = Vec::new();
@@ -498,12 +498,12 @@ pub fn validate(
     let fail = |message: &str| KillSwitchError::Validation(message.to_owned());
     let named = tables_named_us()?;
     if named.len() > 1 {
-        return Err(fail("multiple protonwire tables — ambiguous, refusing"));
+        return Err(fail("multiple veilport tables — ambiguous, refusing"));
     }
     let table = named
         .into_iter()
         .next()
-        .ok_or_else(|| fail("no protonwire table exists"))?;
+        .ok_or_else(|| fail("no veilport table exists"))?;
     let markers = marker_generations(&table)?;
     if markers != vec![generation] {
         return Err(fail(&format!(
@@ -564,7 +564,7 @@ pub fn enforcement_probe(uplink_ifname: &str) -> Result<(), KillSwitchError> {
     }
 }
 
-/// The generation of the live `protonwire` table's marker — `None`
+/// The generation of the live `veilport` table's marker — `None`
 /// when no table exists or it carries no single marker (a lookalike
 /// shape). Read-only: callers use it to learn whether a FAILED apply
 /// had already committed their batch (validate()/enforcement_probe()
@@ -621,13 +621,13 @@ pub fn dropped_packets() -> Result<u64, KillSwitchError> {
     let named = tables_named_us()?;
     if named.len() > 1 {
         return Err(KillSwitchError::Validation(
-            "multiple protonwire tables — ambiguous evidence".into(),
+            "multiple veilport tables — ambiguous evidence".into(),
         ));
     }
     let table = named
         .into_iter()
         .next()
-        .ok_or_else(|| KillSwitchError::Validation("no protonwire table".into()))?;
+        .ok_or_else(|| KillSwitchError::Validation("no veilport table".into()))?;
     for chain in list_chains_for_table(&table)? {
         if !chain.get_name().is_some_and(|name| name == OUTPUT_CHAIN) {
             continue;
@@ -668,13 +668,13 @@ pub fn terminal_drop_packets() -> Result<u64, KillSwitchError> {
     let named = tables_named_us()?;
     if named.len() > 1 {
         return Err(KillSwitchError::Validation(
-            "multiple protonwire tables — ambiguous evidence".into(),
+            "multiple veilport tables — ambiguous evidence".into(),
         ));
     }
     let table = named
         .into_iter()
         .next()
-        .ok_or_else(|| KillSwitchError::Validation("no protonwire table".into()))?;
+        .ok_or_else(|| KillSwitchError::Validation("no veilport table".into()))?;
     for chain in list_chains_for_table(&table)? {
         if !chain.get_name().is_some_and(|name| name == OUTPUT_CHAIN) {
             continue;
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(GenerationId::from_chain_name("pw-output"), None);
         assert_eq!(GenerationId::from_chain_name("pw-gen-nothex"), None);
         assert_eq!(GenerationId::from_chain_name("pw-gen-"), None);
-        assert_eq!(GenerationId::from_chain_name("protonwire"), None);
+        assert_eq!(GenerationId::from_chain_name("veilport"), None);
         assert_eq!(
             GenerationId::from_chain_name("pw-gen-0000000000000001extra"),
             None

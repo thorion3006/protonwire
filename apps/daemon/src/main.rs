@@ -1,7 +1,7 @@
-//! `protonwire-daemon` — the privileged host (PRD 6.1).
+//! `veilport-daemon` — the privileged host (PRD 6.1).
 //!
 //! The daemon is deliberately thin: it loads and validates configuration,
-//! constructs [`protonwire_core::DaemonCore`], serves the frontend API over
+//! constructs [`veilport_core::DaemonCore`], serves the frontend API over
 //! a Unix socket with peer-credential authorization, and owns process
 //! lifecycle. All product behavior lives in core; the request handler and
 //! event-sink bridge live in this crate's library so they are unit-testable,
@@ -13,24 +13,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::Parser;
-use protonwire_core::redact::init_tracing_filtered;
-use protonwire_store::config::SystemConfig;
-use protonwire_store::paths::ConfigPaths;
 use tracing::{info, warn};
+use veilport_core::redact::init_tracing_filtered;
+use veilport_store::config::SystemConfig;
+use veilport_store::paths::ConfigPaths;
 
-use protonwire_daemon::{BusSink, DaemonHandler};
+use veilport_daemon::{BusSink, DaemonHandler};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "protonwire-daemon",
+    name = "veilport-daemon",
     version,
-    about = "ProtonWire daemon (privileged host)"
+    about = "Veilport daemon (privileged host)"
 )]
 struct Args {
-    /// System configuration path (default: /etc/protonwire/config.yaml).
+    /// System configuration path (default: /etc/veilport/config.yaml).
     #[arg(long)]
     config: Option<PathBuf>,
-    /// IPC socket directory (default: /run/protonwire).
+    /// IPC socket directory (default: /run/veilport).
     #[arg(long)]
     socket_dir: Option<PathBuf>,
     /// Log level filter (overrides `daemon.log_level` from the config;
@@ -172,7 +172,7 @@ fn run(
     // signal-driven stop (the default disposition returns), so it is
     // reported, not fatal.
     if let Err(e) = install_terminate_handler() {
-        eprintln!("protonwire-daemon: cannot install SIGTERM/SIGINT/SIGHUP/SIGQUIT handlers: {e}");
+        eprintln!("veilport-daemon: cannot install SIGTERM/SIGINT/SIGHUP/SIGQUIT handlers: {e}");
     }
     let mut paths = ConfigPaths::system();
     if let Some(config) = &args.config {
@@ -200,7 +200,7 @@ fn run(
     let loaded = match loaded {
         Ok(loaded) => loaded,
         Err(e) => {
-            eprintln!("protonwire-daemon: {e}");
+            eprintln!("veilport-daemon: {e}");
             return 15; // PRD 9.8: config validation failed
         }
     };
@@ -227,21 +227,21 @@ fn run(
     // default precedence (see resolve_bind_location). daemon.socket_group
     // rides along (pr-champion WO-7): the socket is chowned to that group
     // so unprivileged clients can reach a root-owned socket (PRD 6.3).
-    // R9-1: the config default is now Some("protonwire") — the packaged
+    // R9-1: the config default is now Some("veilport") — the packaged
     // group — and bind_with_group applies the hand-off only when running
     // as root, so dev launches without the group are unaffected.
     let config_socket_path = config.daemon.socket_path.clone();
     let config_socket_group = config.daemon.socket_group.clone();
-    let bus = Arc::new(protonwire_ipc::EventBus::new());
+    let bus = Arc::new(veilport_ipc::EventBus::new());
     // The S9 service construction below needs the validated policy too;
     // both holders share one Arc.
     let config_for_services = Arc::clone(&config);
-    let core = Arc::new(protonwire_core::DaemonCore::new(
+    let core = Arc::new(veilport_core::DaemonCore::new(
         env!("CARGO_PKG_VERSION"),
         config,
         Arc::new(BusSink(Arc::clone(&bus))),
     ));
-    let (socket_dir, socket_name) = protonwire_daemon::resolve_bind_location(
+    let (socket_dir, socket_name) = veilport_daemon::resolve_bind_location(
         args.socket_dir.as_deref(),
         config_socket_path.as_deref(),
         &paths.socket_dir,
@@ -258,8 +258,8 @@ fn run(
     // the injected directory — the hermetic-test opt-in, since an
     // unprivileged runner cannot construct a root-owned tree anywhere.
     let services = match &cache_dir {
-        None => protonwire_daemon::DaemonServices::build(Arc::clone(&config_for_services), &paths),
-        Some(dir) => protonwire_daemon::DaemonServices::build_with_trust_root(
+        None => veilport_daemon::DaemonServices::build(Arc::clone(&config_for_services), &paths),
+        Some(dir) => veilport_daemon::DaemonServices::build_with_trust_root(
             Arc::clone(&config_for_services),
             &paths,
             dir,
@@ -268,7 +268,7 @@ fn run(
     let services = match services {
         Ok(services) => Arc::new(services),
         Err(e) => {
-            eprintln!("protonwire-daemon: {e}");
+            eprintln!("veilport-daemon: {e}");
             return 15;
         }
     };
@@ -277,7 +277,7 @@ fn run(
     // and status — but they are recorded: the login family and
     // `account --json` report the value-free reason instead of an
     // empty cell. Same production-only gate as the lane (the harness
-    // runs never touch /var/lib/protonwire).
+    // runs never touch /var/lib/veilport).
     if install_lane {
         wire_session_engine(&services, &config_for_services, &paths);
     }
@@ -293,14 +293,14 @@ fn run(
         match wire_production_lane(&services, &core, &config_for_services, &paths) {
             Ok(runtime) => Some(runtime),
             Err(e) => {
-                eprintln!("protonwire-daemon: connection lane wiring failed: {e}");
+                eprintln!("veilport-daemon: connection lane wiring failed: {e}");
                 return 15;
             }
         }
     } else {
         None
     };
-    let server = match protonwire_ipc::server::IpcServer::bind_with_group(
+    let server = match veilport_ipc::server::IpcServer::bind_with_group(
         &socket_dir,
         &socket_name,
         config_socket_group.as_deref(),
@@ -308,14 +308,14 @@ fn run(
         Ok(server) => server,
         Err(e) => {
             eprintln!(
-                "protonwire-daemon: cannot bind {}: {e}",
+                "veilport-daemon: cannot bind {}: {e}",
                 socket_dir.join(&socket_name).display()
             );
             return 1;
         }
     };
     core.notice(
-        protonwire_frontend_api::NoticeLevel::Info,
+        veilport_frontend_api::NoticeLevel::Info,
         "daemon started (milestone 1 foundation)",
     );
 
@@ -331,7 +331,7 @@ fn run(
     info!(
         socket = %server.socket_path().display(),
         version = env!("CARGO_PKG_VERSION"),
-        "protonwire-daemon serving"
+        "veilport-daemon serving"
     );
     // M2 S12: the signal flag's bridge into the serve loop. Joined after
     // serve returns — the watcher leaves on the stop flag whichever way
@@ -347,7 +347,7 @@ fn run(
     // transport refusal (logged once per window); the loop itself is
     // the missing production wiring. Joined after serve returns so a
     // stop never races a live refresh.
-    let refresh_driver = protonwire_daemon::spawn_automatic_refresh_driver(
+    let refresh_driver = veilport_daemon::spawn_automatic_refresh_driver(
         Arc::clone(&handler.services.scheduler),
         Arc::clone(&stop),
     );
@@ -366,9 +366,9 @@ fn run(
     // before exit (bounded — a stuck store is reported, never waited on
     // forever).
     if let Some(persistence) = services_for_drain.session.persistence() {
-        persistence.shutdown(protonwire_daemon::session::SHUTDOWN_FLUSH_TIMEOUT);
+        persistence.shutdown(veilport_daemon::session::SHUTDOWN_FLUSH_TIMEOUT);
     }
-    info!("protonwire-daemon stopped");
+    info!("veilport-daemon stopped");
     0
 }
 
@@ -377,11 +377,11 @@ fn run(
 /// systemd session) and installs its adapter, or records why it could
 /// not start.
 fn wire_session_engine(
-    services: &protonwire_daemon::DaemonServices,
+    services: &veilport_daemon::DaemonServices,
     config: &SystemConfig,
     paths: &ConfigPaths,
 ) {
-    use protonwire_daemon::session;
+    use veilport_daemon::session;
     let provisioned = services.credential_input.take_provisioned_session();
     let app_version = config.account.api_app_version.clone();
     let os = session::api_os(services.api_bypass.clone(), paths.state_file.parent());
@@ -397,7 +397,7 @@ fn wire_session_engine(
             let fork_auth = Arc::clone(&engine.auth);
             services
                 .forks
-                .install(Arc::new(protonwire_daemon::fork::AuthForkSource::new(
+                .install(Arc::new(veilport_daemon::fork::AuthForkSource::new(
                     Arc::new(move || Some(Arc::clone(&fork_auth))),
                     &config.account.api_app_version,
                 )));
@@ -420,14 +420,14 @@ fn wire_session_engine(
 /// tokio Handle does not keep a runtime alive; the lane's netlink
 /// connection lives on it).
 fn wire_production_lane(
-    services: &protonwire_daemon::DaemonServices,
-    core: &Arc<protonwire_core::DaemonCore>,
+    services: &veilport_daemon::DaemonServices,
+    core: &Arc<veilport_core::DaemonCore>,
     config: &SystemConfig,
     paths: &ConfigPaths,
 ) -> Result<tokio::runtime::Runtime, String> {
-    use protonwire_daemon::connect::ConnectionLane;
-    use protonwire_daemon::netctx::NetContext;
-    use protonwire_protocol::{EncryptedCache, PersistenceFacade};
+    use veilport_daemon::connect::ConnectionLane;
+    use veilport_daemon::netctx::NetContext;
+    use veilport_protocol::{EncryptedCache, PersistenceFacade};
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -442,8 +442,7 @@ fn wire_production_lane(
     // conflicts refuse startup here — the features module owns the
     // rules; the connect path re-validates with the per-connect
     // modifiers and the account's entitlement).
-    let features =
-        protonwire_daemon::features::posture(config).map_err(|error| error.to_string())?;
+    let features = veilport_daemon::features::posture(config).map_err(|error| error.to_string())?;
 
     // The encrypted cache beside the state file (its own keyfile
     // bootstrap; a wrong-size keyfile refuses, never re-keys).
@@ -469,7 +468,7 @@ fn wire_production_lane(
         // The kill-switch ownership record rides the state file: a
         // permanent switch outlives the daemon process, and the next
         // process must prove the preserved table as its own.
-        Some(protonwire_store::StateStore::new(paths.state_file.clone())),
+        Some(veilport_store::StateStore::new(paths.state_file.clone())),
     )
     .map_err(|e| format!("net context: {e}"))?;
     // The daemon's own API sockets carry the engine's bypass mark from
@@ -479,23 +478,24 @@ fn wire_production_lane(
     // The 3c track item: a crash or SIGKILL can leave the last FR-94A
     // file advertising a dead port — remove the recorded owner's before
     // the lane (and any new publication) exists.
-    let pf_record =
-        Arc::new(protonwire_daemon::port_forward::PfOwnerRecord::in_state_dir(&state_dir));
+    let pf_record = Arc::new(veilport_daemon::port_forward::PfOwnerRecord::in_state_dir(
+        &state_dir,
+    ));
     pf_record.sweep();
     // M6 S3: the LocalAgent's API session is a fork of the account
     // session, so it identifies as the same app (Muon refuses an app
     // version without a `name@version` shape, and the API refuses one
     // it does not know — the S1 finding).
     let facade = Arc::new(facade);
-    let user_agent = "ProtonWire".to_owned();
+    let user_agent = "Veilport".to_owned();
     // M6 S3: the certificate is fetched before a connection, into the
     // same cache, identifying exactly as the connection's LocalAgent.
     services.certificates.install(Arc::new(
-        protonwire_daemon::certificate::EngineCertificateStore::new(
-            protonwire_protocol::EngineCertificates::new(
+        veilport_daemon::certificate::EngineCertificateStore::new(
+            veilport_protocol::EngineCertificates::new(
                 user_agent.clone(),
                 config.account.api_app_version.clone(),
-                protonwire_protocol::EngineMuonEnv::Prod,
+                veilport_protocol::EngineMuonEnv::Prod,
                 &state_dir.join("certificate-locks"),
             ),
             Arc::clone(&facade),
@@ -526,17 +526,17 @@ fn wire_production_lane(
 /// an all-invalid list must be a startup refusal, never a silent
 /// zero-server blackout under the tunnel); System/None mutate
 /// nothing.
-fn dns_posture(config: &SystemConfig) -> Result<protonwire_net::dns::DnsConfig, String> {
-    use protonwire_net::dns::{DnsConfig, DnsMode, DnsRouting, DnsServer};
+fn dns_posture(config: &SystemConfig) -> Result<veilport_net::dns::DnsConfig, String> {
+    use veilport_net::dns::{DnsConfig, DnsMode, DnsRouting, DnsServer};
     match config.dns.mode {
-        protonwire_store::config::DnsMode::Proton => Ok(DnsConfig {
+        veilport_store::config::DnsMode::Proton => Ok(DnsConfig {
             mode: DnsMode::Proton,
             servers: vec![DnsServer::new(
                 "10.2.0.1".parse().expect("the gateway resolver"),
             )],
             routing: DnsRouting::ThroughVpn,
         }),
-        protonwire_store::config::DnsMode::Custom => {
+        veilport_store::config::DnsMode::Custom => {
             let mut servers = Vec::new();
             for server in &config.dns.custom_servers {
                 let parsed: std::net::IpAddr = server.parse().map_err(|e| {
@@ -548,18 +548,18 @@ fn dns_posture(config: &SystemConfig) -> Result<protonwire_net::dns::DnsConfig, 
                 mode: DnsMode::Custom,
                 servers,
                 routing: match config.dns.policy {
-                    protonwire_store::config::DnsPolicy::BypassVpn => DnsRouting::BypassVpn,
-                    protonwire_store::config::DnsPolicy::SystemDefault => DnsRouting::SystemDefault,
-                    protonwire_store::config::DnsPolicy::ThroughVpn => DnsRouting::ThroughVpn,
+                    veilport_store::config::DnsPolicy::BypassVpn => DnsRouting::BypassVpn,
+                    veilport_store::config::DnsPolicy::SystemDefault => DnsRouting::SystemDefault,
+                    veilport_store::config::DnsPolicy::ThroughVpn => DnsRouting::ThroughVpn,
                 },
             })
         }
-        protonwire_store::config::DnsMode::System => Ok(DnsConfig {
+        veilport_store::config::DnsMode::System => Ok(DnsConfig {
             mode: DnsMode::System,
             servers: vec![],
             routing: DnsRouting::SystemDefault,
         }),
-        protonwire_store::config::DnsMode::None => Ok(DnsConfig {
+        veilport_store::config::DnsMode::None => Ok(DnsConfig {
             mode: DnsMode::None,
             servers: vec![],
             routing: DnsRouting::ThroughVpn,
@@ -570,13 +570,13 @@ fn dns_posture(config: &SystemConfig) -> Result<protonwire_net::dns::DnsConfig, 
 /// FR-37's leak-block is the safe floor; `auto` negotiation of a
 /// tunnelled v6 rides the features slice (the server-support question
 /// needs the connected catalog).
-fn ipv6_posture(config: &SystemConfig) -> protonwire_net::route_drift::Ipv6Desired {
+fn ipv6_posture(config: &SystemConfig) -> veilport_net::route_drift::Ipv6Desired {
     match config.connection.ipv6.mode {
-        protonwire_store::config::Ipv6Mode::Enabled => {
-            protonwire_net::route_drift::Ipv6Desired::Tunnelled
+        veilport_store::config::Ipv6Mode::Enabled => {
+            veilport_net::route_drift::Ipv6Desired::Tunnelled
         }
-        protonwire_store::config::Ipv6Mode::Auto | protonwire_store::config::Ipv6Mode::Disabled => {
-            protonwire_net::route_drift::Ipv6Desired::Blocked
+        veilport_store::config::Ipv6Mode::Auto | veilport_store::config::Ipv6Mode::Disabled => {
+            veilport_net::route_drift::Ipv6Desired::Blocked
         }
     }
 }
@@ -585,9 +585,9 @@ fn ipv6_posture(config: &SystemConfig) -> protonwire_net::route_drift::Ipv6Desir
 /// — all three modes, not just "is it permanent": `off` must skip the
 /// switch entirely (the live-test regression: an `off` config armed
 /// the switch anyway and a stuck negotiation cut the host's network).
-fn kill_switch_posture(config: &SystemConfig) -> protonwire_net::session::KillSwitchPosture {
-    use protonwire_net::session::KillSwitchPosture;
-    use protonwire_store::config::KillSwitchMode;
+fn kill_switch_posture(config: &SystemConfig) -> veilport_net::session::KillSwitchPosture {
+    use veilport_net::session::KillSwitchPosture;
+    use veilport_store::config::KillSwitchMode;
     match config.features.kill_switch {
         KillSwitchMode::Off => KillSwitchPosture::Off,
         KillSwitchMode::On => KillSwitchPosture::On,
@@ -608,14 +608,14 @@ mod tests {
         let mut config = SystemConfig::default();
         // Proton: the tunnel's gateway resolver, through the VPN.
         let dns = dns_posture(&config).expect("proton posture");
-        assert_eq!(dns.mode, protonwire_net::dns::DnsMode::Proton);
+        assert_eq!(dns.mode, veilport_net::dns::DnsMode::Proton);
         assert_eq!(dns.servers.len(), 1);
         // Custom: valid entries parse; an unparseable entry REFUSES
         // naming the offender (never a silent zero-server blackout).
-        config.dns.mode = protonwire_store::config::DnsMode::Custom;
+        config.dns.mode = veilport_store::config::DnsMode::Custom;
         config.dns.custom_servers = vec!["10.0.0.1".to_owned(), "192.168.1.1".to_owned()];
         let dns = dns_posture(&config).expect("custom posture");
-        assert_eq!(dns.mode, protonwire_net::dns::DnsMode::Custom);
+        assert_eq!(dns.mode, veilport_net::dns::DnsMode::Custom);
         assert_eq!(dns.servers.len(), 2);
         config.dns.custom_servers = vec!["10.0.0.1".to_owned(), "not-an-address".to_owned()];
         let error = dns_posture(&config).expect_err("the invalid entry refuses");
@@ -624,21 +624,21 @@ mod tests {
             "the refusal names the offender: {error}"
         );
         // System/None: no mutation, no servers.
-        config.dns.mode = protonwire_store::config::DnsMode::System;
+        config.dns.mode = veilport_store::config::DnsMode::System;
         assert!(dns_posture(&config).unwrap().servers.is_empty());
-        config.dns.mode = protonwire_store::config::DnsMode::None;
+        config.dns.mode = veilport_store::config::DnsMode::None;
         assert!(dns_posture(&config).unwrap().servers.is_empty());
     }
 
     #[test]
     fn m6_ipv6_posture_blocks_unless_enabled() {
-        type Ipv6DesiredPosture = protonwire_net::route_drift::Ipv6Desired;
+        type Ipv6DesiredPosture = veilport_net::route_drift::Ipv6Desired;
         let mut config = SystemConfig::default();
-        config.connection.ipv6.mode = protonwire_store::config::Ipv6Mode::Enabled;
+        config.connection.ipv6.mode = veilport_store::config::Ipv6Mode::Enabled;
         assert_eq!(ipv6_posture(&config), Ipv6DesiredPosture::Tunnelled);
         for mode in [
-            protonwire_store::config::Ipv6Mode::Auto,
-            protonwire_store::config::Ipv6Mode::Disabled,
+            veilport_store::config::Ipv6Mode::Auto,
+            veilport_store::config::Ipv6Mode::Disabled,
         ] {
             config.connection.ipv6.mode = mode;
             assert_eq!(
@@ -654,8 +654,8 @@ mod tests {
     /// armed-but-removable `On` it used to collapse into.
     #[test]
     fn kill_switch_posture_maps_every_mode() {
-        use protonwire_net::session::KillSwitchPosture;
-        use protonwire_store::config::KillSwitchMode;
+        use veilport_net::session::KillSwitchPosture;
+        use veilport_store::config::KillSwitchMode;
         let mut config = SystemConfig::default();
         assert_eq!(
             kill_switch_posture(&config),
@@ -679,9 +679,9 @@ mod tests {
     /// half-negotiated agent session.
     #[test]
     fn m6_features_posture_maps_and_refuses_the_nat_pf_conflict() {
-        use protonwire_daemon::features;
-        use protonwire_frontend_api::RpcErrorCode;
-        use protonwire_protocol::engine::EngineNetshield;
+        use veilport_daemon::features;
+        use veilport_frontend_api::RpcErrorCode;
+        use veilport_protocol::engine::EngineNetshield;
         let mut config = SystemConfig::default();
         // Defaults: NetShield ads+trackers+malware, accelerator ON,
         // strict NAT, no PF (the FeaturesSection defaults).
@@ -694,12 +694,12 @@ mod tests {
         assert_eq!(features.random_nat, Some(false));
         assert_eq!(features.port_forwarding, Some(false));
         // The T-18 conflict: moderate NAT with port forwarding refuses.
-        config.features.nat = protonwire_store::config::NatMode::Moderate;
+        config.features.nat = veilport_store::config::NatMode::Moderate;
         config.features.port_forwarding = true;
         let error = features::posture(&config).expect_err("the conflict refuses");
         assert_eq!(
             error,
-            protonwire_daemon::features::FeaturesError::NatPortForwardingConflict
+            veilport_daemon::features::FeaturesError::NatPortForwardingConflict
         );
         // Its wire code is InvalidParams (the caller's parameters).
         assert_eq!(error.to_rpc().code, RpcErrorCode::InvalidParams);
@@ -709,7 +709,7 @@ mod tests {
         let features = features::posture(&config).expect("moderate alone");
         assert_eq!(features.random_nat, Some(true));
         assert_eq!(features.port_forwarding, Some(false));
-        config.features.nat = protonwire_store::config::NatMode::Strict;
+        config.features.nat = veilport_store::config::NatMode::Strict;
         config.features.port_forwarding = true;
         let features = features::posture(&config).expect("pf alone");
         assert_eq!(features.random_nat, Some(false));
@@ -717,19 +717,19 @@ mod tests {
         // Every NetShield level maps.
         for (config_level, engine_level) in [
             (
-                protonwire_store::config::NetShieldLevel::Off,
+                veilport_store::config::NetShieldLevel::Off,
                 EngineNetshield::None,
             ),
             (
-                protonwire_store::config::NetShieldLevel::Malware,
+                veilport_store::config::NetShieldLevel::Malware,
                 EngineNetshield::MalwareFilter,
             ),
             (
-                protonwire_store::config::NetShieldLevel::AdsTrackersMalware,
+                veilport_store::config::NetShieldLevel::AdsTrackersMalware,
                 EngineNetshield::AdsAndMalwareFilter,
             ),
             (
-                protonwire_store::config::NetShieldLevel::AdultAdsTrackersMalware,
+                veilport_store::config::NetShieldLevel::AdultAdsTrackersMalware,
                 EngineNetshield::AdultAndAdsAndMalwareFilter,
             ),
         ] {
@@ -816,15 +816,14 @@ mod tests {
         // path makes `create_dir_all` (inside bind) fail — so `run`
         // terminates with the bind-failure exit code instead of reaching
         // the serve loop.
-        let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-fua-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("veilport-daemon-fua-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let blocker = dir.join("not-a-directory");
         std::fs::write(&blocker, b"").unwrap();
         // Hermetic scheduler cache (S9 a): all-absent, so the strict
         // construction is the clean first boot on every runner.
-        let cache_dir = dir.join("var/cache/protonwire");
+        let cache_dir = dir.join("var/cache/veilport");
 
         let args = Args {
             config: Some(dir.join("missing-config.yaml")),
@@ -892,19 +891,19 @@ mod tests {
     /// test's handshake with its own SIGTERM.
     #[test]
     fn delivered_sigterm_sets_the_flag_and_stops_the_serving_daemon_cleanly() {
-        use protonwire_frontend_api::{ClientMessage, ClientSurface, ServerMessage};
         use std::os::unix::net::UnixStream;
+        use veilport_frontend_api::{ClientMessage, ClientSurface, ServerMessage};
 
         install_terminate_handler().expect("handler installs");
         TERMINATE_REQUESTED.store(false, Ordering::Relaxed);
 
         let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-sigterm-{}", std::process::id()));
+            std::env::temp_dir().join(format!("veilport-daemon-sigterm-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Hermetic scheduler cache (S9 a): all-absent, so the strict
         // construction is the clean first boot on every runner.
-        let cache_dir = dir.join("var/cache/protonwire");
+        let cache_dir = dir.join("var/cache/veilport");
         let args = Args {
             config: Some(dir.join("missing-config.yaml")),
             socket_dir: Some(dir.clone()),
@@ -920,7 +919,7 @@ mod tests {
         });
 
         // Wait for the socket, then handshake a live session through it.
-        let socket = dir.join("protonwire.sock");
+        let socket = dir.join("veilport.sock");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !socket.exists() {
             assert!(
@@ -933,11 +932,11 @@ mod tests {
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();
-        protonwire_ipc::frame::write_msg(
+        veilport_ipc::frame::write_msg(
             &mut stream,
             &ClientMessage::Hello {
                 protocol_version: 1,
-                client: protonwire_frontend_api::ClientInfo {
+                client: veilport_frontend_api::ClientInfo {
                     name: "sigterm-test".into(),
                     version: "0".into(),
                     surface: ClientSurface::Other,
@@ -945,7 +944,7 @@ mod tests {
             },
         )
         .unwrap();
-        match protonwire_ipc::frame::read_msg::<_, ServerMessage>(&mut stream).unwrap() {
+        match veilport_ipc::frame::read_msg::<_, ServerMessage>(&mut stream).unwrap() {
             ServerMessage::HelloAck(_) => {} // a live, handshaken session
             other => panic!("expected the hello ack, got {other:?}"),
         }
@@ -1006,10 +1005,9 @@ mod tests {
     /// exit 15 here — the pinned contract is the REFUSAL.
     #[test]
     fn corrupted_deadlines_document_refuses_startup_before_bind() {
-        let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-s9a-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("veilport-daemon-s9a-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let cache_dir = dir.join("var/cache/protonwire");
+        let cache_dir = dir.join("var/cache/veilport");
         std::fs::create_dir_all(&cache_dir).unwrap();
         // Corrupted persisted deadlines: unparseable bytes.
         std::fs::write(cache_dir.join("deadlines.json"), b"{not json").unwrap();
@@ -1043,12 +1041,12 @@ mod tests {
     #[test]
     fn absent_deadlines_document_is_a_normal_first_boot() {
         let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-s9a-ctrl-{}", std::process::id()));
+            std::env::temp_dir().join(format!("veilport-daemon-s9a-ctrl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // The cache tree itself is deliberately NOT created: absent
         // components are soft, so the strict construction passes.
-        let cache_dir = dir.join("var/cache/protonwire");
+        let cache_dir = dir.join("var/cache/veilport");
         let blocker = dir.join("not-a-directory");
         std::fs::write(&blocker, b"").unwrap();
 
@@ -1079,8 +1077,7 @@ mod tests {
             std::env::var_os("CREDENTIALS_DIRECTORY").is_none(),
             "this test's premise is a systemd-free environment"
         );
-        let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-s9d-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("veilport-daemon-s9d-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.yaml");
@@ -1131,9 +1128,9 @@ mod tests {
         // the deepest in the walk — so the rejection holds whether the
         // runner is root or not (the world-writable /tmp above the scratch
         // dir is never reached).
-        let dir = std::env::temp_dir().join(format!("protonwire-daemon-x5-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("veilport-daemon-x5-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let config_dir = dir.join("etc/protonwire");
+        let config_dir = dir.join("etc/veilport");
         std::fs::create_dir_all(&config_dir).unwrap();
         let config = config_dir.join("config.yaml");
         std::fs::write(&config, "schema_version: 2\n").unwrap();

@@ -1,16 +1,16 @@
-//! The ProtonWire routing-table plan (FR-34, IT-25): WHICH table IDs
+//! The Veilport routing-table plan (FR-34, IT-25): WHICH table IDs
 //! the daemon owns, decided BEFORE any netlink write touches the host.
 //!
-//! 51820/51821/51822 (`protonwire-main`/`-bypass`/`-lan`) are
+//! 51820/51821/51822 (`veilport-main`/`-bypass`/`-lan`) are
 //! PREFERRED ids, never unconditional constants: startup inspects
 //! `/etc/iproute2/rt_tables` and the active rules/routes, reuses only
-//! a table PROVEN ProtonWire-owned, otherwise allocates conflict-free
+//! a table PROVEN Veilport-owned, otherwise allocates conflict-free
 //! ids and persists the mapping. A table whose numeric id merely
 //! matches a preferred value is a LOOKALIKE — never reused, never
 //! flushed (the crash-cleanup bar IT-25 pins).
 //!
 //! Ownership evidence is the daemon's PRIVATE persisted mapping
-//! (a state file only ProtonWire writes): a matching rt_tables name
+//! (a state file only Veilport writes): a matching rt_tables name
 //! corroborates but cannot prove (names are forgeable), a DIFFERENT
 //! name at a persisted id contradicts (another manager squatted the
 //! stale record — allocate elsewhere). The survey's `occupied` set
@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 /// allocated.
 const KERNEL_RESERVED_MAX: u32 = 255;
 
-/// The three ProtonWire tables, one per policy lane.
+/// The three Veilport tables, one per policy lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableKind {
     /// The tunnel's own routes (full-tunnel default routes live here).
@@ -58,9 +58,9 @@ impl TableKind {
     /// The canonical rt_tables name for this kind.
     pub fn canonical_name(self) -> &'static str {
         match self {
-            TableKind::Main => "protonwire-main",
-            TableKind::Bypass => "protonwire-bypass",
-            TableKind::Lan => "protonwire-lan",
+            TableKind::Main => "veilport-main",
+            TableKind::Bypass => "veilport-bypass",
+            TableKind::Lan => "veilport-lan",
         }
     }
 }
@@ -84,7 +84,7 @@ pub struct TableAssignment {
     pub provenance: Provenance,
 }
 
-/// The resolved set: which table ids ProtonWire owns this run. This
+/// The resolved set: which table ids Veilport owns this run. This
 /// IS the ownership evidence every later stage checks against —
 /// routes/rules on any id outside the plan are lookalikes and cleanup
 /// must refuse them (IT-25).
@@ -111,7 +111,7 @@ impl TablePlan {
             .collect()
     }
 
-    /// Whether a table id is PROVEN ProtonWire-owned this run — the
+    /// Whether a table id is PROVEN Veilport-owned this run — the
     /// crash-cleanup gate: state on any other id is a lookalike.
     pub fn owns(&self, id: u32) -> bool {
         self.assignments
@@ -153,7 +153,7 @@ pub struct TableSurvey {
     /// unknown from netlink alone.
     pub occupied: BTreeSet<u32>,
     /// The subset of `occupied` whose referencing entries PROVE
-    /// ProtonWire's canonical shapes (the executor's entry-level
+    /// Veilport's canonical shapes (the executor's entry-level
     /// check: priority band, from-all, our rule/route shapes). The
     /// ONLY occupied ids a persisted record may reclaim — occupied
     /// without proof could be a foreign squatter on our stale id
@@ -187,7 +187,7 @@ pub fn parse_rt_tables(text: &str) -> BTreeMap<u32, String> {
         };
         // ONE name token (the round-3 P2): iproute2 reads the first
         // whitespace-delimited token and ignores trailing commentary
-        // (`51820 protonwire-main # managed locally`); our whole-rest
+        // (`51820 veilport-main # managed locally`); our whole-rest
         // read rejected such lines as absent — claiming the id.
         let Some(name) = name.split_whitespace().next() else {
             continue;
@@ -351,10 +351,10 @@ mod tests {
 
 # local
 #
-51820  protonwire-main
+51820  veilport-main
 51820  redefined-later
 not-an-entry
-  51821\tprotonwire-bypass
+  51821\tveilport-bypass
 ";
         let parsed = parse_rt_tables(text);
         assert_eq!(parsed.len(), 6);
@@ -363,7 +363,7 @@ not-an-entry
             parsed[&51820], "redefined-later",
             "later entries override earlier ones, iproute2's behavior"
         );
-        assert_eq!(parsed[&51821], "protonwire-bypass");
+        assert_eq!(parsed[&51821], "veilport-bypass");
         assert!(!parsed.contains_key(&5182));
     }
 
@@ -458,7 +458,7 @@ not-an-entry
             lan: 53002,
         };
         let plan = plan_tables(&survey(
-            &[(53000, "protonwire-main")],
+            &[(53000, "veilport-main")],
             &[53000],
             Some(persisted),
         ));
@@ -473,8 +473,8 @@ not-an-entry
         // The round-3 P2: the whole-rest read rejected this valid
         // iproute2 line (name would carry the comment) — the id read
         // as absent and the planner could claim it.
-        let named = parse_rt_tables("51820 protonwire-main # managed locally\n");
-        assert_eq!(named[&51820], "protonwire-main");
+        let named = parse_rt_tables("51820 veilport-main # managed locally\n");
+        assert_eq!(named[&51820], "veilport-main");
         // The canonical name now matches — a persisted+occupied id
         // with this line is name-proven.
         let persisted = PersistedTables {
@@ -483,7 +483,7 @@ not-an-entry
             lan: 51822,
         };
         let plan = plan_tables(&survey(
-            &[(51820, "protonwire-main")],
+            &[(51820, "veilport-main")],
             &[51820],
             Some(persisted),
         ));
@@ -506,7 +506,7 @@ not-an-entry
         // outside the preferred set.
         let mut named = std::collections::BTreeMap::new();
         named.insert(51820_u32, "someone-else".to_owned());
-        named.insert(51821_u32, "protonwire-bypass".to_owned());
+        named.insert(51821_u32, "veilport-bypass".to_owned());
         for occupied_extra in [0_u32, 51822, 51823, 51824] {
             let mut occupied = std::collections::BTreeSet::from([51820, 51821]);
             if occupied_extra != 0 {
@@ -566,11 +566,11 @@ not-an-entry
     #[test]
     fn a_matching_name_alone_proves_nothing_without_the_record() {
         // IT-25's lookalike bar: rt_tables NAMING a table
-        // "protonwire-main" without our persisted record is not
+        // "veilport-main" without our persisted record is not
         // ownership evidence — names are forgeable. The preferred id
         // is named (by whoever), so the planner must allocate
         // elsewhere and never claim it.
-        let plan = plan_tables(&survey(&[(51820, "protonwire-main")], &[], None));
+        let plan = plan_tables(&survey(&[(51820, "veilport-main")], &[], None));
         assert!(!plan.owns(51820));
         assert_eq!(plan.assignment(TableKind::Main).id, 51823);
         assert_eq!(

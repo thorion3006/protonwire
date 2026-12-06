@@ -28,7 +28,7 @@
 //! credential-shaped value arriving through this trait — username,
 //! password, TOTP code, FIDO2 assertion fields, and imported fork
 //! selectors — crosses the wire boundary into
-//! [`protonwire_core::redact::peer_secret`] storage and is consumed via
+//! [`veilport_core::redact::peer_secret`] storage and is consumed via
 //! `expose()`. The adapter never calls `register_secret` or
 //! `SecretString::new` on wire input; the global scrub registry stays
 //! local-provenance-only. The one registry registration it performs is
@@ -38,7 +38,7 @@
 //! Session persistence: the adapter observes Muon's session state
 //! through [`MemorySessionStore`] (Muon's `Store` contract is
 //! deliberately synchronous and infallible — spike memo Q2); the durable
-//! versioned envelope (`protonwire_store::session`, FR-7C) wraps the
+//! versioned envelope (`veilport_store::session`, FR-7C) wraps the
 //! serialized credentials and is written by the S5 persistence facade,
 //! not by Muon's fire-and-forget hook.
 
@@ -54,8 +54,8 @@ use muon::common::Context;
 use muon::sessions::Session;
 use muon::sessions::SessionCredentials;
 use muon::store::Store;
-use protonwire_core::redact::peer_secret;
-use protonwire_core::redact::register_secret;
+use veilport_core::redact::peer_secret;
+use veilport_core::redact::register_secret;
 
 use crate::ApiError;
 use crate::AuthenticationApi;
@@ -186,7 +186,7 @@ struct AuthState<C: Context> {
     /// the epoch moves, even for the same account.
     epoch: u64,
     pending: Option<PendingTwoFactor>,
-    fork_scrub_guards: Vec<protonwire_core::redact::SecretHandle>,
+    fork_scrub_guards: Vec<veilport_core::redact::SecretHandle>,
 }
 
 /// `AuthenticationApi` over a real Muon client.
@@ -321,7 +321,7 @@ where
     ) -> Result<Self, ApiError> {
         // ER-17: RetryPolicy::never() — the auth family never auto-retries.
         let retry = muon::common::RetryPolicy::default().never();
-        let sdk = muon::common::sdk::Sdk::new("protonwire", env!("CARGO_PKG_VERSION"))
+        let sdk = muon::common::sdk::Sdk::new("veilport", env!("CARGO_PKG_VERSION"))
             .map_err(|e| ApiError::Transport(format!("sdk identity: {e}")))?;
         let os_prng = os_prng().map_err(|e| ApiError::Transport(format!("entropy: {e}")))?;
         let store_view = store.clone();
@@ -392,7 +392,7 @@ where
     }
 
     /// The observed auth as Muon `SessionCredentials` — exactly the
-    /// value the FR-7C envelope persists (`protonwire_store::session`
+    /// value the FR-7C envelope persists (`veilport_store::session`
     /// wraps its serialization verbatim). `None` when the session is
     /// anonymous or absent.
     #[must_use]
@@ -449,7 +449,7 @@ where
         // data adapters' request futures are not `Send`.
         let block_on: crate::BlockOn = Arc::new(move |future| bridge.handle().block_on(future));
         // The same SDK identity the client registered at build time.
-        let sdk = || muon::common::sdk::Sdk::new("protonwire", env!("CARGO_PKG_VERSION")).ok();
+        let sdk = || muon::common::sdk::Sdk::new("veilport", env!("CARGO_PKG_VERSION")).ok();
         Some(crate::SessionAdapters {
             account,
             epoch,

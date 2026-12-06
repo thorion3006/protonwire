@@ -1,4 +1,4 @@
-//! Versioned frontend API schema for ProtonWire (PRD 7.16, NFR-40).
+//! Versioned frontend API schema for Veilport (PRD 7.16, NFR-40).
 //!
 //! This crate is the single source of truth for every type that crosses the
 //! daemon ↔ client Unix-socket boundary. All three first-party clients

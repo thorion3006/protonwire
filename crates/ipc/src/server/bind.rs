@@ -37,13 +37,13 @@ impl IpcServer {
     ///
     /// R9-1: the whole group hand-off (resolution AND chown) is gated on
     /// the daemon running as root. The configuration default is now
-    /// `Some("protonwire")` — the group the shipped package provisions —
+    /// `Some("veilport")` — the group the shipped package provisions —
     /// and an unprivileged dev launch on a box without that group would
     /// otherwise fail the lookup loudly (or the chown with EPERM): a
     /// default must not brick non-root dev, so non-root keeps today's
     /// no-chown behavior. The missing-group fail-loud contract is
     /// therefore a ROOT-daemon contract, and the group's existence is the
-    /// M8 packaging dependency (the package creates the `protonwire`
+    /// M8 packaging dependency (the package creates the `veilport`
     /// group).
     pub fn bind_with_group(
         socket_dir: &Path,
@@ -103,7 +103,7 @@ impl IpcServer {
         set_socket_mode(&socket_path)?;
         if let Some(name) = group {
             // R9-1: the hand-off is a root-daemon contract. Non-root keeps
-            // today's no-chown behavior so the `Some("protonwire")` default
+            // today's no-chown behavior so the `Some("veilport")` default
             // cannot brick a dev launch (unprovisioned group → fail-loud
             // lookup; foreign gid → EPERM). Skipped loudly enough to debug:
             // a debug record, not a refusal.
@@ -868,14 +868,14 @@ mod tests {
     /// production path: a ROOT daemon asked for an unresolvable group must
     /// fail loudly (a typo'd group is a daemon nobody can reach), while a
     /// NON-root daemon (dev) skips the whole hand-off — the
-    /// `Some("protonwire")` default would otherwise brick every dev launch
+    /// `Some("veilport")` default would otherwise brick every dev launch
     /// on a box without the packaged group. The group the package
     /// provisions IS the M8 packaging dependency: the unit that ships the
-    /// daemon creates the `protonwire` group.
+    /// daemon creates the `veilport` group.
     #[test]
     fn bind_with_group_fails_loud_on_an_unknown_group_only_when_root() {
         let dir = tempfile::tempdir().unwrap();
-        let group = Some("protonwire-no-such-group-3f9a");
+        let group = Some("veilport-no-such-group-3f9a");
         if nix::unistd::getuid().is_root() {
             let err = IpcServer::bind_with_group(dir.path(), "nope.sock", group)
                 .map(|_| ())
@@ -972,7 +972,7 @@ mod tests {
     /// R9-1 with the root gate: the whole group hand-off — resolution AND
     /// chown — must run ONLY for a root daemon. A non-root daemon (dev
     /// runs, this suite) keeps today's no-chown behavior, because the new
-    /// `Some("protonwire")` default would otherwise brick every non-root
+    /// `Some("veilport")` default would otherwise brick every non-root
     /// launch: the packaged group does not exist on a dev box (fail-loud
     /// resolution) and a foreign-gid chown answers EPERM. The root arm
     /// still pins the hand-off itself: the chown seam fires EXACTLY ONCE
@@ -996,7 +996,7 @@ mod tests {
         let server = IpcServer::bind_with_resolved(
             dir.path(),
             "seam-nonroot.sock",
-            Some("protonwire"),
+            Some("veilport"),
             &|| false,
             &|name| {
                 resolved.lock().unwrap().push(name.to_owned());

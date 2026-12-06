@@ -3,7 +3,7 @@
 //! lane installs its engine adapters into.
 //!
 //! Architecture: core owns the scheduler POLICY but must not depend on a
-//! transport ([`protonwire_core::scheduler`]'s own architecture note), so
+//! transport ([`veilport_core::scheduler`]'s own architecture note), so
 //! the daemon bridges the S6 adapter traits onto core's seams here:
 //!
 //! * [`CatalogService`] is the [`CatalogFetch`] closure the scheduler is
@@ -24,23 +24,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::RwLock;
 
-use protonwire_api::{ApiError, AuthenticationApi, CatalogApi, CatalogFetch, LoginStatus};
-use protonwire_core::redact::PeerSecret;
-use protonwire_core::scheduler::CatalogFetch as SchedulerFetch;
-use protonwire_core::scheduler::{
+use veilport_api::{ApiError, AuthenticationApi, CatalogApi, CatalogFetch, LoginStatus};
+use veilport_core::redact::PeerSecret;
+use veilport_core::scheduler::CatalogFetch as SchedulerFetch;
+use veilport_core::scheduler::{
     FetchFailure, FetchOutcome, Scheduler, SchedulerConfig, SchedulerError, SystemClock,
 };
-use protonwire_frontend_api::CredentialStartupRead;
-use protonwire_frontend_api::ServersRefreshOutcome;
-use protonwire_frontend_api::ServersRefreshReport;
-use protonwire_store::catalog::CatalogCache;
-use protonwire_store::catalog::CatalogCacheError;
-use protonwire_store::config::SystemConfig;
-use protonwire_store::credential_input::CREDENTIALS_DIRECTORY_VAR;
-use protonwire_store::credential_input::CredentialInputError;
-use protonwire_store::credential_input::CredentialSource;
-use protonwire_store::credential_input::InteractiveProvider;
-use protonwire_store::paths::ConfigPaths;
+use veilport_frontend_api::CredentialStartupRead;
+use veilport_frontend_api::ServersRefreshOutcome;
+use veilport_frontend_api::ServersRefreshReport;
+use veilport_store::catalog::CatalogCache;
+use veilport_store::catalog::CatalogCacheError;
+use veilport_store::config::SystemConfig;
+use veilport_store::credential_input::CREDENTIALS_DIRECTORY_VAR;
+use veilport_store::credential_input::CredentialInputError;
+use veilport_store::credential_input::CredentialSource;
+use veilport_store::credential_input::InteractiveProvider;
+use veilport_store::paths::ConfigPaths;
 
 /// The catalog-adapter provider cell: the session lane INSTALLS the
 /// live `&dyn CatalogApi` (a `MuonCatalog` over the authenticated
@@ -184,7 +184,7 @@ pub fn begin_login_guarded(
     auth: &dyn AuthenticationApi,
     username: &str,
     password: &str,
-) -> Result<protonwire_api::LoginStep, ApiError> {
+) -> Result<veilport_api::LoginStep, ApiError> {
     // The precondition call sequence: refuse every non-logged-out
     // status BEFORE the credentials cross the wire (the client
     // surfaces orchestrate the order — logout or complete the flow
@@ -206,9 +206,9 @@ pub fn begin_login_guarded(
 /// `BeginLogin` doc records ("invalid state semantics"); the login
 /// family's other adapter refusals map onto their S2 codes, transport
 /// onto NetworkUnavailable (PRD 9.8 (6)).
-pub fn api_error_to_rpc(error: ApiError) -> protonwire_frontend_api::RpcError {
-    use protonwire_frontend_api::RpcError;
-    use protonwire_frontend_api::RpcErrorCode;
+pub fn api_error_to_rpc(error: ApiError) -> veilport_frontend_api::RpcError {
+    use veilport_frontend_api::RpcError;
+    use veilport_frontend_api::RpcErrorCode;
     match error {
         ApiError::BlockedUpstream(reason) => RpcError::new(
             RpcErrorCode::UpstreamCapabilityBlocked,
@@ -231,40 +231,38 @@ pub fn api_error_to_rpc(error: ApiError) -> protonwire_frontend_api::RpcError {
 
 /// Maps one adapter login step onto the wire outcome (the shapes are
 /// parallel by design; the wire carries no secrets).
-pub fn login_step_to_wire(
-    step: protonwire_api::LoginStep,
-) -> protonwire_frontend_api::LoginOutcome {
-    use protonwire_frontend_api::LoginOutcome;
+pub fn login_step_to_wire(step: veilport_api::LoginStep) -> veilport_frontend_api::LoginOutcome {
+    use veilport_frontend_api::LoginOutcome;
     match step {
-        protonwire_api::LoginStep::Session(info) => LoginOutcome::Session {
+        veilport_api::LoginStep::Session(info) => LoginOutcome::Session {
             user_id: info.user_id,
             session_id: info.session_id,
         },
-        protonwire_api::LoginStep::Challenge(challenge) => LoginOutcome::Challenge {
+        veilport_api::LoginStep::Challenge(challenge) => LoginOutcome::Challenge {
             totp_enabled: challenge.totp_enabled,
             fido2: challenge
                 .fido2
-                .map(|fido2| protonwire_frontend_api::Fido2ChallengeParams {
+                .map(|fido2| veilport_frontend_api::Fido2ChallengeParams {
                     challenge: fido2.challenge,
                     allow_credentials: fido2.allow_credentials,
                 }),
         },
-        protonwire_api::LoginStep::Blocked(reason) => LoginOutcome::Blocked {
+        veilport_api::LoginStep::Blocked(reason) => LoginOutcome::Blocked {
             reason: match reason {
-                protonwire_api::BlockedReason::HumanVerification => {
-                    protonwire_frontend_api::LoginBlockedReason::HumanVerification
+                veilport_api::BlockedReason::HumanVerification => {
+                    veilport_frontend_api::LoginBlockedReason::HumanVerification
                 }
-                protonwire_api::BlockedReason::OrganizationSso => {
-                    protonwire_frontend_api::LoginBlockedReason::OrganizationSso
+                veilport_api::BlockedReason::OrganizationSso => {
+                    veilport_frontend_api::LoginBlockedReason::OrganizationSso
                 }
-                protonwire_api::BlockedReason::GuestLogin => {
-                    protonwire_frontend_api::LoginBlockedReason::GuestLogin
+                veilport_api::BlockedReason::GuestLogin => {
+                    veilport_frontend_api::LoginBlockedReason::GuestLogin
                 }
-                protonwire_api::BlockedReason::Feedback => {
-                    protonwire_frontend_api::LoginBlockedReason::Feedback
+                veilport_api::BlockedReason::Feedback => {
+                    veilport_frontend_api::LoginBlockedReason::Feedback
                 }
-                protonwire_api::BlockedReason::UnsupportedChallenge => {
-                    protonwire_frontend_api::LoginBlockedReason::UnsupportedChallenge
+                veilport_api::BlockedReason::UnsupportedChallenge => {
+                    veilport_frontend_api::LoginBlockedReason::UnsupportedChallenge
                 }
             },
         },
@@ -273,17 +271,17 @@ pub fn login_step_to_wire(
 
 /// Maps the adapter login status onto the wire status (parallel
 /// vocabularies).
-pub fn login_status_to_wire(status: LoginStatus) -> protonwire_frontend_api::SessionStatus {
+pub fn login_status_to_wire(status: LoginStatus) -> veilport_frontend_api::SessionStatus {
     match status {
-        LoginStatus::LoggedOut => protonwire_frontend_api::SessionStatus::LoggedOut,
-        LoginStatus::LoggedIn => protonwire_frontend_api::SessionStatus::LoggedIn,
-        LoginStatus::NeedsRefresh => protonwire_frontend_api::SessionStatus::NeedsRefresh,
+        LoginStatus::LoggedOut => veilport_frontend_api::SessionStatus::LoggedOut,
+        LoginStatus::LoggedIn => veilport_frontend_api::SessionStatus::LoggedIn,
+        LoginStatus::NeedsRefresh => veilport_frontend_api::SessionStatus::NeedsRefresh,
     }
 }
 
 /// S9 obligation (b): maps one adapter fetch result onto the scheduler's
 /// fetch seam. [`ApiError::RateLimited`] carries its (already-clamped at
-/// the ef0074f parse seam — [`protonwire_api::catalog::
+/// the ef0074f parse seam — [`veilport_api::catalog::
 /// RETRY_AFTER_CEILING_SECONDS`], 30 days) `Retry-After` delay onto
 /// [`FetchFailure::RateLimited`]; every other adapter failure is
 /// transport-class; successes pass through byte-for-byte.
@@ -401,13 +399,13 @@ pub struct CredentialInput {
     /// The envelope the systemd startup read produced, held ONCE for the
     /// session engine's start (FR-7F: the credential is read once; the
     /// engine takes it, so nothing keeps a second copy afterwards).
-    provisioned_session: std::sync::Mutex<Option<protonwire_store::session::SessionEnvelope>>,
+    provisioned_session: std::sync::Mutex<Option<veilport_store::session::SessionEnvelope>>,
 }
 
 impl CredentialInput {
     /// Takes the provisioned systemd session envelope, if the startup
     /// read produced one and nothing took it yet.
-    pub fn take_provisioned_session(&self) -> Option<protonwire_store::session::SessionEnvelope> {
+    pub fn take_provisioned_session(&self) -> Option<veilport_store::session::SessionEnvelope> {
         self.provisioned_session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -475,20 +473,20 @@ pub fn resolve_credential_input_in(
 
 pub type CatalogMemo = std::sync::Mutex<
     Option<(
-        protonwire_store::catalog::CacheFileKey,
-        Arc<protonwire_store::catalog::CachedCatalog>,
+        veilport_store::catalog::CacheFileKey,
+        Arc<veilport_store::catalog::CachedCatalog>,
     )>,
 >;
 
 /// One `ServersList` page of `body` from byte `offset`: at most
-/// [`protonwire_frontend_api::SERVERS_LIST_CHUNK_BYTES`], ending on a UTF-8
+/// [`veilport_frontend_api::SERVERS_LIST_CHUNK_BYTES`], ending on a UTF-8
 /// boundary. An offset past the end or inside a character is
 /// `InvalidParams` (a client only ever sends offsets this function
 /// produced).
-pub fn servers_page(body: &str, offset: u64) -> Result<&str, protonwire_frontend_api::RpcError> {
+pub fn servers_page(body: &str, offset: u64) -> Result<&str, veilport_frontend_api::RpcError> {
     let invalid = || {
-        protonwire_frontend_api::RpcError::new(
-            protonwire_frontend_api::RpcErrorCode::InvalidParams,
+        veilport_frontend_api::RpcError::new(
+            veilport_frontend_api::RpcErrorCode::InvalidParams,
             format!("servers list offset {offset} is not a page boundary of the cached catalog"),
         )
     };
@@ -496,7 +494,7 @@ pub fn servers_page(body: &str, offset: u64) -> Result<&str, protonwire_frontend
     if start > body.len() || !body.is_char_boundary(start) {
         return Err(invalid());
     }
-    let mut end = (start + protonwire_frontend_api::SERVERS_LIST_CHUNK_BYTES).min(body.len());
+    let mut end = (start + veilport_frontend_api::SERVERS_LIST_CHUNK_BYTES).min(body.len());
     while !body.is_char_boundary(end) {
         end -= 1;
     }
@@ -524,7 +522,7 @@ pub struct DaemonServices {
     /// once the net context allocates the mark, so the daemon's own API
     /// traffic (forks, catalog, entitlements) leaves through the host's
     /// routes while a connection is up, whatever the tunnel's state.
-    pub api_bypass: protonwire_api::runtime::BypassMark,
+    pub api_bypass: veilport_api::runtime::BypassMark,
     /// The LocalAgent certificate, fetched before a connection (M6 S3).
     pub certificates: Arc<crate::certificate::CertificateWarmer>,
     /// The connection-lane cell (M6 1b: the Connect/Disconnect
@@ -635,7 +633,7 @@ impl DaemonServices {
             session: crate::session::SessionCell::default(),
             adapters: SessionAdapterCell::default(),
             forks: Arc::clone(&forks),
-            api_bypass: protonwire_api::runtime::BypassMark::new(),
+            api_bypass: veilport_api::runtime::BypassMark::new(),
             certificates: Arc::new(crate::certificate::CertificateWarmer::new(forks)),
             lane: LaneProvider::default(),
             credentials,
@@ -738,7 +736,7 @@ impl DaemonServices {
     /// legitimate nothing-cached-yet state and yields `Ok(None)`.
     pub fn cached_catalog(
         &self,
-    ) -> Result<Option<Arc<protonwire_store::catalog::CachedCatalog>>, CatalogCacheError> {
+    ) -> Result<Option<Arc<veilport_store::catalog::CachedCatalog>>, CatalogCacheError> {
         CatalogCache::new(&self.cache_file)
             .load_strict_memoized(&self.trust_root, &self.catalog_memo)
     }
@@ -751,12 +749,12 @@ impl DaemonServices {
     /// the running session engine's worker and is absent without one.
     ///
     /// # Errors
-    /// [`protonwire_frontend_api::RpcError`] when the adapter's login
+    /// [`veilport_frontend_api::RpcError`] when the adapter's login
     /// status cannot be determined (mapped by [`api_error_to_rpc`]).
     pub fn account_status(
         &self,
-    ) -> Result<protonwire_frontend_api::AccountStatus, protonwire_frontend_api::RpcError> {
-        use protonwire_frontend_api::{AccountStatus, CredentialSourceStatus, SessionStatus};
+    ) -> Result<veilport_frontend_api::AccountStatus, veilport_frontend_api::RpcError> {
+        use veilport_frontend_api::{AccountStatus, CredentialSourceStatus, SessionStatus};
 
         let login_status = match self.auth.current() {
             Some(auth) => login_status_to_wire(auth.login_status().map_err(api_error_to_rpc)?),
@@ -768,7 +766,7 @@ impl DaemonServices {
             CredentialSource::Systemd(dir) => CredentialSourceStatus::Systemd {
                 directory: dir.directory().display().to_string(),
                 startup_read: self.credential_input.startup_read.clone().unwrap_or(
-                    protonwire_frontend_api::CredentialStartupRead::Refused {
+                    veilport_frontend_api::CredentialStartupRead::Refused {
                         reason: "the startup read was not recorded".to_owned(),
                     },
                 ),
@@ -777,7 +775,7 @@ impl DaemonServices {
         Ok(AccountStatus {
             login_status,
             credential_source,
-            writable_store: protonwire_frontend_api::WritableStoreStatus {
+            writable_store: veilport_frontend_api::WritableStoreStatus {
                 declared: self
                     .config
                     .account
@@ -809,21 +807,19 @@ impl DaemonServices {
 /// carries the etag only; clients read the catalog through
 /// `ServersList`).
 pub fn refresh_report_to_wire(
-    report: protonwire_core::scheduler::RefreshReport,
+    report: veilport_core::scheduler::RefreshReport,
 ) -> ServersRefreshReport {
     let outcome = match report.outcome {
-        protonwire_core::scheduler::RefreshOutcome::Changed { etag, .. } => {
+        veilport_core::scheduler::RefreshOutcome::Changed { etag, .. } => {
             ServersRefreshOutcome::Changed { etag }
         }
-        protonwire_core::scheduler::RefreshOutcome::NotModified => {
-            ServersRefreshOutcome::NotModified
-        }
-        protonwire_core::scheduler::RefreshOutcome::RateLimited {
+        veilport_core::scheduler::RefreshOutcome::NotModified => ServersRefreshOutcome::NotModified,
+        veilport_core::scheduler::RefreshOutcome::RateLimited {
             retry_after_seconds,
         } => ServersRefreshOutcome::RateLimited {
             retry_after_seconds,
         },
-        protonwire_core::scheduler::RefreshOutcome::Failed { reason } => {
+        veilport_core::scheduler::RefreshOutcome::Failed { reason } => {
             ServersRefreshOutcome::Failed { reason }
         }
     };
@@ -876,25 +872,25 @@ pub(crate) mod testkit {
             &self,
             _username: &str,
             _password: &str,
-        ) -> Result<protonwire_api::LoginStep, ApiError> {
+        ) -> Result<veilport_api::LoginStep, ApiError> {
             self.begin_login_called
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(protonwire_api::LoginStep::Session(
-                protonwire_api::SessionInfo {
+            Ok(veilport_api::LoginStep::Session(
+                veilport_api::SessionInfo {
                     user_id: "u".to_owned(),
                     session_id: "s".to_owned(),
                 },
             ))
         }
 
-        fn submit_two_factor(&self, _code: &str) -> Result<protonwire_api::LoginStep, ApiError> {
+        fn submit_two_factor(&self, _code: &str) -> Result<veilport_api::LoginStep, ApiError> {
             Err(ApiError::InvalidState("no 2FA challenge in progress"))
         }
 
         fn submit_fido_payload(
             &self,
-            _payload: &protonwire_api::Fido2Payload,
-        ) -> Result<protonwire_api::LoginStep, ApiError> {
+            _payload: &veilport_api::Fido2Payload,
+        ) -> Result<veilport_api::LoginStep, ApiError> {
             Err(ApiError::InvalidState("no 2FA challenge in progress"))
         }
 
@@ -906,14 +902,14 @@ pub(crate) mod testkit {
             Ok(())
         }
 
-        fn fork(&self, _child_id: &str) -> Result<protonwire_api::ForkSelector, ApiError> {
+        fn fork(&self, _child_id: &str) -> Result<veilport_api::ForkSelector, ApiError> {
             Err(ApiError::InvalidState("logged out"))
         }
 
         fn import_fork(
             &self,
-            _selector: &protonwire_api::ForkSelector,
-        ) -> Result<protonwire_api::LoginStep, ApiError> {
+            _selector: &veilport_api::ForkSelector,
+        ) -> Result<veilport_api::LoginStep, ApiError> {
             Err(ApiError::InvalidState("an active session exists"))
         }
     }
@@ -955,7 +951,7 @@ mod tests {
     /// inside a character or past the end refuses.
     #[test]
     fn servers_pages_cover_the_body_on_char_boundaries() {
-        use protonwire_frontend_api::SERVERS_LIST_CHUNK_BYTES;
+        use veilport_frontend_api::SERVERS_LIST_CHUNK_BYTES;
         // A multi-byte character straddles the first page boundary.
         let mut body = "a".repeat(SERVERS_LIST_CHUNK_BYTES - 1);
         body.push('é');
@@ -973,12 +969,12 @@ mod tests {
         let inside = SERVERS_LIST_CHUNK_BYTES as u64; // the second byte of `é`
         assert_eq!(
             servers_page(&body, inside).unwrap_err().code,
-            protonwire_frontend_api::RpcErrorCode::InvalidParams
+            veilport_frontend_api::RpcErrorCode::InvalidParams
         );
         assert!(servers_page(&body, body.len() as u64 + 1).is_err());
         // A worst-case page (every byte escaped) still fits one frame.
         let quotes = "\"".repeat(SERVERS_LIST_CHUNK_BYTES);
-        let framed = serde_json::to_vec(&protonwire_frontend_api::RequestResult::Servers {
+        let framed = serde_json::to_vec(&veilport_frontend_api::RequestResult::Servers {
             etag: Some("\"rev\"".into()),
             fetched_unix: Some(1),
             body: Some(servers_page(&quotes, 0).unwrap().to_owned()),
@@ -986,7 +982,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            framed.len() < protonwire_ipc::frame::MAX_FRAME_LEN,
+            framed.len() < veilport_ipc::frame::MAX_FRAME_LEN,
             "{}",
             framed.len()
         );
@@ -1010,10 +1006,8 @@ mod tests {
     /// reconcile is a no-op.
     #[test]
     fn the_session_adapters_follow_login_relogin_switch_and_logout() {
-        let dir = std::env::temp_dir().join(format!(
-            "protonwire-daemon-s2-follow-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("veilport-daemon-s2-follow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let paths = ConfigPaths::rooted(&dir);
         let services =
@@ -1034,7 +1028,7 @@ mod tests {
                 let (account, epoch) = session.lock().expect("script").clone()?;
                 let build = builds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let tag = format!("{account}/{epoch}/{build}");
-                Some(protonwire_api::SessionAdapters {
+                Some(veilport_api::SessionAdapters {
                     account,
                     epoch,
                     catalog: Arc::new(FakeCatalog::always(move || {
@@ -1223,7 +1217,7 @@ mod tests {
     #[test]
     fn build_refuses_a_corrupted_deadlines_document() {
         let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-s9-build-{}", std::process::id()));
+            std::env::temp_dir().join(format!("veilport-daemon-s9-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let paths = ConfigPaths::rooted(&dir);
         std::fs::create_dir_all(&paths.cache_dir).unwrap();
@@ -1249,7 +1243,7 @@ mod tests {
     #[test]
     fn build_on_an_absent_cache_tree_is_the_first_boot() {
         let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-s9-boot-{}", std::process::id()));
+            std::env::temp_dir().join(format!("veilport-daemon-s9-boot-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let paths = ConfigPaths::rooted(&dir);
 
@@ -1271,10 +1265,10 @@ mod tests {
     /// production-dead before obligation (b).
     #[test]
     fn a_rate_limited_adapter_behind_the_bridge_mints_a_suppression() {
-        use protonwire_core::scheduler::ManualOutcome;
+        use veilport_core::scheduler::ManualOutcome;
 
         let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-s9-sup-{}", std::process::id()));
+            std::env::temp_dir().join(format!("veilport-daemon-s9-sup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let paths = ConfigPaths::rooted(&dir);
         let services =
@@ -1312,9 +1306,9 @@ mod tests {
 
     // --- S9 (d): the credential input wiring ------------------------------
 
-    use protonwire_core::redact::peer_secret;
-    use protonwire_store::config::CredentialInputSource as Vocabulary;
     use std::os::unix::fs::PermissionsExt as _;
+    use veilport_core::redact::peer_secret;
+    use veilport_store::config::CredentialInputSource as Vocabulary;
 
     /// (d) The IPC-driven interactive loop: `SubmitCredential`'s landing
     /// (the store) feeds S5a's `InteractiveProvider`, and the source's
@@ -1399,7 +1393,7 @@ mod tests {
         let mut config = SystemConfig::default();
         config.account.credential_input_source = Vocabulary::Systemd;
         let dir =
-            std::env::temp_dir().join(format!("protonwire-daemon-s9-cred-{}", std::process::id()));
+            std::env::temp_dir().join(format!("veilport-daemon-s9-cred-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1419,10 +1413,9 @@ mod tests {
 
         // A current, integral envelope: the Read fact. Root-gated (the
         // walk's ownership pass); the store suite pins the parse arms.
-        let envelope =
-            protonwire_store::session::SessionEnvelope::new(serde_json::json!({"k": "v"}))
-                .expect("the envelope mints its own digest");
-        let leaf = dir.join("protonwire-session");
+        let envelope = veilport_store::session::SessionEnvelope::new(serde_json::json!({"k": "v"}))
+            .expect("the envelope mints its own digest");
+        let leaf = dir.join("veilport-session");
         std::fs::write(&leaf, serde_json::to_string(&envelope).unwrap()).unwrap();
         std::fs::set_permissions(&leaf, std::fs::Permissions::from_mode(0o400)).unwrap();
         let root_owned = std::fs::metadata(&leaf)
@@ -1435,7 +1428,7 @@ mod tests {
             match input.startup_read {
                 Some(CredentialStartupRead::Read { schema_version }) => assert_eq!(
                     schema_version,
-                    protonwire_store::session::SESSION_SCHEMA_VERSION
+                    veilport_store::session::SESSION_SCHEMA_VERSION
                 ),
                 other => panic!("an integral envelope must record a Read fact: {other:?}"),
             }

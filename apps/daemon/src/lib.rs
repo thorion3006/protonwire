@@ -8,10 +8,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use protonwire_core::DaemonCore;
-use protonwire_core::scheduler::ManualOutcome;
-use protonwire_frontend_api::{Request, RequestResult, RpcError, RpcErrorCode};
-use protonwire_ipc::{EventBus, RequestHandler, SessionContext};
+use veilport_core::DaemonCore;
+use veilport_core::scheduler::ManualOutcome;
+use veilport_frontend_api::{Request, RequestResult, RpcError, RpcErrorCode};
+use veilport_ipc::{EventBus, RequestHandler, SessionContext};
 
 use std::path::{Path, PathBuf};
 
@@ -44,7 +44,7 @@ pub mod selection;
 /// `daemon.socket_path` (split into directory and name), then the default
 /// `ConfigPaths` location. Pure so the precedence is unit-testable —
 /// `main` only wires it into
-/// [`protonwire_ipc::server::IpcServer::bind_with_group`] (with
+/// [`veilport_ipc::server::IpcServer::bind_with_group`] (with
 /// `daemon.socket_group` alongside, pr-champion WO-7).
 pub fn resolve_bind_location(
     cli_socket_dir: Option<&Path>,
@@ -72,10 +72,10 @@ pub fn resolve_bind_location(
 /// Bridges core events to the IPC event bus.
 pub struct BusSink(pub Arc<EventBus>);
 
-impl protonwire_core::EventSink for BusSink {
-    fn publish(&self, event: protonwire_frontend_api::EventEnvelope) {
+impl veilport_core::EventSink for BusSink {
+    fn publish(&self, event: veilport_frontend_api::EventEnvelope) {
         self.0
-            .publish(protonwire_frontend_api::ServerMessage::Event(event));
+            .publish(veilport_frontend_api::ServerMessage::Event(event));
     }
 }
 
@@ -154,7 +154,7 @@ impl RequestHandler for DaemonHandler {
             Request::SubmitCredential { name, value } => {
                 self.services
                     .credentials
-                    .submit(&name, protonwire_core::redact::peer_secret(value.expose()))
+                    .submit(&name, veilport_core::redact::peer_secret(value.expose()))
                     .map_err(|detail| RpcError::new(RpcErrorCode::InvalidParams, detail))?;
                 Ok(RequestResult::Acknowledged)
             }
@@ -332,7 +332,7 @@ impl RequestHandler for DaemonHandler {
                 signature,
                 credential_id,
             } => self.with_auth(|auth| {
-                let payload = protonwire_api::Fido2Payload {
+                let payload = veilport_api::Fido2Payload {
                     client_data: client_data.expose().to_owned(),
                     authenticator_data: authenticator_data.expose().to_owned(),
                     signature: signature.expose().to_owned(),
@@ -381,8 +381,8 @@ impl DaemonHandler {
     /// waits on an entitlement read.
     fn effective_agent_settings(
         &self,
-        modifiers: Option<&protonwire_frontend_api::ConnectModifiers>,
-    ) -> Result<protonwire_protocol::engine::EngineAgentSettings, RpcError> {
+        modifiers: Option<&veilport_frontend_api::ConnectModifiers>,
+    ) -> Result<veilport_protocol::engine::EngineAgentSettings, RpcError> {
         use crate::features::PortForwardingEntitlement;
         let config = &self.services.config;
         let base = crate::features::posture(config).map_err(|error| error.to_rpc())?;
@@ -404,9 +404,9 @@ impl DaemonHandler {
     /// whose plan can no longer be verified refuses the change.
     fn live_agent_settings(
         &self,
-        live: protonwire_protocol::engine::EngineAgentSettings,
-        modifiers: &protonwire_frontend_api::ConnectModifiers,
-    ) -> Result<protonwire_protocol::engine::EngineAgentSettings, RpcError> {
+        live: veilport_protocol::engine::EngineAgentSettings,
+        modifiers: &veilport_frontend_api::ConnectModifiers,
+    ) -> Result<veilport_protocol::engine::EngineAgentSettings, RpcError> {
         use crate::features::PortForwardingEntitlement;
         let port_forwarding = if live.port_forwarding == Some(true) {
             self.services.selection.port_forwarding_entitlement()?
@@ -428,7 +428,7 @@ impl DaemonHandler {
     /// [`no_engine_installed`] refusal, never a fabricated login state.
     fn with_auth<T>(
         &self,
-        call: impl FnOnce(&dyn protonwire_api::AuthenticationApi) -> Result<T, RpcError>,
+        call: impl FnOnce(&dyn veilport_api::AuthenticationApi) -> Result<T, RpcError>,
     ) -> Result<T, RpcError> {
         match self.services.auth.current() {
             Some(auth) => {
@@ -544,21 +544,21 @@ fn lane_error_to_rpc(error: connect::LaneError) -> RpcError {
 /// the server APPLIED (`None` = unconfirmed), and the explicit
 /// refusals. Pure so the mapping is unit-pinned without an engine.
 fn features_state_to_wire(
-    ledger: &protonwire_protocol::FeatureReconciliation,
-) -> protonwire_frontend_api::FeaturesState {
-    use protonwire_frontend_api::{AgentFeatures, FeatureSetting, NetshieldLevel};
+    ledger: &veilport_protocol::FeatureReconciliation,
+) -> veilport_frontend_api::FeaturesState {
+    use veilport_frontend_api::{AgentFeatures, FeatureSetting, NetshieldLevel};
 
-    let netshield = |level: protonwire_protocol::engine::EngineNetshield| match level {
-        protonwire_protocol::engine::EngineNetshield::None => NetshieldLevel::Off,
-        protonwire_protocol::engine::EngineNetshield::MalwareFilter => NetshieldLevel::Malware,
-        protonwire_protocol::engine::EngineNetshield::AdsAndMalwareFilter => {
+    let netshield = |level: veilport_protocol::engine::EngineNetshield| match level {
+        veilport_protocol::engine::EngineNetshield::None => NetshieldLevel::Off,
+        veilport_protocol::engine::EngineNetshield::MalwareFilter => NetshieldLevel::Malware,
+        veilport_protocol::engine::EngineNetshield::AdsAndMalwareFilter => {
             NetshieldLevel::AdsTrackersMalware
         }
-        protonwire_protocol::engine::EngineNetshield::AdultAndAdsAndMalwareFilter => {
+        veilport_protocol::engine::EngineNetshield::AdultAndAdsAndMalwareFilter => {
             NetshieldLevel::AdultAdsTrackersMalware
         }
     };
-    let features = |settings: protonwire_protocol::engine::EngineAgentSettings| AgentFeatures {
+    let features = |settings: veilport_protocol::engine::EngineAgentSettings| AgentFeatures {
         netshield_level: settings.netshield_level.map(netshield),
         split_tcp: settings.split_tcp,
         random_nat: settings.random_nat,
@@ -566,20 +566,20 @@ fn features_state_to_wire(
         soft_jail: settings.soft_jail,
         circumvention_routing: settings.circumvention_routing,
     };
-    let setting = |ty: protonwire_protocol::engine::EngineSettingType| match ty {
-        protonwire_protocol::engine::EngineSettingType::Netshield => FeatureSetting::Netshield,
-        protonwire_protocol::engine::EngineSettingType::SplitTcp => FeatureSetting::SplitTcp,
-        protonwire_protocol::engine::EngineSettingType::RandomNat => FeatureSetting::RandomNat,
-        protonwire_protocol::engine::EngineSettingType::PortForwarding => {
+    let setting = |ty: veilport_protocol::engine::EngineSettingType| match ty {
+        veilport_protocol::engine::EngineSettingType::Netshield => FeatureSetting::Netshield,
+        veilport_protocol::engine::EngineSettingType::SplitTcp => FeatureSetting::SplitTcp,
+        veilport_protocol::engine::EngineSettingType::RandomNat => FeatureSetting::RandomNat,
+        veilport_protocol::engine::EngineSettingType::PortForwarding => {
             FeatureSetting::PortForwarding
         }
-        protonwire_protocol::engine::EngineSettingType::SafeMode => FeatureSetting::SafeMode,
-        protonwire_protocol::engine::EngineSettingType::CircumventionRouting => {
+        veilport_protocol::engine::EngineSettingType::SafeMode => FeatureSetting::SafeMode,
+        veilport_protocol::engine::EngineSettingType::CircumventionRouting => {
             FeatureSetting::CircumventionRouting
         }
-        protonwire_protocol::engine::EngineSettingType::Bouncing => FeatureSetting::Bouncing,
+        veilport_protocol::engine::EngineSettingType::Bouncing => FeatureSetting::Bouncing,
     };
-    protonwire_frontend_api::FeaturesState {
+    veilport_frontend_api::FeaturesState {
         requested: features(ledger.requested()),
         applied: ledger.applied().map(features),
         refused: ledger.refused().iter().copied().map(setting).collect(),
@@ -590,9 +590,9 @@ fn features_state_to_wire(
 /// connection it belongs to is owned by `owner` (the owner the
 /// state reports and the redaction decides on).
 fn agent_wait_for_owner(
-    (wait_owner, wait): (Option<u32>, protonwire_protocol::engine::EngineAgentWait),
+    (wait_owner, wait): (Option<u32>, veilport_protocol::engine::EngineAgentWait),
     owner: Option<u32>,
-) -> Option<protonwire_frontend_api::AgentWaitState> {
+) -> Option<veilport_frontend_api::AgentWaitState> {
     (wait_owner == owner).then(|| agent_wait_to_wire(&wait))
 }
 
@@ -603,10 +603,10 @@ const JAIL_MESSAGE_MAX_CHARS: usize = 256;
 /// server's jail message is untrusted display text: control characters
 /// are dropped and it is bounded to `JAIL_MESSAGE_MAX_CHARS` characters.
 pub fn agent_wait_to_wire(
-    wait: &protonwire_protocol::engine::EngineAgentWait,
-) -> protonwire_frontend_api::AgentWaitState {
-    use protonwire_frontend_api::{AgentJail, AgentJailReason, AgentWaitState};
-    use protonwire_protocol::engine::{EngineAgentWait, EngineJailReason};
+    wait: &veilport_protocol::engine::EngineAgentWait,
+) -> veilport_frontend_api::AgentWaitState {
+    use veilport_frontend_api::{AgentJail, AgentJailReason, AgentWaitState};
+    use veilport_protocol::engine::{EngineAgentWait, EngineJailReason};
     match wait {
         EngineAgentWait::SoftJailed => AgentWaitState::SoftJailed,
         EngineAgentWait::HardJailed { jails } => AgentWaitState::HardJailed {
@@ -646,7 +646,7 @@ pub fn agent_wait_to_wire(
 /// an owner yet — the M4 engine owns that transition — so the pure
 /// matrix is the enforceable pin, the `config_socket_group`
 /// pass-through precedent).
-pub fn redact_state_for_peer(state: &mut protonwire_frontend_api::DaemonState, peer_uid: u32) {
+pub fn redact_state_for_peer(state: &mut veilport_frontend_api::DaemonState, peer_uid: u32) {
     // M6 3b (FR-92, SEC-13): the forwarded port is the owner's — an
     // inbound reachability fact about THEIR session. Only the owner and
     // root read it; with no known owner, only root does.
@@ -668,13 +668,13 @@ pub fn redact_state_for_peer(state: &mut protonwire_frontend_api::DaemonState, p
 /// under — the effective agent settings' port-forwarding request becomes
 /// a REQUIRED port-forwarding feature, so only a PF-capable server wins.
 fn connect_selection_modifiers(
-    settings: &protonwire_protocol::engine::EngineAgentSettings,
-) -> protonwire_frontend_api::SelectionModifiers {
-    let mut modifiers = protonwire_frontend_api::SelectionModifiers::default();
+    settings: &veilport_protocol::engine::EngineAgentSettings,
+) -> veilport_frontend_api::SelectionModifiers {
+    let mut modifiers = veilport_frontend_api::SelectionModifiers::default();
     if settings.port_forwarding == Some(true) {
         modifiers
             .required_features
-            .push(protonwire_frontend_api::SelectionFeature::PortForwarding);
+            .push(veilport_frontend_api::SelectionFeature::PortForwarding);
     }
     modifiers
 }
@@ -697,11 +697,11 @@ impl DaemonHandler {
     /// connection time. There is NO client-supplied uid in the consult
     /// (none exists on this wire), and the store derives the document
     /// path from the raw integer
-    /// (`protonwire_store::config::overlay_path`), so a peer cannot name
+    /// (`veilport_store::config::overlay_path`), so a peer cannot name
     /// another UID's document — it can only be answered by its own.
     ///
     /// `overlay_base` is the daemon-owned overlay tree (production:
-    /// `protonwire_store::config::PRODUCTION_OVERLAY_BASE`); a missing
+    /// `veilport_store::config::PRODUCTION_OVERLAY_BASE`); a missing
     /// document for the peer is the no-overlay state and yields the
     /// system document unchanged. A PRESENT document that fails any
     /// check — a system-authority key, the anchor policy, schema drift,
@@ -713,8 +713,8 @@ impl DaemonHandler {
         &self,
         ctx: &SessionContext,
         overlay_base: &Path,
-    ) -> Result<protonwire_store::config::SystemConfig, RpcError> {
-        protonwire_store::config::effective_config(
+    ) -> Result<veilport_store::config::SystemConfig, RpcError> {
+        veilport_store::config::effective_config(
             self.services.config.as_ref(),
             overlay_base,
             ctx.peer.uid,
@@ -747,13 +747,13 @@ pub const DRIVER_STOP_POLL_SLICE: std::time::Duration = std::time::Duration::fro
 /// window names its reason; the suppression the scheduler minted is
 /// honored by `Scheduler::refresh_automatic` itself).
 pub fn automatic_refresh_driver(
-    scheduler: &protonwire_core::scheduler::Scheduler,
+    scheduler: &veilport_core::scheduler::Scheduler,
     stop: &AtomicBool,
     mut now_unix: impl FnMut() -> u64,
     mut sleep_for: impl FnMut(std::time::Duration),
 ) {
-    use protonwire_core::scheduler::AutomaticOutcome;
-    use protonwire_core::scheduler::RefreshOutcome;
+    use veilport_core::scheduler::AutomaticOutcome;
+    use veilport_core::scheduler::RefreshOutcome;
 
     while !stop.load(Ordering::SeqCst) {
         // None = the FR-13F bootstrap: due immediately.
@@ -822,11 +822,11 @@ pub fn automatic_refresh_driver(
 /// Only if the OS refuses the thread spawn (resource exhaustion at
 /// startup — the same fail-loud posture as the bind).
 pub fn spawn_automatic_refresh_driver(
-    scheduler: Arc<protonwire_core::scheduler::Scheduler>,
+    scheduler: Arc<veilport_core::scheduler::Scheduler>,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
-    use protonwire_core::scheduler::Clock as _;
-    use protonwire_core::scheduler::SystemClock;
+    use veilport_core::scheduler::Clock as _;
+    use veilport_core::scheduler::SystemClock;
 
     std::thread::Builder::new()
         .name("catalog-auto-refresh".to_owned())
@@ -845,10 +845,10 @@ pub fn spawn_automatic_refresh_driver(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protonwire_frontend_api::RpcErrorCode;
-    use protonwire_frontend_api::ServersRefreshOutcome;
-    use protonwire_store::config::SystemConfig;
-    use protonwire_store::paths::ConfigPaths;
+    use veilport_frontend_api::RpcErrorCode;
+    use veilport_frontend_api::ServersRefreshOutcome;
+    use veilport_store::config::SystemConfig;
+    use veilport_store::paths::ConfigPaths;
 
     /// A handler over a first-boot services instance: an all-absent
     /// temp cache tree (the FR-13F bootstrap scheduler, no cached
@@ -860,7 +860,7 @@ mod tests {
     fn handler_with_config(config: SystemConfig) -> (DaemonHandler, Arc<AtomicBool>) {
         static CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-daemon-handler-{}-{}",
+            "veilport-daemon-handler-{}-{}",
             std::process::id(),
             CALL.fetch_add(1, Ordering::Relaxed)
         ));
@@ -892,15 +892,15 @@ mod tests {
 
     fn admin_ctx() -> SessionContext {
         SessionContext {
-            peer: protonwire_ipc::PeerCredentials {
+            peer: veilport_ipc::PeerCredentials {
                 uid: 0,
                 gid: 0,
                 pid: None,
             },
-            client: protonwire_frontend_api::ClientInfo {
+            client: veilport_frontend_api::ClientInfo {
                 name: "test".into(),
                 version: "0".into(),
-                surface: protonwire_frontend_api::ClientSurface::Other,
+                surface: veilport_frontend_api::ClientSurface::Other,
             },
         }
     }
@@ -947,7 +947,7 @@ mod tests {
             .handle(
                 &admin_ctx(),
                 Request::Connect {
-                    target: protonwire_frontend_api::ConnectTarget::Fastest,
+                    target: veilport_frontend_api::ConnectTarget::Fastest,
                     modifiers: None,
                 },
             )
@@ -989,13 +989,13 @@ mod tests {
             |error: connect::SessionError| lane_error_to_rpc(connect::LaneError::Net(error)).code;
         assert_eq!(
             phase(connect::SessionError::KillSwitch(
-                protonwire_net::kill_switch::KillSwitchError::Lookalike
+                veilport_net::kill_switch::KillSwitchError::Lookalike
             )),
             RpcErrorCode::KillSwitchFailed
         );
         assert_eq!(
             phase(connect::SessionError::Dns(
-                protonwire_net::dns::DnsError::Resolvectl("x".to_owned())
+                veilport_net::dns::DnsError::Resolvectl("x".to_owned())
             )),
             RpcErrorCode::DnsConfigFailed
         );
@@ -1017,11 +1017,9 @@ mod tests {
     /// same state machine the engine drives.
     #[test]
     fn m6_features_state_maps_the_reconciliation_ledger() {
-        use protonwire_frontend_api::{FeatureSetting, NetshieldLevel};
-        use protonwire_protocol::FeatureReconciliation;
-        use protonwire_protocol::engine::{
-            EngineAgentSettings, EngineNetshield, EngineSettingType,
-        };
+        use veilport_frontend_api::{FeatureSetting, NetshieldLevel};
+        use veilport_protocol::FeatureReconciliation;
+        use veilport_protocol::engine::{EngineAgentSettings, EngineNetshield, EngineSettingType};
 
         let request = EngineAgentSettings {
             netshield_level: Some(EngineNetshield::AdsAndMalwareFilter),
@@ -1117,8 +1115,8 @@ mod tests {
     #[test]
     fn m6_connect_modifiers_resolve_to_the_effective_agent_request() {
         use crate::selection::tests::FakeEntitlements;
-        use protonwire_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
-        use protonwire_protocol::engine::EngineNetshield;
+        use veilport_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
+        use veilport_protocol::engine::EngineNetshield;
 
         // No modifiers: the configured posture (the shipped defaults).
         let (handler, _) = handler();
@@ -1197,8 +1195,8 @@ mod tests {
     #[test]
     fn s4_a_live_feature_change_overlays_the_live_request() {
         use crate::selection::tests::FakeEntitlements;
-        use protonwire_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
-        use protonwire_protocol::engine::{EngineAgentSettings, EngineNetshield};
+        use veilport_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
+        use veilport_protocol::engine::{EngineAgentSettings, EngineNetshield};
 
         let (handler, _) = handler();
         let error = handler
@@ -1288,7 +1286,7 @@ mod tests {
             .handle(
                 &admin_ctx(),
                 Request::Select {
-                    target: protonwire_frontend_api::ConnectTarget::Fastest,
+                    target: veilport_frontend_api::ConnectTarget::Fastest,
                     modifiers: Default::default(),
                 },
             )
@@ -1391,8 +1389,8 @@ mod tests {
     #[test]
     fn begin_login_refuses_an_occupied_flow_through_the_handler() {
         use crate::services::testkit::FakeAuth;
-        use protonwire_api::LoginStatus;
-        use protonwire_frontend_api::{RpcErrorCode, SecretParam};
+        use veilport_api::LoginStatus;
+        use veilport_frontend_api::{RpcErrorCode, SecretParam};
 
         let (handler, _) = handler();
         // Empty cell: typed refusal, never a fabricated state.
@@ -1437,7 +1435,7 @@ mod tests {
     /// (no connection) stays null for everyone.
     #[test]
     fn get_state_redacts_the_owner_uid_for_non_owner_non_root_peers() {
-        use protonwire_frontend_api::{DaemonState, NetworkIntegration, VpnState};
+        use veilport_frontend_api::{DaemonState, NetworkIntegration, VpnState};
 
         fn state_with_owner(owner: Option<u32>) -> DaemonState {
             DaemonState {
@@ -1479,7 +1477,7 @@ mod tests {
     /// owner and root only; with no recorded owner, to root only.
     #[test]
     fn get_state_redacts_the_forwarded_port_for_non_owner_non_root_peers() {
-        use protonwire_frontend_api::{
+        use veilport_frontend_api::{
             DaemonState, ForwardedPortPhase, ForwardedPortState, NetworkIntegration, VpnState,
         };
 
@@ -1499,7 +1497,7 @@ mod tests {
                 active_owner_uid: owner,
                 latest_event_seq: Some(0),
                 features: None,
-                agent_wait: Some(protonwire_frontend_api::AgentWaitState::SoftJailed),
+                agent_wait: Some(veilport_frontend_api::AgentWaitState::SoftJailed),
             }
         }
         for (owner, peer, visible) in [
@@ -1528,7 +1526,7 @@ mod tests {
     /// own connection; an ownership change between the reads drops it.
     #[test]
     fn a_jail_pairs_only_with_its_own_connection_owner() {
-        use protonwire_protocol::engine::EngineAgentWait;
+        use veilport_protocol::engine::EngineAgentWait;
         assert!(
             agent_wait_for_owner((Some(1000), EngineAgentWait::SoftJailed), Some(1000)).is_some()
         );
@@ -1542,8 +1540,8 @@ mod tests {
     /// server's message loses control characters and is bounded.
     #[test]
     fn a_hard_jail_maps_onto_the_wire_with_a_sanitized_message() {
-        use protonwire_frontend_api::{AgentJailReason, AgentWaitState};
-        use protonwire_protocol::engine::{EngineAgentJail, EngineAgentWait, EngineJailReason};
+        use veilport_frontend_api::{AgentJailReason, AgentWaitState};
+        use veilport_protocol::engine::{EngineAgentJail, EngineAgentWait, EngineJailReason};
         let wait = EngineAgentWait::HardJailed {
             jails: vec![EngineAgentJail {
                 reason: EngineJailReason::PendingInvoice,
@@ -1569,8 +1567,8 @@ mod tests {
     /// server at selection; without one, no feature constraint rides.
     #[test]
     fn a_port_forwarding_connect_requires_a_capable_server() {
-        use protonwire_frontend_api::SelectionFeature;
-        use protonwire_protocol::engine::EngineAgentSettings;
+        use veilport_frontend_api::SelectionFeature;
+        use veilport_protocol::engine::EngineAgentSettings;
         let pf = |port_forwarding| EngineAgentSettings {
             port_forwarding,
             ..Default::default()
@@ -1582,7 +1580,7 @@ mod tests {
         for off in [Some(false), None] {
             assert_eq!(
                 connect_selection_modifiers(&pf(off)),
-                protonwire_frontend_api::SelectionModifiers::default()
+                veilport_frontend_api::SelectionModifiers::default()
             );
         }
     }
@@ -1596,7 +1594,7 @@ mod tests {
     /// decision matrix is pinned above).
     #[test]
     fn submit_credential_and_get_account_round_trip_the_facts() {
-        use protonwire_frontend_api::{CredentialSourceStatus, RequestResult, SecretParam};
+        use veilport_frontend_api::{CredentialSourceStatus, RequestResult, SecretParam};
 
         let (handler, _) = handler();
         match handler
@@ -1626,7 +1624,7 @@ mod tests {
             RequestResult::Account { account } => {
                 assert_eq!(
                     account.login_status,
-                    protonwire_frontend_api::SessionStatus::LoggedOut,
+                    veilport_frontend_api::SessionStatus::LoggedOut,
                     "no engine installed: no session exists (never fabricated)"
                 );
                 assert_eq!(
@@ -1655,9 +1653,7 @@ mod tests {
     /// `account --json`.
     #[test]
     fn the_session_engine_state_reaches_the_login_family_and_the_account() {
-        use protonwire_frontend_api::{
-            PersistenceHealth, RequestResult, RpcErrorCode, SecretParam,
-        };
+        use veilport_frontend_api::{PersistenceHealth, RequestResult, RpcErrorCode, SecretParam};
 
         let (handler, _) = handler();
         handler
@@ -1682,8 +1678,8 @@ mod tests {
 
         let persistence = crate::session::SessionPersistence::start(
             std::sync::Arc::new(
-                protonwire_store::writable_store::ResolvedWritableStore::Memory(
-                    protonwire_store::writable_store::MemorySessionStore::default(),
+                veilport_store::writable_store::ResolvedWritableStore::Memory(
+                    veilport_store::writable_store::MemorySessionStore::default(),
                 ),
             ),
             None,
@@ -1717,7 +1713,7 @@ mod tests {
     /// store never sees it.
     #[test]
     fn submit_credential_rejects_names_outside_the_vocabulary() {
-        use protonwire_frontend_api::{RequestResult, SecretParam};
+        use veilport_frontend_api::{RequestResult, SecretParam};
 
         let (handler, _) = handler();
         for junk in ["arbitrary-junk", "session ", "", "x".repeat(512).as_str()] {
@@ -1732,7 +1728,7 @@ mod tests {
                 .expect_err("an out-of-vocabulary name must be refused");
             assert_eq!(
                 err.code,
-                protonwire_frontend_api::RpcErrorCode::InvalidParams,
+                veilport_frontend_api::RpcErrorCode::InvalidParams,
                 "name {junk:?}"
             );
         }
@@ -1775,15 +1771,15 @@ mod tests {
     /// above is just uid 0).
     fn peer_ctx(uid: u32) -> SessionContext {
         SessionContext {
-            peer: protonwire_ipc::PeerCredentials {
+            peer: veilport_ipc::PeerCredentials {
                 uid,
                 gid: 1000,
                 pid: None,
             },
-            client: protonwire_frontend_api::ClientInfo {
+            client: veilport_frontend_api::ClientInfo {
                 name: "test".into(),
                 version: "0".into(),
-                surface: protonwire_frontend_api::ClientSurface::Other,
+                surface: veilport_frontend_api::ClientSurface::Other,
             },
         }
     }
@@ -1794,7 +1790,7 @@ mod tests {
     fn temp_base(tag: &str) -> std::path::PathBuf {
         static CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-daemon-s11-{tag}-{}-{}",
+            "veilport-daemon-s11-{tag}-{}-{}",
             std::process::id(),
             CALL.fetch_add(1, Ordering::Relaxed)
         ));
@@ -1856,12 +1852,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             for_1000.features.kill_switch,
-            protonwire_store::config::KillSwitchMode::Off,
+            veilport_store::config::KillSwitchMode::Off,
             "uid 1000's overlay must apply"
         );
         assert_eq!(
             for_1000.features.netshield,
-            protonwire_store::config::NetShieldLevel::AdsTrackersMalware,
+            veilport_store::config::NetShieldLevel::AdsTrackersMalware,
             "uid 1001's overlay must NOT leak into uid 1000's answer"
         );
 
@@ -1870,12 +1866,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             for_1001.features.netshield,
-            protonwire_store::config::NetShieldLevel::Malware,
+            veilport_store::config::NetShieldLevel::Malware,
             "uid 1001's overlay must apply"
         );
         assert_eq!(
             for_1001.features.kill_switch,
-            protonwire_store::config::KillSwitchMode::On,
+            veilport_store::config::KillSwitchMode::On,
             "uid 1000's overlay must NOT leak into uid 1001's answer"
         );
 
@@ -1885,7 +1881,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             for_4242.features.kill_switch,
-            protonwire_store::config::KillSwitchMode::On
+            veilport_store::config::KillSwitchMode::On
         );
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1921,7 +1917,7 @@ mod tests {
     #[test]
     fn effective_config_enforces_the_permanent_kill_switch_floor() {
         let mut config = SystemConfig::default();
-        config.features.kill_switch = protonwire_store::config::KillSwitchMode::Permanent;
+        config.features.kill_switch = veilport_store::config::KillSwitchMode::Permanent;
         let (handler, _) = handler_with_config(config);
         let base = temp_base("floor");
         plant_overlay(
@@ -1934,7 +1930,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             effective.features.kill_switch,
-            protonwire_store::config::KillSwitchMode::Permanent,
+            veilport_store::config::KillSwitchMode::Permanent,
             "the admin's permanent floor must outrank the peer's request"
         );
         let _ = std::fs::remove_dir_all(&base);
@@ -1952,8 +1948,8 @@ mod bind_location_tests {
     /// CLI --socket-dir > config daemon.socket_path > default location.
     #[test]
     fn socket_bind_location_precedence() {
-        let default_dir = Path::new("/run/protonwire");
-        let default_name = "protonwire.sock";
+        let default_dir = Path::new("/run/veilport");
+        let default_name = "veilport.sock";
 
         // CLI flag wins over everything, including the config value.
         assert_eq!(
@@ -1963,7 +1959,7 @@ mod bind_location_tests {
                 default_dir,
                 default_name,
             ),
-            (PathBuf::from("/run/test-cli"), "protonwire.sock".to_owned())
+            (PathBuf::from("/run/test-cli"), "veilport.sock".to_owned())
         );
 
         // Config value wins over the default when no CLI flag is given.
@@ -1981,10 +1977,7 @@ mod bind_location_tests {
         // Nothing configured: the documented default.
         assert_eq!(
             resolve_bind_location(None, None, default_dir, default_name),
-            (
-                PathBuf::from("/run/protonwire"),
-                "protonwire.sock".to_owned()
-            )
+            (PathBuf::from("/run/veilport"), "veilport.sock".to_owned())
         );
     }
 }
@@ -1996,9 +1989,9 @@ mod bind_location_tests {
 mod driver_tests {
     use super::*;
     use crate::services::testkit::FakeCatalog;
-    use protonwire_api::CatalogFetch;
-    use protonwire_store::config::SystemConfig;
-    use protonwire_store::paths::ConfigPaths;
+    use veilport_api::CatalogFetch;
+    use veilport_store::config::SystemConfig;
+    use veilport_store::paths::ConfigPaths;
 
     /// A first-boot scheduler over the hermetic root with a counting,
     /// always-`NotModified` adapter installed. Returns the services
@@ -2008,7 +2001,7 @@ mod driver_tests {
     fn driven_first_boot() -> (Arc<DaemonServices>, Arc<std::sync::Mutex<Vec<String>>>) {
         static DRIVER_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-daemon-driver-{}-{}",
+            "veilport-daemon-driver-{}-{}",
             std::process::id(),
             DRIVER_CALL.fetch_add(1, Ordering::Relaxed)
         ));
@@ -2090,9 +2083,9 @@ mod driver_tests {
     /// one-shot `remaining` to zero, blind to the clock).
     #[test]
     fn the_driver_wakes_when_the_wall_clock_jumps_past_the_deadline() {
-        use protonwire_core::scheduler::{Clock, FetchOutcome, Scheduler, SchedulerConfig};
-        use protonwire_store::deadlines::{DeadlineStore, SchedulerDeadlines};
         use std::sync::atomic::AtomicU64;
+        use veilport_core::scheduler::{Clock, FetchOutcome, Scheduler, SchedulerConfig};
+        use veilport_store::deadlines::{DeadlineStore, SchedulerDeadlines};
 
         struct SharedWall(Arc<AtomicU64>);
         impl Clock for SharedWall {
@@ -2112,7 +2105,7 @@ mod driver_tests {
         let wall = Arc::new(AtomicU64::new(t0));
         static DRIVER_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-daemon-clockjump-{}-{}",
+            "veilport-daemon-clockjump-{}-{}",
             std::process::id(),
             DRIVER_CALL.fetch_add(1, Ordering::Relaxed)
         ));
@@ -2122,7 +2115,7 @@ mod driver_tests {
         let fetch_counter = Arc::clone(&fetches);
         let fetch = Arc::new(move |_etag: Option<&str>| {
             fetch_counter.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, protonwire_core::scheduler::FetchFailure>(FetchOutcome::NotModified)
+            Ok::<_, veilport_core::scheduler::FetchFailure>(FetchOutcome::NotModified)
         });
         let scheduler = Scheduler::new(
             SchedulerConfig::new(10_800, 0, true).expect("valid config"),
@@ -2177,7 +2170,7 @@ mod driver_tests {
         let (services, events) = driven_first_boot();
         // A manual bootstrap refresh makes the next window ~3 h out on
         // the REAL clock the scheduler used.
-        use protonwire_core::scheduler::ManualOutcome;
+        use veilport_core::scheduler::ManualOutcome;
         assert!(matches!(
             services.scheduler.refresh_manual(None),
             ManualOutcome::Refreshed(_)

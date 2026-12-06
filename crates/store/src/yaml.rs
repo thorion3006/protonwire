@@ -21,7 +21,7 @@
 //! many times — materializes quadratically in the input (few jumps, each
 //! re-materializing the anchored subtree), so anchors/aliases are refused
 //! outright before any construction work starts; machine-written
-//! ProtonWire documents never use them; (2) crate limits are internal to
+//! Veilport documents never use them; (2) crate limits are internal to
 //! a fork, so this layer's depth and node caps are enforced independently,
 //! between parsing and typed deserialization.
 
@@ -34,7 +34,7 @@ use serde_norway::Value;
 /// Upper bound for YAML documents (1 MiB).
 pub const MAX_YAML_BYTES: usize = 1 << 20;
 
-/// Structural depth cap (T-36): the deepest legitimate ProtonWire
+/// Structural depth cap (T-36): the deepest legitimate Veilport
 /// document nests well under ten levels (root section -> field ->
 /// sub-structure); 32 leaves generous headroom while refusing anything
 /// pathologically deep independent of the parser's own backstop.
@@ -684,7 +684,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     /// The M1-note anchor bomb, hardened from "bounded or refused" to a
-    /// policy rejection: anchors/aliases are not part of any ProtonWire
+    /// policy rejection: anchors/aliases are not part of any Veilport
     /// schema, so the guard refuses the document BEFORE any expansion
     /// work begins (the crate's repetition limit remains the backstop).
     #[test]

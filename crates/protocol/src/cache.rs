@@ -2,7 +2,7 @@
 //! `PersistentCache` over root-owned files, ciphertext-only at rest.
 //!
 //! The key-source decision (the owner's call, 2026-09-17): **(a) a
-//! root-owned random keyfile** `/var/lib/protonwire/cache.key`, mode
+//! root-owned random keyfile** `/var/lib/veilport/cache.key`, mode
 //! 0600, generated on first use — the master key for an AEAD over
 //! each cache file. The AEAD is **XChaCha20-Poly1305** via the
 //! `chacha20poly1305` crate — the SAME authenticated cipher the
@@ -531,7 +531,7 @@ fn hex_slice(bytes: &[u8]) -> String {
 /// the 0600-from-first-byte guarantee rides `OpenOptionsExt::mode`.
 /// The non-Unix arm below DEGRADES — it creates without a mode call
 /// (umask applies) because std exposes no portable permission story;
-/// ProtonWire targets Linux exclusively (PRD §14), that arm exists
+/// Veilport targets Linux exclusively (PRD §14), that arm exists
 /// only so the crate type-checks elsewhere, and it is untested by
 /// design.
 #[cfg(unix)]
@@ -810,7 +810,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-cache-{name}-{}-{}",
+            "veilport-cache-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1199,7 +1199,7 @@ mod round5_tests {
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-r5-{name}-{}-{}",
+            "veilport-r5-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

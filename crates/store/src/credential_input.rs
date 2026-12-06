@@ -1,7 +1,7 @@
 //! Credential input sources — the INPUT half of the credential
 //! input/writable-store separation (M2 S5a; PRD FR-7F, SEC-16B, T-12).
 //!
-//! ProtonWire separates WHERE credentials enter from WHERE (whether) they
+//! Veilport separates WHERE credentials enter from WHERE (whether) they
 //! are persisted (SEC-3: "Input source and writable store are separate
 //! state"). This module owns the input half only: the S3 config
 //! vocabulary `account.credential_input_source` (`interactive|systemd`)
@@ -26,17 +26,17 @@
 //! # The peer-secret boundary (S1/S4 contract)
 //!
 //! Every value crossing the source boundary enters through
-//! [`SecretBoundary::ingress`] — in production, `protonwire_core::redact::
+//! [`SecretBoundary::ingress`] — in production, `veilport_core::redact::
 //! peer_secret` (M1 security finding 10): credential values are external
 //! input and must never touch the global scrub registry. This crate
-//! cannot name that type: `protonwire-core` depends on `protonwire-store`
+//! cannot name that type: `veilport-core` depends on `veilport-store`
 //! (the reverse edge would be a dependency cycle), so the boundary is an
 //! injected collaborator — the house seam-injection idiom (CONTRIBUTING
 //! "Concurrent lanes" rule 7).
 //!
 //! # The production impl (landed in core)
 //!
-//! The production wiring is one impl in `protonwire-core` (`redact.rs`,
+//! The production wiring is one impl in `veilport-core` (`redact.rs`,
 //! next to `PeerSecret` — the one crate where both the type and this
 //! trait are visible without a cycle). It CANNOT be exercised from this
 //! crate's test build: a test-only dev-dependency edge on core builds
@@ -80,13 +80,13 @@
 //!
 //! The fs_trust walker ([`crate::fs_trust::verify_trusted_path`]) is
 //! applied with the trust root AT `$CREDENTIALS_DIRECTORY`, not `/` (the
-//! system-config rule) and not `/var/lib/protonwire` (daemon-managed
+//! system-config rule) and not `/var/lib/veilport` (daemon-managed
 //! persistent state, a different trust domain owned by the writable-store
 //! half). Why the unit-scoped root is correct: systemd (PID 1) creates
 //! `/run/credentials/<unit>/` fresh at service start on a tmpfs, owned
 //! `root:root`, mode `0700`, scoped to the unit and its lifetime — the
 //! directory IS the delivery boundary systemd guarantees. Walking above
-//! it would add components ProtonWire has no policy for (and no added
+//! it would add components Veilport has no policy for (and no added
 //! guarantee — the tree above is PID 1's, not ours) while risking false
 //! rejections; walking the boundary itself plus every leaf inside it
 //! rejects exactly the defects that matter here: a planted or replaced
@@ -208,9 +208,9 @@ pub(crate) fn read_bounded(file: &std::fs::File, cap: usize) -> io::Result<Zeroi
 /// The peer-secret boundary the input half is generic over.
 ///
 /// Production implements this for
-/// `protonwire_core::redact::PeerSecret` in the consumer lane (see the
+/// `veilport_core::redact::PeerSecret` in the consumer lane (see the
 /// module documentation — this crate cannot name that type because
-/// `protonwire-core` depends on `protonwire-store`); the two methods are
+/// `veilport-core` depends on `veilport-store`); the two methods are
 /// exactly `peer_secret` and `PeerSecret::expose`, so the seam cannot
 /// drift from the S1/S4 contract.
 pub trait SecretBoundary: Sized {
@@ -879,8 +879,8 @@ mod systemd_read_tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
         }
         let mut names = BTreeMap::new();
-        names.insert("session".to_owned(), "protonwire-session".to_owned());
-        names.insert("username".to_owned(), "protonwire-username".to_owned());
+        names.insert("session".to_owned(), "veilport-session".to_owned());
+        names.insert("username".to_owned(), "veilport-username".to_owned());
         SystemdCredentialDirectory::new(&dir, names)
     }
 
@@ -901,10 +901,7 @@ mod systemd_read_tests {
     fn provisioned_credential_crosses_exactly_one_ingress_unchanged() {
         use test_support::{exposes, ingresses};
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(
-            root.path(),
-            &[("protonwire-session", "tok-provisioned-0001")],
-        );
+        let source = credentials_tree(root.path(), &[("veilport-session", "tok-provisioned-0001")]);
         if !tree_is_root_owned(&source) {
             return; // uid-0 ownership arm unprovable for this runner
         }
@@ -920,7 +917,7 @@ mod systemd_read_tests {
         assert_eq!(format!("{secret:?}"), "[redacted-test]");
 
         // Read-only import: same bytes, same owner-only mode, after read.
-        let path = source.directory().join("protonwire-session");
+        let path = source.directory().join("veilport-session");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "tok-provisioned-0001"
@@ -936,7 +933,7 @@ mod systemd_read_tests {
         let err = assert_no_ingress(|| source.read("session")).unwrap_err();
         assert!(
             matches!(err, CredentialInputError::Missing { ref name, ref path }
-                if name == "protonwire-session" && path.ends_with("protonwire-session")),
+                if name == "veilport-session" && path.ends_with("veilport-session")),
             "must be Missing naming the file: {err}"
         );
     }
@@ -945,7 +942,7 @@ mod systemd_read_tests {
     #[test]
     fn empty_credential_is_refused() {
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(root.path(), &[("protonwire-session", "")]);
+        let source = credentials_tree(root.path(), &[("veilport-session", "")]);
         assert!(matches!(
             assert_no_ingress(|| source.read("session")),
             Err(CredentialInputError::Empty { .. })
@@ -958,8 +955,8 @@ mod systemd_read_tests {
     fn oversized_credential_is_refused() {
         use test_support::ingresses;
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(root.path(), &[("protonwire-session", "x")]);
-        let path = source.directory().join("protonwire-session");
+        let source = credentials_tree(root.path(), &[("veilport-session", "x")]);
+        let path = source.directory().join("veilport-session");
         // The fixture is 0400 (owner has no write bit); reopen for the
         // test's own staged content.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -996,8 +993,8 @@ mod systemd_read_tests {
     #[test]
     fn non_utf8_credential_is_refused_without_leaking_bytes() {
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(root.path(), &[("protonwire-session", "x")]);
-        let path = source.directory().join("protonwire-session");
+        let source = credentials_tree(root.path(), &[("veilport-session", "x")]);
+        let path = source.directory().join("veilport-session");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(&path, [0x80u8, 0xff, 0xfe, 0x7f]).unwrap();
         match assert_no_ingress(|| source.read("session")) {
@@ -1014,8 +1011,8 @@ mod systemd_read_tests {
     #[test]
     fn world_readable_credential_is_refused() {
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(root.path(), &[("protonwire-session", "tok-1")]);
-        let path = source.directory().join("protonwire-session");
+        let source = credentials_tree(root.path(), &[("veilport-session", "tok-1")]);
+        let path = source.directory().join("veilport-session");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         match assert_no_ingress(|| source.read("session")) {
             Err(CredentialInputError::ExcessivePermission { mode, .. }) => {
@@ -1038,7 +1035,7 @@ mod systemd_read_tests {
         let dir = source.directory();
         let real = root.path().join("real-secret");
         std::fs::write(&real, "tok-laundered").unwrap();
-        std::os::unix::fs::symlink(&real, dir.join("protonwire-session")).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("veilport-session")).unwrap();
         let err = assert_no_ingress(|| source.read("session")).unwrap_err();
         assert!(
             matches!(
@@ -1055,7 +1052,7 @@ mod systemd_read_tests {
     fn subdirectory_credential_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let source = credentials_tree(root.path(), &[]);
-        std::fs::create_dir(source.directory().join("protonwire-session")).unwrap();
+        std::fs::create_dir(source.directory().join("veilport-session")).unwrap();
         let err = assert_no_ingress(|| source.read("session")).unwrap_err();
         assert!(
             matches!(
@@ -1094,7 +1091,7 @@ mod systemd_read_tests {
     #[test]
     fn group_writable_credentials_directory_is_refused() {
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(root.path(), &[("protonwire-session", "tok-1")]);
+        let source = credentials_tree(root.path(), &[("veilport-session", "tok-1")]);
         std::fs::set_permissions(source.directory(), std::fs::Permissions::from_mode(0o777))
             .unwrap();
         let err = assert_no_ingress(|| source.read("session")).unwrap_err();
@@ -1114,7 +1111,7 @@ mod systemd_read_tests {
     #[test]
     fn non_root_owned_tree_is_refused() {
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(root.path(), &[("protonwire-session", "tok-1")]);
+        let source = credentials_tree(root.path(), &[("veilport-session", "tok-1")]);
         let dir = source.directory();
         if std::fs::metadata(dir).unwrap().uid() == 0 {
             let _ = std::os::unix::fs::chown(dir, Some(65534), Some(65534));
@@ -1153,8 +1150,8 @@ mod systemd_read_tests {
     #[test]
     fn a_world_readable_leaf_refuses_on_mode_before_content_gates() {
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(root.path(), &[("protonwire-session", "")]);
-        let path = source.directory().join("protonwire-session");
+        let source = credentials_tree(root.path(), &[("veilport-session", "")]);
+        let path = source.directory().join("veilport-session");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         match assert_no_ingress(|| source.read("session")) {
             Err(CredentialInputError::ExcessivePermission { mode, .. }) => assert_eq!(mode, 0o644),
@@ -1169,8 +1166,8 @@ mod systemd_read_tests {
     #[test]
     fn a_world_readable_leaf_refuses_on_mode_before_the_size_gate() {
         let root = tempfile::tempdir().unwrap();
-        let source = credentials_tree(root.path(), &[("protonwire-session", "x")]);
-        let path = source.directory().join("protonwire-session");
+        let source = credentials_tree(root.path(), &[("veilport-session", "x")]);
+        let path = source.directory().join("veilport-session");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
         std::fs::write(&path, vec![b'x'; MAX_CREDENTIAL_BYTES + 1]).unwrap();
         match assert_no_ingress(|| source.read("session")) {
@@ -1294,7 +1291,7 @@ mod resolution_tests {
 
     /// qa gap: a SET-but-empty `$CREDENTIALS_DIRECTORY` used to resolve
     /// to a bare relative path, misreporting every subsequent read as
-    /// `Missing { name, path: "protonwire-session" }` — the wrong error
+    /// `Missing { name, path: "veilport-session" }` — the wrong error
     /// class for a broken deployment. Pins BOTH directions: absent is
     /// the FR-7J `NoCredentialsDirectory` refusal, empty is its own
     /// distinct defect (red observed first in the behavioral is_err
@@ -1506,12 +1503,12 @@ mod envelope_bridge_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let envelope = SessionEnvelope::new(creds("acc-1")).unwrap();
-        let path = dir.join("protonwire-session");
+        let path = dir.join("veilport-session");
         std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
 
         let mut names = BTreeMap::new();
-        names.insert("session".to_owned(), "protonwire-session".to_owned());
+        names.insert("session".to_owned(), "veilport-session".to_owned());
         let source: CredentialSource<TestSecret> =
             CredentialSource::Systemd(SystemdCredentialDirectory::new(&dir, names));
         if std::fs::metadata(&dir).unwrap().uid() != 0 {

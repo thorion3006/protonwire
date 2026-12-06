@@ -1,5 +1,5 @@
 //! FR-27's translation layer: everything a connection needs, in
-//! ProtonWire's own vocabulary, mapped onto ProTUN's config types.
+//! Veilport's own vocabulary, mapped onto ProTUN's config types.
 //!
 //! The boundary rule (PRD 6.5): ProTUN types never leak past this
 //! crate. [`TunnelParams`] is the engine-agnostic shape the daemon
@@ -159,7 +159,7 @@ impl SniStrategy {
     }
 }
 
-/// The full connection request in ProtonWire's vocabulary (FR-27):
+/// The full connection request in Veilport's vocabulary (FR-27):
 /// peers, mode, and the session facts the engine needs. Composed by
 /// the daemon lane (PR-5); consumed ONLY through crate::translate.
 #[derive(Clone, Default)]

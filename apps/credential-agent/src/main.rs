@@ -1,4 +1,4 @@
-//! `protonwire-credential-agent` — skeleton (PRD 6.3, 7.1A).
+//! `veilport-credential-agent` — skeleton (PRD 6.3, 7.1A).
 //!
 //! The credential agent is the only component that touches a user's
 //! desktop keyring. It runs as the account owner's UID, registers outbound
@@ -15,9 +15,9 @@ use clap::Parser;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "protonwire-credential-agent",
+    name = "veilport-credential-agent",
     version,
-    about = "ProtonWire per-user credential agent (skeleton)"
+    about = "Veilport per-user credential agent (skeleton)"
 )]
 struct Args {
     /// Report agent status without starting the service loop.
@@ -32,7 +32,7 @@ fn main() {
         return;
     }
     eprintln!(
-        "protonwire-credential-agent: the agent protocol is not implemented in milestone 1 \
+        "veilport-credential-agent: the agent protocol is not implemented in milestone 1 \
          (planned: milestone 2 — keyring broker registering outbound to the daemon)"
     );
     std::process::exit(1);

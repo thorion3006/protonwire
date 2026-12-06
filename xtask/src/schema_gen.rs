@@ -1,5 +1,5 @@
 //! `cargo xtask schema-gen [--check]` — regenerates the versioned frontend
-//! JSON Schemas from `protonwire_frontend_api::schema::root_schemas()` into
+//! JSON Schemas from `veilport_frontend_api::schema::root_schemas()` into
 //! `schemas/frontend/v1/`. With `--check`, nothing is written and the command
 //! fails listing files that are missing, stale, or obsolete.
 
@@ -15,7 +15,7 @@ const SCHEMA_DIR: &str = "schemas/frontend/v1";
 
 pub fn run(root: &Path, check: bool) -> Result<bool> {
     let dir = root.join(SCHEMA_DIR);
-    let schemas = protonwire_frontend_api::schema::root_schemas();
+    let schemas = veilport_frontend_api::schema::root_schemas();
 
     if !check {
         write_all(&dir, &schemas)?;
@@ -95,7 +95,7 @@ mod tests {
     use super::*;
 
     fn schemas() -> Vec<(&'static str, schemars::Schema)> {
-        protonwire_frontend_api::schema::root_schemas()
+        veilport_frontend_api::schema::root_schemas()
     }
 
     #[test]

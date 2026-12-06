@@ -1,7 +1,7 @@
 //! Parsing of the PRD 9.2 connect-target grammar from CLI words.
 
-use protonwire_client::ClientError;
-use protonwire_frontend_api::{ConnectTarget, RpcError, RpcErrorCode, SpecialClass};
+use veilport_client::ClientError;
+use veilport_frontend_api::{ConnectTarget, RpcError, RpcErrorCode, SpecialClass};
 
 /// Parses target words like `["fastest"]`, `["country", "GB"]`,
 /// `["server", "UK#42"]`, `["group", "proton:fastest-country"]`.
@@ -26,7 +26,7 @@ impl ConnectTargetArgs {
         let invalid = |detail: String| {
             ClientError::Rpc(RpcError::new(
                 RpcErrorCode::InvalidParams,
-                format!("invalid connect target: {detail} (see `protonwire connect --help`)"),
+                format!("invalid connect target: {detail} (see `veilport connect --help`)"),
             ))
         };
         let [head, rest @ ..] = words else {

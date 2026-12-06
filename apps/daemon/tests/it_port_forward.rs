@@ -23,13 +23,13 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use protonwire_core::state::{DaemonCore, EventSinkFn};
-use protonwire_daemon::port_forward::{GATEWAY, PfCell, PfEnv, PfOwnerRecord, ProductionPfEnv};
-use protonwire_frontend_api::{Event, EventEnvelope, ForwardedPortPhase, ForwardedPortState};
-use protonwire_net::netns;
-use protonwire_pf::PortFileOwner;
-use protonwire_store::config::SystemConfig;
 use support::{FIRST_PORT, Responder, Topology};
+use veilport_core::state::{DaemonCore, EventSinkFn};
+use veilport_daemon::port_forward::{GATEWAY, PfCell, PfEnv, PfOwnerRecord, ProductionPfEnv};
+use veilport_frontend_api::{Event, EventEnvelope, ForwardedPortPhase, ForwardedPortState};
+use veilport_net::netns;
+use veilport_pf::PortFileOwner;
+use veilport_store::config::SystemConfig;
 
 type Recorded = Arc<Mutex<Vec<EventEnvelope>>>;
 
@@ -229,7 +229,7 @@ fn it34_the_owner_record_lets_the_next_start_clear_a_crashed_file() {
     drop(responder);
 
     // A crash: the file and the record survive (no unpublish ran).
-    protonwire_pf::publish_port(owner, 50000).unwrap();
+    veilport_pf::publish_port(owner, 50000).unwrap();
     std::fs::write(&record_file, "0\n").unwrap();
     record.sweep();
     assert!(

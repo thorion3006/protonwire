@@ -15,12 +15,12 @@ use std::sync::Arc;
 
 use nix::net::if_::if_nametoindex;
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, getsockopt, socket, sockopt};
-use protonwire_net::netns;
-use protonwire_protocol::DEFAULT_IF_NAME;
-use protonwire_protocol::marks::{MarkHealth, MarkingFdCallback, SoMarkApplier};
-use protonwire_protocol::tun::TunHandle;
 use protun::api::connection::TunStreamInfo;
 use protun::api::connection_unix::SocketProtector;
+use veilport_net::netns;
+use veilport_protocol::DEFAULT_IF_NAME;
+use veilport_protocol::marks::{MarkHealth, MarkingFdCallback, SoMarkApplier};
+use veilport_protocol::tun::TunHandle;
 
 fn interface_exists(name: &str) -> bool {
     if_nametoindex(name).is_ok()
@@ -32,7 +32,7 @@ fn it1_create_transfer_cleanup() {
         return;
     }
     // FR-24/FR-25: create the default-named device in this namespace.
-    let handle = TunHandle::create(DEFAULT_IF_NAME).expect("create protonwire0");
+    let handle = TunHandle::create(DEFAULT_IF_NAME).expect("create veilport0");
     assert_eq!(handle.name(), DEFAULT_IF_NAME);
     let ifindex = if_nametoindex(DEFAULT_IF_NAME).expect("the device exists");
     assert!(ifindex > 0);
@@ -85,7 +85,7 @@ fn it1_second_attach_is_refused_not_shared() {
     assert!(interface_exists("pwshare0"));
 
     match TunHandle::create("pwshare0") {
-        Err(protonwire_protocol::tun::TunError::Attach { error, .. }) => {
+        Err(veilport_protocol::tun::TunError::Attach { error, .. }) => {
             assert_eq!(
                 error.raw_os_error(),
                 Some(libc::EBUSY),

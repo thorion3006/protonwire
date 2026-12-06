@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use protonwire_frontend_api::{ClientInfo, Request, RequestResult, RpcError};
 use tracing::{debug, trace, warn};
+use veilport_frontend_api::{ClientInfo, Request, RequestResult, RpcError};
 
 use crate::bus::EventBus;
 use crate::peer::PeerCredentials;
@@ -448,7 +448,7 @@ pub(crate) mod test_support {
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
 
-    use protonwire_frontend_api::{
+    use veilport_frontend_api::{
         ClientInfo, ClientMessage, ClientSurface, Request, RequestResult, RpcError, ServerMessage,
     };
 
@@ -475,7 +475,7 @@ pub(crate) mod test_support {
         ) -> Result<RequestResult, RpcError> {
             let _ = request;
             Err(RpcError::new(
-                protonwire_frontend_api::RpcErrorCode::NotImplemented,
+                veilport_frontend_api::RpcErrorCode::NotImplemented,
                 "test handler",
             ))
         }
@@ -530,7 +530,7 @@ pub(crate) mod test_support {
 mod tests {
     use std::sync::{Mutex, mpsc};
 
-    use protonwire_frontend_api::{ClientMessage, Request, ServerMessage};
+    use veilport_frontend_api::{ClientMessage, Request, ServerMessage};
 
     use super::test_support::{NullHandler, connect_and_hello, info, set_rcvbuf, spawn_server};
     use super::*;
@@ -603,7 +603,7 @@ mod tests {
     /// sets the stop flag BEFORE the session queues its acknowledgement.
     /// The accept loop observes the flag and returns, and the daemon's
     /// main exits with the detached session workers dying mid-flush —
-    /// `protonwire daemon stop` can report a transport failure for a
+    /// `veilport daemon stop` can report a transport failure for a
     /// shutdown that succeeded. serve() must not return until every
     /// session has drained, so a caller that exits on its return cannot
     /// lose a queued final response.
@@ -638,7 +638,7 @@ mod tests {
                         Ok(RequestResult::Pong { nonce })
                     }
                     _ => Err(RpcError::new(
-                        protonwire_frontend_api::RpcErrorCode::NotImplemented,
+                        veilport_frontend_api::RpcErrorCode::NotImplemented,
                         "test handler",
                     )),
                 }
@@ -688,7 +688,7 @@ mod tests {
             "serve() returned while a session was still draining — its \
              queued response can be lost to process exit"
         );
-        // The guarantee `protonwire daemon stop` depends on: the
+        // The guarantee `veilport daemon stop` depends on: the
         // acknowledgement is on the wire before the caller proceeds.
         match read_msg::<_, ServerMessage>(&mut stream).unwrap() {
             ServerMessage::Response(response) => assert_eq!(response.id(), 42),
@@ -751,7 +751,7 @@ mod tests {
                         Ok(RequestResult::Pong { nonce })
                     }
                     _ => Err(RpcError::new(
-                        protonwire_frontend_api::RpcErrorCode::NotImplemented,
+                        veilport_frontend_api::RpcErrorCode::NotImplemented,
                         "test handler",
                     )),
                 }
@@ -854,7 +854,7 @@ mod tests {
                         Ok(RequestResult::Pong { nonce })
                     }
                     _ => Err(RpcError::new(
-                        protonwire_frontend_api::RpcErrorCode::NotImplemented,
+                        veilport_frontend_api::RpcErrorCode::NotImplemented,
                         "test handler",
                     )),
                 }

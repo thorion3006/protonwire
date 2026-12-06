@@ -39,21 +39,21 @@ use std::sync::RwLock;
 use std::time::Duration;
 use std::time::Instant;
 
-use protonwire_api::ApiError;
-use protonwire_api::AuthenticationApi;
-use protonwire_api::persist::DurableSessionStore;
-use protonwire_api::persist::PersistOp;
-use protonwire_api::persist::PersistSink;
-use protonwire_frontend_api::PersistenceHealth;
-use protonwire_store::config::SystemConfig;
-use protonwire_store::paths::ConfigPaths;
-use protonwire_store::session::SessionEnvelope;
-use protonwire_store::writable_store::ResolvedWritableStore;
-use protonwire_store::writable_store::SecretServiceStatus;
+use veilport_api::ApiError;
+use veilport_api::AuthenticationApi;
+use veilport_api::persist::DurableSessionStore;
+use veilport_api::persist::PersistOp;
+use veilport_api::persist::PersistSink;
+use veilport_frontend_api::PersistenceHealth;
+use veilport_store::config::SystemConfig;
+use veilport_store::paths::ConfigPaths;
+use veilport_store::session::SessionEnvelope;
+use veilport_store::writable_store::ResolvedWritableStore;
+use veilport_store::writable_store::SecretServiceStatus;
 
 /// The daemon's one Muon session key (single-account daemon: the same
 /// identity the envelope stores give their one record).
-pub const SESSION_KEY: &str = "protonwire";
+pub const SESSION_KEY: &str = "veilport";
 
 /// How long shutdown waits for a queued write before giving up on it
 /// (reported, never silently dropped).
@@ -206,7 +206,7 @@ impl SessionPersistence {
         });
         let worker_shared = Arc::clone(&shared);
         let worker = std::thread::Builder::new()
-            .name("protonwire-session-persist".to_owned())
+            .name("veilport-session-persist".to_owned())
             .spawn(move || run_worker(&worker_shared, backend.as_ref(), last))
             .expect("spawning the session persistence worker");
         Arc::new(Self {
@@ -433,7 +433,7 @@ impl SessionCell {
 
 /// Builds the CURRENT session's data adapters on demand (M6 session
 /// lane S2): `None` while no completed login is observed.
-pub type AdapterSource = Arc<dyn Fn() -> Option<protonwire_api::SessionAdapters> + Send + Sync>;
+pub type AdapterSource = Arc<dyn Fn() -> Option<veilport_api::SessionAdapters> + Send + Sync>;
 
 /// What the connect seam hands back: the auth adapter and the source
 /// of the data adapters scoped to its session.
@@ -477,7 +477,7 @@ pub fn start(
     // The root daemon never opens a desktop D-Bus session (FR-7JA): the
     // keyring is reachable only through a registered credential agent,
     // which does not exist yet — `auto` records the skip.
-    let resolution = protonwire_store::writable_store::resolve(
+    let resolution = veilport_store::writable_store::resolve(
         config.account.writable_session_store,
         &config.account,
         paths,
@@ -570,12 +570,12 @@ pub const API_ADDRESSES_FILE: &str = "api-addresses.json";
 /// state directory, only within this process).
 #[must_use]
 pub fn api_os(
-    bypass: protonwire_api::runtime::BypassMark,
+    bypass: veilport_api::runtime::BypassMark,
     state_dir: Option<&std::path::Path>,
-) -> protonwire_api::runtime::TokioOs {
-    let os = protonwire_api::runtime::TokioOs::with_bypass(bypass);
+) -> veilport_api::runtime::TokioOs {
+    let os = veilport_api::runtime::TokioOs::with_bypass(bypass);
     match state_dir {
-        Some(dir) => os.with_resolver(protonwire_api::runtime::TokioResolver::persisted(
+        Some(dir) => os.with_resolver(veilport_api::runtime::TokioResolver::persisted(
             dir.join(API_ADDRESSES_FILE),
         )),
         None => os,
@@ -596,13 +596,13 @@ pub fn api_os(
 pub fn connect_production(
     app_version: &str,
     store: DurableSessionStore,
-    os: protonwire_api::runtime::TokioOs,
+    os: veilport_api::runtime::TokioOs,
 ) -> Result<ConnectedAuth, ApiError> {
-    let app = protonwire_api::muon::App::new(app_version)
+    let app = veilport_api::muon::App::new(app_version)
         .map_err(|error| ApiError::Transport(format!("app identity `{app_version}`: {error}")))?;
-    let auth = protonwire_api::auth::MuonAuth::connect_durable(
+    let auth = veilport_api::auth::MuonAuth::connect_durable(
         app,
-        protonwire_api::muon::Environment::new_prod(),
+        veilport_api::muon::Environment::new_prod(),
         SESSION_KEY,
         store,
         os,
@@ -625,9 +625,8 @@ mod tests {
     /// session engine unavailable on every install).
     #[test]
     fn the_default_app_version_is_a_valid_muon_identity() {
-        let _app =
-            protonwire_api::muon::App::new(protonwire_store::config::DEFAULT_API_APP_VERSION)
-                .expect("the default app version parses");
+        let _app = veilport_api::muon::App::new(veilport_store::config::DEFAULT_API_APP_VERSION)
+            .expect("the default app version parses");
     }
 
     /// A scripted backend: records every envelope generation it was
@@ -937,7 +936,7 @@ mod tests {
     fn scratch_root() -> std::path::PathBuf {
         static CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-daemon-session-{}-{}",
+            "veilport-daemon-session-{}-{}",
             std::process::id(),
             CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
@@ -949,7 +948,7 @@ mod tests {
     fn rooted_config(root: &std::path::Path) -> (SystemConfig, ConfigPaths) {
         let mut config = SystemConfig::default();
         config.account.writable_session_store =
-            protonwire_store::config::WritableSessionStore::EncryptedLocal;
+            veilport_store::config::WritableSessionStore::EncryptedLocal;
         (config, ConfigPaths::rooted(root))
     }
 
@@ -960,7 +959,7 @@ mod tests {
             *slot.lock().unwrap() = Some(store);
             Ok(ConnectedAuth {
                 auth: Arc::new(crate::services::testkit::FakeAuth::new(
-                    protonwire_api::LoginStatus::LoggedOut,
+                    veilport_api::LoginStatus::LoggedOut,
                 )),
                 adapters: Arc::new(|| None),
             })
@@ -974,7 +973,7 @@ mod tests {
         let slot = Arc::new(Mutex::new(None));
         let engine = start(&config, &paths, None, capture(&slot)).expect("engine");
         let store = slot.lock().unwrap().take().expect("adapter built");
-        use protonwire_api::muon::store::Store as _;
+        use veilport_api::muon::store::Store as _;
         assert!(store.get_all_auth().is_empty());
         assert_eq!(engine.persistence.health(), Health::NoSession);
         engine.persistence.shutdown(WAIT);
@@ -1007,7 +1006,7 @@ mod tests {
         let slot = Arc::new(Mutex::new(None));
         let engine = start(&config, &paths, Some(provisioned), capture(&slot)).expect("engine");
         let store = slot.lock().unwrap().take().expect("adapter built");
-        use protonwire_api::muon::store::Store as _;
+        use veilport_api::muon::store::Store as _;
         let all = store.get_all_auth();
         assert_eq!(
             all.get(SESSION_KEY).and_then(|a| a.acc_tok()),
@@ -1031,9 +1030,9 @@ mod tests {
     /// whose credentials restore a logged-in store; a logout removes it.
     #[test]
     fn store_changes_reach_the_envelope_file_and_logout_removes_it() {
-        use protonwire_api::muon::auth::{Auth, Tokens};
-        use protonwire_api::muon::store::Store as _;
         use std::os::unix::fs::MetadataExt as _;
+        use veilport_api::muon::auth::{Auth, Tokens};
+        use veilport_api::muon::store::Store as _;
 
         let root = scratch_root();
         let (config, paths) = rooted_config(&root);
@@ -1053,7 +1052,7 @@ mod tests {
         assert!(engine.persistence.flush(WAIT));
         assert_eq!(engine.persistence.health(), Health::Durable);
         assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
-        let written = protonwire_store::session::SessionEnvelopeStore::new(&file)
+        let written = veilport_store::session::SessionEnvelopeStore::new(&file)
             .load()
             .unwrap()
             .expect("the envelope was written");
@@ -1084,7 +1083,7 @@ mod tests {
         let root = scratch_root();
         let (mut config, paths) = rooted_config(&root);
         config.account.writable_session_store =
-            protonwire_store::config::WritableSessionStore::Keyring;
+            veilport_store::config::WritableSessionStore::Keyring;
         let slot = Arc::new(Mutex::new(None));
         let Err(reason) = start(&config, &paths, None, capture(&slot)) else {
             panic!("keyring without an agent must refuse");

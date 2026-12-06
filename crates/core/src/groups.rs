@@ -3,7 +3,7 @@
 //!
 //! ## What this module is
 //!
-//! FR-23I: `protonwire-core` owns ONE connection-group registry,
+//! FR-23I: `veilport-core` owns ONE connection-group registry,
 //! generated and validated from `docs/connection-groups.yaml` by
 //! `cargo xtask groups-gen`. The generated data lives in the private
 //! `registry` submodule (never hand-edited; `groups-gen --check` in
@@ -23,7 +23,7 @@
 //!
 //! ## Regional membership (FR-23N/O, T-30)
 //!
-//! The six `protonwire:fastest-*` groups target a primary UN M49
+//! The six `veilport:fastest-*` groups target a primary UN M49
 //! region. Membership is the generated `registry::COUNTRY_REGIONS`
 //! table — country to exactly one continent, derived from the
 //! vendored, checksummed `resources/geo/un-m49.csv` (generation rides
@@ -37,7 +37,7 @@ use crate::selection::{
     Constraints, FORBIDDEN_RANKING_SIGNALS, RankingPolicy, SelectionContext, SelectionError,
     SelectionOutcome, SelectionRequest, Target, WeightedSignals,
 };
-use protonwire_store::catalog::CatalogDocument;
+use veilport_store::catalog::CatalogDocument;
 
 mod registry;
 
@@ -59,13 +59,13 @@ pub fn taxonomy_revision() -> &'static str {
 
 /// Which ecosystem a group's behavior reproduces (FR-23J: `proton:*` is
 /// behavior reproduced from an official Proton selector or preset;
-/// `protonwire:*` is an added group).
+/// `veilport:*` is an added group).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOrigin {
     /// An official Proton selector/preset reproduction.
     Proton,
-    /// A ProtonWire-added group.
-    Protonwire,
+    /// A Veilport-added group.
+    Veilport,
 }
 
 impl GroupOrigin {
@@ -73,7 +73,7 @@ impl GroupOrigin {
     pub fn as_str(self) -> &'static str {
         match self {
             GroupOrigin::Proton => "proton",
-            GroupOrigin::Protonwire => "protonwire",
+            GroupOrigin::Veilport => "veilport",
         }
     }
 }
@@ -87,8 +87,8 @@ pub enum DefinitionSource {
     ProtonApi,
     /// Verified against a pinned official-client revision.
     OfficialClientCompat,
-    /// Defined by ProtonWire itself.
-    Protonwire,
+    /// Defined by Veilport itself.
+    Veilport,
 }
 
 impl DefinitionSource {
@@ -97,7 +97,7 @@ impl DefinitionSource {
         match self {
             DefinitionSource::ProtonApi => "proton-api",
             DefinitionSource::OfficialClientCompat => "official-client-compat",
-            DefinitionSource::Protonwire => "protonwire",
+            DefinitionSource::Veilport => "veilport",
         }
     }
 }
@@ -152,7 +152,7 @@ impl ConnectionType {
 pub enum GroupRankingPolicy {
     /// Opaque catalog `Score` ascending — official Fastest semantics.
     ProtonScore,
-    /// ProtonWire's weighted policy.
+    /// Veilport's weighted policy.
     Balanced,
     /// Lowest Proton-exposed load.
     Load,
@@ -276,7 +276,7 @@ pub struct RegionEntry {
 }
 
 /// The full built-in group catalog (generated; 14 entries in the v1
-/// document — 8 `proton:*` plus 6 `protonwire:*` regional).
+/// document — 8 `proton:*` plus 6 `veilport:*` regional).
 pub fn all_groups() -> &'static [GroupEntry] {
     registry::REGISTRY
 }
@@ -353,7 +353,7 @@ pub enum GroupError {
     /// match, never another group's outcome.
     #[error(
         "unknown group `{id}`: not part of the canonical catalog — stable ids are the `proton:*` \
-         official sets and the `protonwire:fastest-*` regional sets"
+         official sets and the `veilport:fastest-*` regional sets"
     )]
     UnknownGroup {
         /// The requested id.
@@ -634,12 +634,12 @@ mod tests {
         "proton:random-country",
         "proton:streaming-us",
         "proton:work-school",
-        "protonwire:fastest-africa",
-        "protonwire:fastest-asia",
-        "protonwire:fastest-europe",
-        "protonwire:fastest-north-america",
-        "protonwire:fastest-oceania",
-        "protonwire:fastest-south-america",
+        "veilport:fastest-africa",
+        "veilport:fastest-asia",
+        "veilport:fastest-europe",
+        "veilport:fastest-north-america",
+        "veilport:fastest-oceania",
+        "veilport:fastest-south-america",
     ];
 
     #[test]
@@ -688,7 +688,7 @@ mod tests {
         // namespace-valid unknown id, not a prefix, not junk.
         for unknown in [
             "proton:atlantis",
-            "protonwire:fastest-antarctica",
+            "veilport:fastest-antarctica",
             "fastest-country",
             "proton:",
             "",
@@ -899,7 +899,7 @@ mod tests {
     fn unknown_group_is_the_typed_refusal_never_a_fallback() {
         for unknown in [
             "proton:atlantis",
-            "protonwire:fastest-antarctica",
+            "veilport:fastest-antarctica",
             "fastest-country",
         ] {
             let err = resolve(unknown).unwrap_err();
@@ -996,7 +996,7 @@ mod tests {
     /// (also-true) forbidden-override rejection.
     #[test]
     fn speed_overrides_are_the_signal_rejection_on_both_namespaces() {
-        for id in ["proton:fastest-country", "protonwire:fastest-europe"] {
+        for id in ["proton:fastest-country", "veilport:fastest-europe"] {
             for signal in ["speed", "estimated-throughput"] {
                 let err = resolve_group(
                     id,
@@ -1025,7 +1025,7 @@ mod tests {
     fn regional_groups_default_to_proton_score() {
         for entry in all_groups()
             .iter()
-            .filter(|e| e.origin == GroupOrigin::Protonwire)
+            .filter(|e| e.origin == GroupOrigin::Veilport)
         {
             let resolved = resolve(entry.id).unwrap();
             assert_eq!(
@@ -1049,7 +1049,7 @@ mod tests {
     #[test]
     fn regional_declared_overrides_apply_and_undeclared_refuse() {
         let load = resolve_group(
-            "protonwire:fastest-europe",
+            "veilport:fastest-europe",
             Some("load"),
             &PhysicalCountrySources::default(),
             &WeightedSignals::DEFAULT,
@@ -1059,7 +1059,7 @@ mod tests {
         assert_eq!(load.policy_provenance, PolicyProvenance::DeclaredOverride);
 
         let balanced = resolve_group(
-            "protonwire:fastest-europe",
+            "veilport:fastest-europe",
             Some("balanced"),
             &PhysicalCountrySources::default(),
             &WeightedSignals::DEFAULT,
@@ -1078,7 +1078,7 @@ mod tests {
 
         for undeclared in ["official", "cheapest"] {
             let err = resolve_group(
-                "protonwire:fastest-europe",
+                "veilport:fastest-europe",
                 Some(undeclared),
                 &PhysicalCountrySources::default(),
                 &WeightedSignals::DEFAULT,
@@ -1087,7 +1087,7 @@ mod tests {
             assert_eq!(
                 err,
                 GroupError::RankingOverrideNotDeclared {
-                    id: "protonwire:fastest-europe",
+                    id: "veilport:fastest-europe",
                     requested: undeclared.to_owned(),
                     declared: "balanced, load, latency".to_owned(),
                 },
@@ -1097,7 +1097,7 @@ mod tests {
         }
 
         let err = resolve_group(
-            "protonwire:fastest-europe",
+            "veilport:fastest-europe",
             Some("latency"),
             &PhysicalCountrySources::default(),
             &WeightedSignals::DEFAULT,
@@ -1129,7 +1129,7 @@ mod tests {
         };
         // The declared override path (--by balanced on a regional group).
         let resolved = resolve_group(
-            "protonwire:fastest-europe",
+            "veilport:fastest-europe",
             Some("balanced"),
             &PhysicalCountrySources::default(),
             &custom,
@@ -1148,7 +1148,7 @@ mod tests {
         // A non-balanced override is untouched by the weights (the
         // parameter must not leak into other policies).
         let load = resolve_group(
-            "protonwire:fastest-europe",
+            "veilport:fastest-europe",
             Some("load"),
             &PhysicalCountrySources::default(),
             &custom,
@@ -1263,7 +1263,7 @@ mod tests {
     /// and nothing from other regions.
     #[test]
     fn regional_targets_resolve_to_their_membership_country_sets() {
-        let europe = resolve("protonwire:fastest-europe").unwrap();
+        let europe = resolve("veilport:fastest-europe").unwrap();
         match &europe.request.target {
             Target::Countries(codes) => {
                 for member in ["GB", "DE", "FR", "CH"] {
@@ -1275,7 +1275,7 @@ mod tests {
             }
             other => panic!("europe resolves to a country set, got {other:?}"),
         }
-        let north_america = resolve("protonwire:fastest-north-america").unwrap();
+        let north_america = resolve("veilport:fastest-north-america").unwrap();
         match &north_america.request.target {
             Target::Countries(codes) => {
                 for member in ["US", "MX", "JM", "CA"] {
@@ -1419,7 +1419,7 @@ mod tests {
         ]);
         let north_america = select_group(
             &catalog,
-            "protonwire:fastest-north-america",
+            "veilport:fastest-north-america",
             None,
             &sources(None),
             &WeightedSignals::DEFAULT,
@@ -1439,7 +1439,7 @@ mod tests {
 
         let europe = select_group(
             &catalog,
-            "protonwire:fastest-europe",
+            "veilport:fastest-europe",
             None,
             &sources(None),
             &WeightedSignals::DEFAULT,
@@ -1468,7 +1468,7 @@ mod tests {
         ]);
         let outcome = select_group(
             &catalog,
-            "protonwire:fastest-europe",
+            "veilport:fastest-europe",
             Some("load"),
             &sources(None),
             &WeightedSignals::DEFAULT,
@@ -1479,7 +1479,7 @@ mod tests {
         // the override applied (both survive; the policy is LowestLoad).
         assert_eq!(outcome.ranked.len(), 2);
         let resolved = resolve_group(
-            "protonwire:fastest-europe",
+            "veilport:fastest-europe",
             Some("load"),
             &PhysicalCountrySources::default(),
             &WeightedSignals::DEFAULT,

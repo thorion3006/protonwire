@@ -9,7 +9,7 @@ baseline:
   implementation_status: planning
   evidence_status: provisional-capability-inventory
   release_gate: complete-capability-diff-against-every-pinned-platform-baseline
-  refresh_policy: every-protonwire-release-and-every-protun-or-muon-upgrade
+  refresh_policy: every-veilport-release-and-every-protun-or-muon-upgrade
 
 client_contract:
   architecture_as_of: "2026-08-14"
@@ -22,7 +22,7 @@ client_contract:
     Every required interactive core capability must be exposed through CLI,
     TUI, and GUI using the shared client SDK. Automation-only formatting and
     presentation-only desktop or terminal behavior must be explicit exceptions.
-  authoritative_behavior_owner: protonwire-core
+  authoritative_behavior_owner: veilport-core
   capability_defaults:
     interactive_client_surfaces: [cli, tui, gui]
     override_field: client_exceptions
@@ -121,8 +121,8 @@ sources:
   un_m49: https://unstats.un.org/unsd/methodology/m49/
   ratatui: https://ratatui.rs/
   tauri: https://tauri.app/
-  protonwire_prd: docs/PRD-proton-wire.md
-  protonwire_adr: docs/ADR-0001-monorepo-core-and-clients.md
+  veilport_prd: docs/PRD-veilport.md
+  veilport_adr: docs/ADR-0001-monorepo-core-and-clients.md
   connection_groups_contract: docs/connection-groups.yaml
   systemd_credentials: https://systemd.io/CREDENTIALS/
 
@@ -131,7 +131,7 @@ capabilities:
     area: account
     status: implemented
     behavior: Proton account login through Muon without persisting a raw password by default.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: all-authenticated-plans
     sources: [protun_repo, linux_cli]
     tests: [T-15, E2E-1, E2E-12]
@@ -140,7 +140,7 @@ capabilities:
     area: account
     status: required
     behavior: Encrypted session persistence, refresh, expiry recovery, and logout through Muon.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: all-authenticated-plans
     sources: [protun_repo, linux_cli]
     tests: [T-10, T-12, T-35, IT-29, IT-30, E2E-1, E2E-25]
@@ -153,16 +153,16 @@ capabilities:
       TPM2, and encrypted-local session stores; expose durable-write health and
       never treat LoadCredential as a migration target or replay stale
       provisioned state over a newer writable session.
-    owner: protonwire-store
-    entitlement: protonwire-added
-    sources: [systemd_credentials, protonwire_prd, protonwire_adr]
+    owner: veilport-store
+    entitlement: veilport-added
+    sources: [systemd_credentials, veilport_prd, veilport_adr]
     tests: [T-12, T-35, IT-29, IT-30, E2E-25]
 
   - id: account.two-factor
     area: account
     status: required
     behavior: TOTP/recovery-code and FIDO2/WebAuthn 2FA plus VPN connection 2FA/jail states.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: account-configured
     sources: [two_factor, linux_cli, linux_release_notes]
     tests: [T-15, IT-15, E2E-12, E2E-19]
@@ -171,7 +171,7 @@ capabilities:
     area: account
     status: blocked-upstream
     behavior: Safe browser handoff and continuation for Proton human-verification challenges.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: challenge-dependent
     sources: [protun_repo]
     tests: [T-15, E2E-12]
@@ -181,7 +181,7 @@ capabilities:
     area: account
     status: blocked-upstream
     behavior: Proton organization SSO initiation, nonce-bound browser handoff, and session import/fork completion.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: proton-business-organization
     sources: [sso, apple_app, macos_release_notes]
     tests: [T-15, E2E-12]
@@ -191,7 +191,7 @@ capabilities:
     area: account
     status: blocked-upstream
     behavior: Ephemeral no-account session equivalent to official Android guest mode.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: free
     sources: [features]
     tests: [T-15]
@@ -201,7 +201,7 @@ capabilities:
     area: account
     status: required
     behavior: Plan, organization, disabled-user, pending-invoice, low-plan, and session-limit state.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: all
     sources: [protun_repo, linux_cli]
     tests: [T-4, IT-15, E2E-17]
@@ -213,16 +213,16 @@ capabilities:
       Suppress secret-bearing pinned dependency events before formatting,
       prohibit production dependency trace, and prove all sinks clean with
       password/TOTP/FIDO/session/fork/cookie/key canaries.
-    owner: protonwire-daemon
-    entitlement: protonwire-added
-    sources: [protonwire_prd, proton_registry]
+    owner: veilport-daemon
+    entitlement: veilport-added
+    sources: [veilport_prd, proton_registry]
     tests: [T-32, E2E-25]
 
   - id: protocol.smart
     area: protocols
     status: required
     behavior: ProTUN automatically selects and falls back among eligible transports and ports.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: all
     sources: [protocols, smart_protocol, protun_repo]
     tests: [T-13, IT-14, E2E-13]
@@ -231,7 +231,7 @@ capabilities:
     area: protocols
     status: required
     behavior: Manual and Smart Protocol WireGuard UDP through ProTUN.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: all
     sources: [protocols, protun_repo]
     tests: [T-13, IT-14, E2E-13]
@@ -240,7 +240,7 @@ capabilities:
     area: protocols
     status: required
     behavior: Manual and Smart Protocol WireGuard TCP through ProTUN.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: all
     sources: [protocols, protun_repo]
     tests: [T-13, IT-14, E2E-13]
@@ -249,7 +249,7 @@ capabilities:
     area: protocols
     status: required
     behavior: Manual and Smart Protocol Stealth through ProTUN TLS-port candidates.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: all
     sources: [protocols, protun_repo]
     tests: [T-13, IT-14, E2E-13]
@@ -258,7 +258,7 @@ capabilities:
     area: protocols
     status: required
     behavior: Up, down, and network-switch events reset ProTUN outer sockets safely.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: all
     sources: [protun_repo]
     tests: [IT-9, IT-14, IT-17, E2E-10]
@@ -267,7 +267,7 @@ capabilities:
     area: protocols
     status: required
     behavior: Distinct Muon alternative API routing and ProTUN LocalAgent circumvention-routing policy.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: policy-and-network-dependent
     sources: [protun_repo, smart_protocol]
     tests: [T-20, IT-15, E2E-13]
@@ -276,7 +276,7 @@ capabilities:
     area: servers
     status: implemented
     behavior: Cached, searchable logical/physical server catalog with status, load, tier, and features.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: all
     sources: [linux_cli, features]
     tests: [T-4, T-25, T-26, IT-23, E2E-2, E2E-22]
@@ -285,16 +285,16 @@ capabilities:
     area: servers
     status: implemented
     behavior: Single-flight conditional catalog refresh with a hard three-hour automatic minimum, persisted deadline, positive jitter, warned/confirmed manual override, and Proton rate-limit suppression.
-    owner: protonwire-core
-    entitlement: protonwire-added
-    sources: [protonwire_prd]
+    owner: veilport-core
+    entitlement: veilport-added
+    sources: [veilport_prd]
     tests: [T-25, T-26, T-27, IT-23, E2E-2, E2E-22]
 
   - id: servers.fastest-and-random
     area: servers
     status: required
-    behavior: Official Fastest by Proton catalog Score and official random/exclusion behavior, with separate explicit ProtonWire balanced/load/measured-latency policies.
-    owner: protonwire-core
+    behavior: Official Fastest by Proton catalog Score and official random/exclusion behavior, with separate explicit Veilport balanced/load/measured-latency policies.
+    owner: veilport-core
     entitlement: plan-dependent
     sources: [profiles, default_connection, linux_cli, android_release_notes, android_fastest_exclusion]
     tests: [T-1, T-16, T-34, E2E-3, E2E-15]
@@ -306,7 +306,7 @@ capabilities:
       Immutable namespaced Fastest, Random, Streaming US, Gaming,
       Anti-censorship, Max security, and Work/School selectors/presets with
       pinned official semantics, availability, pins, and copy-to-profile.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: target-and-feature-dependent
     sources: [android_initial_profiles, profiles, default_connection, connection_groups_contract]
     tests: [T-28, T-29, IT-24, E2E-23]
@@ -317,7 +317,7 @@ capabilities:
     behavior: >-
       Exclude the known pre-VPN physical country before selecting an eligible
       Fastest target; fail closed when the country is unavailable.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: plan-dependent
     sources: [android_fastest_exclusion, android_physical_country, windows_release_notes, connection_groups_contract]
     tests: [T-29, T-31, IT-24, E2E-23]
@@ -328,7 +328,7 @@ capabilities:
     behavior: >-
       Official-compatible Anti-censorship preset using Stealth and Fastest
       selection after excluding the pre-VPN physical country.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: target-and-feature-dependent
     sources: [android_initial_profiles, android_fastest_exclusion, protun_repo, connection_groups_contract]
     tests: [T-29, T-31, IT-24, E2E-23]
@@ -337,11 +337,11 @@ capabilities:
     area: connection-groups
     status: required
     behavior: >-
-      ProtonWire-added Fastest Africa, Asia, Europe, North America, South
+      Veilport-added Fastest Africa, Asia, Europe, North America, South
       America, and Oceania over a checksummed UN M49 mapping and the
       authoritative visible server subset, ranked by Proton score by default,
       without estimated speed.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: paid-location-selection
     sources: [un_m49, streamlined_server_lists, connection_groups_contract]
     tests: [T-28, T-30, T-31, T-33, IT-24, E2E-24]
@@ -352,16 +352,16 @@ capabilities:
     behavior: >-
       CLI, Ratatui TUI, and Tauri GUI expose the same group IDs, provenance,
       availability, detail, connect, pin, and copy-to-profile operations.
-    owner: protonwire-client
-    entitlement: protonwire-added
-    sources: [connection_groups_contract, protonwire_adr, protonwire_prd]
+    owner: veilport-client
+    entitlement: veilport-added
+    sources: [connection_groups_contract, veilport_adr, veilport_prd]
     tests: [T-24, T-28, IT-21, IT-24, E2E-23, E2E-24]
 
   - id: servers.location
     area: servers
     status: required
     behavior: Country, state/region, city, and fastest within scope.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: paid-location-selection
     sources: [profiles, linux_cli]
     tests: [T-2, E2E-4]
@@ -370,7 +370,7 @@ capabilities:
     area: servers
     status: required
     behavior: Exact logical/physical server selection with no silent fallback.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: paid-location-selection
     sources: [profiles, linux_cli]
     tests: [T-3, E2E-5]
@@ -379,7 +379,7 @@ capabilities:
     area: servers
     status: required
     behavior: Backend-selected random change server and authoritative cooldown countdown.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: free
     sources: [free_change_server]
     tests: [T-16, E2E-15]
@@ -388,7 +388,7 @@ capabilities:
     area: special-servers
     status: required
     behavior: Fastest/exact entry and exit routing with both hops visible in status.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: paid
     sources: [secure_core, profiles]
     tests: [T-11, E2E-6, E2E-14]
@@ -397,7 +397,7 @@ capabilities:
     area: special-servers
     status: required
     behavior: P2P constraint and P2P-aware port-forwarding selection.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: paid
     sources: [linux_cli, profiles, port_forwarding]
     tests: [T-4, E2E-14]
@@ -406,7 +406,7 @@ capabilities:
     area: special-servers
     status: required
     behavior: Tor over VPN server discovery and exact/fastest selection.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: paid
     sources: [tor, profiles, linux_cli]
     tests: [T-4, E2E-14]
@@ -415,7 +415,7 @@ capabilities:
     area: special-servers
     status: required
     behavior: Preserve and expose streaming capability/restriction metadata for selection.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: plan-and-server-dependent
     sources: [features, protun_repo]
     tests: [T-4, E2E-17]
@@ -424,7 +424,7 @@ capabilities:
     area: special-servers
     status: required
     behavior: Organization Gateway and dedicated-server selection and entitlement enforcement.
-    owner: protonwire-api
+    owner: veilport-api
     entitlement: proton-business-gateway
     sources: [gateway, profiles]
     tests: [T-4, E2E-14]
@@ -433,7 +433,7 @@ capabilities:
     area: profiles
     status: required
     behavior: Create, edit, duplicate, and delete Standard, Secure Core, P2P, Tor, Gateway, and connection-group-reference profiles.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: paid
     sources: [profiles]
     tests: [T-17, T-28, E2E-16, E2E-23]
@@ -441,8 +441,8 @@ capabilities:
   - id: profiles.overrides
     area: profiles
     status: required
-    behavior: Per-profile target, protocol, NetShield, NAT, port, LAN, and ProtonWire policy overrides.
-    owner: protonwire-core
+    behavior: Per-profile target, protocol, NetShield, NAT, port, LAN, and Veilport policy overrides.
+    owner: veilport-core
     entitlement: feature-dependent
     sources: [profiles]
     tests: [T-17, E2E-16]
@@ -451,7 +451,7 @@ capabilities:
     area: profiles
     status: required
     behavior: Recents, pins, last connection, fastest/random, stable group reference, and profile default connection.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: plan-dependent
     sources: [profiles, default_connection]
     tests: [T-17, T-28, E2E-16, E2E-23]
@@ -460,7 +460,7 @@ capabilities:
     area: profiles
     status: required
     behavior: Confirmed URL, optional private/incognito browser request, or executable launch as the requesting user after server-confirmed connection.
-    owner: protonwire-frontend-api
+    owner: veilport-frontend-api
     entitlement: paid
     sources: [profiles]
     tests: [T-17, E2E-16]
@@ -469,7 +469,7 @@ capabilities:
     area: profiles
     status: required
     behavior: Versioned import/export with validation and explicit confirmation of actions.
-    owner: protonwire-core
+    owner: veilport-core
     entitlement: all-local-profiles
     sources: [profiles]
     tests: [T-9, T-17, E2E-16]
@@ -478,7 +478,7 @@ capabilities:
     area: protection
     status: required
     behavior: Block non-tunnel traffic after an expected VPN connection fails.
-    owner: protonwire-policy
+    owner: veilport-policy
     entitlement: all
     sources: [kill_switch]
     tests: [T-7, IT-4, E2E-10]
@@ -487,7 +487,7 @@ capabilities:
     area: protection
     status: required
     behavior: Fail-closed boot, disconnect, daemon-crash, and restart semantics.
-    owner: protonwire-policy
+    owner: veilport-policy
     entitlement: all
     sources: [advanced_kill_switch]
     tests: [T-7, IT-10, IT-17, IT-27]
@@ -496,7 +496,7 @@ capabilities:
     area: protection
     status: required
     behavior: DNS stays on a route/firewall-proven policy path, resolver ownership is preserved, and unsupported IPv6 is blocked.
-    owner: protonwire-net
+    owner: veilport-net
     entitlement: all
     sources: [features, custom_dns]
     tests: [T-6, IT-3, IT-5, IT-26]
@@ -505,7 +505,7 @@ capabilities:
     area: protection
     status: required
     behavior: Explicit LAN allow/block plus configurable network exceptions.
-    owner: protonwire-policy
+    owner: veilport-policy
     entitlement: all
     sources: [lan]
     tests: [IT-6]
@@ -514,7 +514,7 @@ capabilities:
     area: protection
     status: required
     behavior: Opt-in LAN device-name resolution with mDNS/local-resolver exceptions that do not leak ordinary DNS.
-    owner: protonwire-net
+    owner: veilport-net
     entitlement: paid
     sources: [lan, lan_name_resolution]
     tests: [IT-6]
@@ -523,7 +523,7 @@ capabilities:
     area: protection
     status: required
     behavior: Boot auto-connect and fail-closed reconnect after endpoint, uplink, or manager change.
-    owner: protonwire-daemon
+    owner: veilport-daemon
     entitlement: all
     sources: [linux_app, default_connection]
     tests: [IT-9, IT-17, E2E-10]
@@ -532,7 +532,7 @@ capabilities:
     area: dns-filtering
     status: required
     behavior: Proton DNS and custom IPv4/IPv6 DNS with routed policy and clean restoration.
-    owner: protonwire-net
+    owner: veilport-net
     entitlement: custom-dns-paid
     sources: [custom_dns]
     tests: [T-6, IT-5]
@@ -541,7 +541,7 @@ capabilities:
     area: dns-filtering
     status: implemented
     behavior: Off, malware, ads/trackers/malware, and adult-filter levels through LocalAgent.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: plan-dependent
     sources: [netshield, protun_repo]
     tests: [T-18, T-20, E2E-7, E2E-17]
@@ -550,7 +550,7 @@ capabilities:
     area: dns-filtering
     status: required
     behavior: LocalAgent block counters and data-saved statistics when supplied by the server.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: plan-and-server-dependent
     sources: [netshield, protun_repo]
     tests: [IT-15, E2E-17]
@@ -559,7 +559,7 @@ capabilities:
     area: connection-options
     status: implemented
     behavior: Request and confirm VPN Accelerator through ProTUN LocalAgent split-TCP state.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: plan-dependent
     sources: [accelerator, protun_repo]
     tests: [T-20, E2E-17]
@@ -568,7 +568,7 @@ capabilities:
     area: connection-options
     status: implemented
     behavior: Strict and Moderate NAT through LocalAgent random-NAT policy.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: paid
     sources: [moderate_nat, protun_repo]
     tests: [T-5, T-18, T-20, E2E-17]
@@ -577,7 +577,7 @@ capabilities:
     area: connection-options
     status: implemented
     behavior: LocalAgent request, P2P selection, NAT-PMP renewal, events, and official-compatible port file.
-    owner: protonwire-pf
+    owner: veilport-pf
     entitlement: paid
     sources: [port_forwarding, protun_repo]
     tests: [T-5, T-18, E2E-8, E2E-17]
@@ -586,7 +586,7 @@ capabilities:
     area: connection-options
     status: required
     behavior: IPv4/IPv6 tunnel addresses and server-probed MTU with safe IPv6 fallback.
-    owner: protonwire-net
+    owner: veilport-net
     entitlement: server-dependent
     sources: [linux_app, protun_repo]
     tests: [IT-3, E2E-17]
@@ -595,7 +595,7 @@ capabilities:
     area: split-tunneling
     status: required
     behavior: Official include/exclude applications and IPv4/IPv6 CIDR behavior.
-    owner: protonwire-policy
+    owner: veilport-policy
     entitlement: paid
     sources: [split_tunneling, apple_app, macos_release_notes]
     tests: [T-8, IT-7, IT-8, E2E-18]
@@ -604,8 +604,8 @@ capabilities:
     area: split-tunneling
     status: required
     behavior: Process, PID, UID, GID, delegated cgroup, port/protocol, and best-effort running-process attachment with existing-socket limitations.
-    owner: protonwire-policy
-    entitlement: protonwire-added
+    owner: veilport-policy
+    entitlement: veilport-added
     sources: [split_tunneling]
     tests: [T-8, IT-7, IT-8, IT-12, IT-28]
 
@@ -613,8 +613,8 @@ capabilities:
     area: split-tunneling
     status: required
     behavior: TTL-aware domain include/exclude sets with documented DoH/CDN limitations.
-    owner: protonwire-policy
-    entitlement: protonwire-added
+    owner: veilport-policy
+    entitlement: veilport-added
     sources: [split_tunneling]
     tests: [T-14, IT-11]
 
@@ -622,8 +622,8 @@ capabilities:
     area: split-tunneling
     status: required
     behavior: Granular split policy coexists with fail-closed kill switch without silent downgrade.
-    owner: protonwire-policy
-    entitlement: protonwire-added
+    owner: veilport-policy
+    entitlement: veilport-added
     sources: [split_tunneling, kill_switch]
     tests: [T-7, T-8, IT-4, IT-16]
 
@@ -631,7 +631,7 @@ capabilities:
     area: diagnostics
     status: required
     behavior: Server, load, duration, entry/exit IP, protocol/port, RX/TX, handshake, RTT, and loss.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: all
     sources: [protun_repo, linux_cli]
     tests: [IT-14, E2E-17]
@@ -640,7 +640,7 @@ capabilities:
     area: diagnostics
     status: required
     behavior: Explicit, bounded, permission-restricted ProTUN packet capture using caller FDs or a fixed safe directory, with stop reasons.
-    owner: protonwire-protocol
+    owner: veilport-protocol
     entitlement: all
     sources: [packet_capture, protun_repo]
     tests: [IT-18, IT-28]
@@ -649,7 +649,7 @@ capabilities:
     area: diagnostics
     status: required
     behavior: Redacted debug bundles and inspectable opt-in anonymous crash reports.
-    owner: protonwire-daemon
+    owner: veilport-daemon
     entitlement: all
     sources: [linux_cli]
     tests: [T-10, E2E-18]
@@ -658,7 +658,7 @@ capabilities:
     area: diagnostics
     status: required
     behavior: Detect competing VPN/TUN, default-route, DNS, firewall, outer-socket, and network-manager conflicts without mutating unowned state.
-    owner: protonwire-net
+    owner: veilport-net
     entitlement: all
     sources: [windows_release_notes, windows_app]
     tests: [T-21, IT-20]
@@ -667,7 +667,7 @@ capabilities:
     area: diagnostics
     status: blocked-upstream
     behavior: Per-event opt-in quality feedback with payload preview and privacy redaction through an authorized Muon endpoint.
-    owner: protonwire-frontend-api
+    owner: veilport-frontend-api
     entitlement: all
     sources: [windows_release_notes]
     tests: [T-22, E2E-19]
@@ -676,81 +676,81 @@ capabilities:
   - id: clients.single-core-monorepo
     area: clients
     status: required
-    behavior: One Cargo workspace and lockfile with protonwire-core as the sole application behavior implementation.
-    owner: protonwire-core
-    entitlement: protonwire-added
-    sources: [protonwire_adr, protonwire_prd]
+    behavior: One Cargo workspace and lockfile with veilport-core as the sole application behavior implementation.
+    owner: veilport-core
+    entitlement: veilport-added
+    sources: [veilport_adr, veilport_prd]
     tests: [T-23]
 
   - id: clients.shared-sdk
     area: clients
     status: required
     behavior: Typed unprivileged SDK for commands, queries, prompts, events, reconnect, and full-state resynchronization.
-    owner: protonwire-client
-    entitlement: protonwire-added
-    sources: [protonwire_adr, protonwire_prd]
+    owner: veilport-client
+    entitlement: veilport-added
+    sources: [veilport_adr, veilport_prd]
     tests: [T-23, IT-19, IT-21]
 
   - id: clients.cli
     area: clients
     status: required
     behavior: Complete scriptable CLI with stable output and exit semantics plus all applicable interactive core capabilities.
-    owner: protonwire-cli
-    entitlement: protonwire-added
-    sources: [linux_cli, protonwire_adr, protonwire_prd]
+    owner: veilport-cli
+    entitlement: veilport-added
+    sources: [linux_cli, veilport_adr, veilport_prd]
     tests: [T-24, IT-21, E2E-20]
 
   - id: clients.ratatui-tui
     area: clients
     status: required
     behavior: First-class keyboard-driven Ratatui client with complete applicable core capability coverage and safe terminal lifecycle.
-    owner: protonwire-tui
-    entitlement: protonwire-added
-    sources: [ratatui, protonwire_adr, protonwire_prd]
+    owner: veilport-tui
+    entitlement: veilport-added
+    sources: [ratatui, veilport_adr, veilport_prd]
     tests: [T-24, IT-21, IT-22, E2E-20, E2E-21]
 
   - id: clients.tauri-gui
     area: clients
     status: required
     behavior: Tauri desktop client with complete applicable core capability coverage, bundled assets, and least-privilege webview bridge.
-    owner: protonwire-gui
-    entitlement: protonwire-added
-    sources: [tauri, protonwire_adr, protonwire_prd]
+    owner: veilport-gui
+    entitlement: veilport-added
+    sources: [tauri, veilport_adr, veilport_prd]
     tests: [T-24, IT-21, IT-22, E2E-20, E2E-21]
 
   - id: clients.cross-client-parity
     area: clients
     status: required
     behavior: Generated contract proves CLI, TUI, and GUI use equivalent commands, prompts, state, errors, and confirmations.
-    owner: protonwire-client
-    entitlement: protonwire-added
-    sources: [protonwire_adr, protonwire_prd]
+    owner: veilport-client
+    entitlement: veilport-added
+    sources: [veilport_adr, veilport_prd]
     tests: [T-24, IT-21, E2E-20]
 
   - id: integration.native
     area: linux-integration
     status: required
     behavior: Direct netlink/nftables/uplink observation with no NetworkManager or networkd.
-    owner: protonwire-net
-    entitlement: protonwire-added
+    owner: veilport-net
+    entitlement: veilport-added
     sources: [protun_repo]
     tests: [IT-16]
 
   - id: integration.network-manager
     area: linux-integration
     status: required
-    behavior: Optional NetworkManager uplink/DNS integration while ProtonWire owns tunnel and policy.
-    owner: protonwire-net
-    entitlement: protonwire-added
+    behavior: Optional NetworkManager uplink/DNS integration while Veilport owns tunnel and policy.
+    owner: veilport-net
+    entitlement: veilport-added
     sources: [linux_app]
     tests: [IT-16, IT-17]
 
   - id: integration.systemd-networkd
     area: linux-integration
     status: required
-    behavior: Optional networkd/resolved uplink/DNS integration while ProtonWire owns tunnel and policy.
-    owner: protonwire-net
-    entitlement: protonwire-added
+    behavior: Optional networkd/resolved uplink/DNS integration while Veilport owns tunnel and policy.
+    owner: veilport-net
+    entitlement: veilport-added
     sources: [protun_repo]
     tests: [IT-16, IT-17]
 
@@ -758,8 +758,8 @@ capabilities:
     area: linux-integration
     status: required
     behavior: Full daemon capability surface through root-peer-verified Unix-socket API, per-UID namespaces, and active-tunnel ownership.
-    owner: protonwire-frontend-api
-    entitlement: protonwire-added
+    owner: veilport-frontend-api
+    entitlement: veilport-added
     sources: [linux_cli]
     tests: [IT-19, IT-21, IT-28]
 
@@ -768,8 +768,8 @@ capabilities:
     status: required
     behavior: Reproducible flake module with interactive login and read-only systemd-credential provisioning outside the Nix store.
     owner: packaging
-    entitlement: protonwire-added
-    sources: [linux_cli, systemd_credentials, protonwire_prd]
+    entitlement: veilport-added
+    sources: [linux_cli, systemd_credentials, veilport_prd]
     tests: [T-35, E2E-18, E2E-25]
 
   - id: legacy.openvpn

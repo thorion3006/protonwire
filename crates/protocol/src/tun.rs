@@ -1,7 +1,7 @@
 //! TUN device creation and owned-FD lifecycle (PRD FR-24, FR-25, FR-26,
 //! FR-31; integration test IT-1).
 //!
-//! The daemon creates the Linux TUN interface (default `protonwire0`),
+//! The daemon creates the Linux TUN interface (default `veilport0`),
 //! owns its file descriptor, and hands that descriptor to ProTUN's
 //! [`Connection::unix_connect`](protun::api::connection::Connection).
 //! ProTUN v2.2.1 wraps the descriptor in its own owning stream
@@ -46,7 +46,7 @@ use protun::api::connection::TunStreamInfo;
 use thiserror::Error;
 
 /// Default TUN interface name (FR-25).
-pub const DEFAULT_IF_NAME: &str = "protonwire0";
+pub const DEFAULT_IF_NAME: &str = "veilport0";
 
 /// Errors from TUN device creation and lifecycle.
 #[derive(Debug, Error)]
@@ -412,8 +412,8 @@ mod tests {
     }
 
     #[test]
-    fn default_name_is_fr25_protonwire0() {
-        assert_eq!(DEFAULT_IF_NAME, "protonwire0");
+    fn default_name_is_fr25_veilport0() {
+        assert_eq!(DEFAULT_IF_NAME, "veilport0");
     }
 
     /// The documented discipline, pinned: transferring a handle that

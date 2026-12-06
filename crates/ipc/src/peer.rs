@@ -14,14 +14,14 @@
 //! path.
 //!
 //! WHY A DUPLICATE, NOT AN IMPORT: the dep-graph gate
-//! (`xtask/src/deps.rs`) puts `protonwire-store` in `DEEP_DEPS` and
+//! (`xtask/src/deps.rs`) puts `veilport-store` in `DEEP_DEPS` and
 //! walks the RESOLVED graph from every client-side package —
-//! `protonwire-client -> protonwire-ipc -> protonwire-store` is exactly
-//! the "frontends reach the service only through protonwire-client"
-//! route it exists to reject (T-23), so `protonwire-ipc` may not depend
+//! `veilport-client -> veilport-ipc -> veilport-store` is exactly
+//! the "frontends reach the service only through veilport-client"
+//! route it exists to reject (T-23), so `veilport-ipc` may not depend
 //! on the crate that owns `crates/store/src/fs_trust.rs`. Moving the
 //! walker to a legal shared home is not free either: the only crate
-//! below both `store` and `ipc` is `protonwire-frontend-api`, whose
+//! below both `store` and `ipc` is `veilport-frontend-api`, whose
 //! charter is wire types only. The walker is therefore duplicated here
 //! WITH the store crate's walk rule as its specification (same walk,
 //! same defect classes, same leaf-first two-pass order so unprivileged
@@ -216,7 +216,7 @@ fn component_chain<'a>(
 
 /// A strict-mode socket-trust violation. Every variant names the
 /// offending path component and the specific defect, so the surfaced
-/// error is directly actionable (`chown root:root /run/protonwire`,
+/// error is directly actionable (`chown root:root /run/veilport`,
 /// `chmod g-w ...`, remove the link, ...).
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SocketTrustError {
@@ -334,7 +334,7 @@ mod tests {
         fn socket_tree(root: &Path) -> PathBuf {
             let dir = root.join("a").join("b");
             std::fs::create_dir_all(&dir).unwrap();
-            let leaf = dir.join("protonwire.sock");
+            let leaf = dir.join("veilport.sock");
             drop(std::os::unix::net::UnixListener::bind(&leaf).unwrap());
             leaf
         }
@@ -398,7 +398,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("a").join("b");
             std::fs::create_dir_all(&dir).unwrap();
-            let leaf = dir.join("protonwire.sock");
+            let leaf = dir.join("veilport.sock");
             std::fs::write(&leaf, b"not a socket").unwrap();
 
             let err = walk_socket_trust(&leaf, root.path()).unwrap_err();
@@ -425,7 +425,7 @@ mod tests {
                 matches!(err, SocketTrustError::NotUnderTrustRoot { .. }),
                 "{err}"
             );
-            let dotted = Path::new("/run/../protonwire/s.sock");
+            let dotted = Path::new("/run/../veilport/s.sock");
             let err = walk_socket_trusted_shape_check(dotted, Path::new("/"));
             assert!(
                 matches!(err, SocketTrustError::RelativeComponent { .. }),

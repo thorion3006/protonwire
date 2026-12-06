@@ -7,7 +7,7 @@
 //! unknown spellings already fail at config parse) onto real stores:
 //!
 //! * [`ResolvedWritableStore::EncryptedLocal`] — the file-backed store
-//!   under `/var/lib/protonwire` (the daemon's persistent-state trust
+//!   under `/var/lib/veilport` (the daemon's persistent-state trust
 //!   domain, a DIFFERENT one from the systemd credentials directory the
 //!   input half reads: that tree is PID 1's delivery boundary, this one
 //!   is ours to manage). M2 ships the store as the mode-`0600`
@@ -54,7 +54,7 @@
 //! symlink refusal), `fstat` OF THAT DESCRIPTOR for the regular-file
 //! and size gates, the bytes read from the descriptor into
 //! [`Zeroizing`] transit, then the fs_trust ancestor walk with the
-//! trust root at `/var/lib/protonwire` (leaf pinned by the fd; the
+//! trust root at `/var/lib/veilport` (leaf pinned by the fd; the
 //! walk covers the directory chain). The strict parse (unknown fields
 //! via serde, unsupported schema, digest integrity — mirroring
 //! [`SessionEnvelopeStore::load`]) runs BEFORE the walk so the refusal
@@ -76,7 +76,7 @@
 //!
 //! [`KeyringSessionStore`] holds the SAME FR-7C envelope the file
 //! store persists — one entry named by the envelope semantics (the
-//! single-account daemon's one session: service `protonwire`, user
+//! single-account daemon's one session: service `veilport`, user
 //! `session`), with the strict parse and the
 //! generation-monotonicity refusal applied to the Secret Service
 //! bytes exactly as to file bytes. Binding to the live service is
@@ -126,19 +126,19 @@ use crate::session::SessionEnvelopeError;
 use crate::session::SessionEnvelopeStore;
 
 /// The encrypted-local envelope file name, beside the daemon state file
-/// under `/var/lib/protonwire` (ConfigPaths-derived ONLY — see
+/// under `/var/lib/veilport` (ConfigPaths-derived ONLY — see
 /// [`EncryptedLocalStore::from_paths`]).
 const SESSION_FILE_NAME: &str = "session.json";
 
 /// The Secret Service entry's service name: the one product namespace
-/// every ProtonWire secret lives under.
-const KEYRING_SERVICE: &str = "protonwire";
+/// every Veilport secret lives under.
+const KEYRING_SERVICE: &str = "veilport";
 
 /// The Secret Service entry's user name: the daemon is single-account
 /// (one active owner UID; cross-UID isolation is the deployment's), so
-/// the pair (`protonwire`, `session`) IS the envelope identity — the
+/// the pair (`veilport`, `session`) IS the envelope identity — the
 /// same single-record identity the file store gives
-/// `/var/lib/protonwire/session.json`, and the future agent protocol's
+/// `/var/lib/veilport/session.json`, and the future agent protocol's
 /// allowlisted record kind.
 const KEYRING_USER: &str = "session";
 
@@ -282,7 +282,7 @@ pub enum ResolvedWritableStore {
     /// unavailable by construction.
     Memory(MemorySessionStore),
     /// `encrypted-local`: the file-backed store under
-    /// `/var/lib/protonwire`.
+    /// `/var/lib/veilport`.
     EncryptedLocal(EncryptedLocalStore),
     /// `keyring`: the freedesktop Secret Service store (S5c) — legal in
     /// the credential agent's process; see [`KeyringSessionStore`].
@@ -454,10 +454,10 @@ impl MemorySessionStore {
 }
 
 /// The `encrypted-local` writable session store: the FR-7C envelope
-/// file under `/var/lib/protonwire`, beside the daemon state file.
+/// file under `/var/lib/veilport`, beside the daemon state file.
 ///
 /// Construction is ConfigPaths-derived ONLY ([`EncryptedLocalStore::from_paths`]) —
-/// production gets `/var/lib/protonwire/session.json`, tests get
+/// production gets `/var/lib/veilport/session.json`, tests get
 /// `ConfigPaths::rooted` — so there is exactly one way to address the
 /// store and no caller can aim it at an arbitrary file.
 #[derive(Debug, Clone)]
@@ -469,7 +469,7 @@ pub struct EncryptedLocalStore {
 impl EncryptedLocalStore {
     /// Derives the store from the canonical paths: the session envelope
     /// lives beside the daemon state file, under
-    /// `/var/lib/protonwire` in production (the strict load's trust
+    /// `/var/lib/veilport` in production (the strict load's trust
     /// root is that directory).
     #[must_use]
     pub fn from_paths(paths: &ConfigPaths) -> Self {
@@ -487,7 +487,7 @@ impl EncryptedLocalStore {
         }
     }
 
-    /// The envelope file path (`/var/lib/protonwire/session.json` in
+    /// The envelope file path (`/var/lib/veilport/session.json` in
     /// production).
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -565,7 +565,7 @@ impl EncryptedLocalStore {
         //    digest integrity.
         let envelope = parse_strict(&bytes)?;
         // 5. The authoritative ancestor walk, trust root at
-        //    /var/lib/protonwire: the fd pins the LEAF; this walk
+        //    /var/lib/veilport: the fd pins the LEAF; this walk
         //    covers its path and every ancestor to the root. Nothing
         //    has left this function — a refusal here discards the
         //    transit bytes.
@@ -644,9 +644,9 @@ enum SecretServiceSource {
 
 /// The `keyring` writable session store (S5c): the FR-7C versioned
 /// envelope held by the freedesktop Secret Service, one entry named by
-/// the envelope semantics — service `protonwire`, user `session` (the
+/// the envelope semantics — service `veilport`, user `session` (the
 /// single-account daemon's one session; the same identity the file
-/// store gives `/var/lib/protonwire/session.json`). The envelope
+/// store gives `/var/lib/veilport/session.json`). The envelope
 /// discipline is unchanged from the file store: the strict parse
 /// (`parse_strict`) and the generation-monotonicity refusal apply to
 /// the Secret Service bytes exactly as to file bytes.
@@ -1555,19 +1555,19 @@ mod encrypted_local_tests {
     }
 
     /// ConfigPaths-derived ONLY: production addresses
-    /// /var/lib/protonwire/session.json, rooted tests address the tree
+    /// /var/lib/veilport/session.json, rooted tests address the tree
     /// under their root — and `from_paths` is the only constructor
     /// (structural: no path-injecting constructor exists to call).
     #[test]
     fn paths_come_from_config_paths_only() {
         assert_eq!(
             EncryptedLocalStore::from_paths(&ConfigPaths::system()).path(),
-            Path::new("/var/lib/protonwire/session.json")
+            Path::new("/var/lib/veilport/session.json")
         );
         let root = tempfile::tempdir().unwrap();
         assert_eq!(
             store(root.path()).path(),
-            &root.path().join("var/lib/protonwire/session.json")
+            &root.path().join("var/lib/veilport/session.json")
         );
     }
 
@@ -1674,7 +1674,7 @@ mod encrypted_local_tests {
     }
 
     /// The store's directory is inside the walk: a group-writable
-    /// /var/lib/protonwire lets any local user plant the envelope file.
+    /// /var/lib/veilport lets any local user plant the envelope file.
     #[test]
     fn load_refuses_a_world_writable_store_directory() {
         use std::os::unix::fs::PermissionsExt;
@@ -1745,7 +1745,7 @@ mod encrypted_local_tests {
     }
 
     /// The ownership arm: a tree that is not the root-owned
-    /// /var/lib/protonwire tree is refused. Unprivileged runners
+    /// /var/lib/veilport tree is refused. Unprivileged runners
     /// construct it for free; root runners hand it to uid/gid 65534.
     #[test]
     fn load_refuses_a_non_root_owned_tree() {
@@ -1784,7 +1784,7 @@ mod encrypted_local_tests {
             // `cargo test -- --nocapture`.
             eprintln!(
                 "NOTICE: round_trip_through_the_strict_load skipped — the fs_trust \
-                 ownership arm needs a root-owned /var/lib/protonwire tree"
+                 ownership arm needs a root-owned /var/lib/veilport tree"
             );
             return;
         }
@@ -1806,7 +1806,7 @@ mod encrypted_local_tests {
             // itself is pinned unprivileged by the memory arm below.
             eprintln!(
                 "NOTICE: on_disk_credentials_cross_ingress_exactly_once skipped — the \
-                 fs_trust ownership arm needs a root-owned /var/lib/protonwire tree"
+                 fs_trust ownership arm needs a root-owned /var/lib/veilport tree"
             );
             return;
         }

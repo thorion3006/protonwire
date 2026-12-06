@@ -20,7 +20,7 @@
 //! The canary arm at the bottom is the S1 harness's real-muon emitter
 //! (m2-plan S1/S4): muon's REAL auth code paths driven offline with the
 //! canary values as live credentials, asserted through
-//! `protonwire_core::redact::canary::assert_no_secrets_reach_logs`
+//! `veilport_core::redact::canary::assert_no_secrets_reach_logs`
 //! unchanged.
 
 use std::sync::Arc;
@@ -30,16 +30,16 @@ use std::sync::OnceLock;
 use serde_json::Value;
 use serde_json::json;
 
-use protonwire_api::AuthenticationApi as _;
-use protonwire_api::Fido2Challenge;
-use protonwire_api::Fido2Payload;
-use protonwire_api::ForkSelector;
-use protonwire_api::LoginStatus;
-use protonwire_api::LoginStep;
-use protonwire_api::auth::MemorySessionStore;
-use protonwire_api::auth::MuonAuth;
-use protonwire_api::runtime::EngineBridge as _;
-use protonwire_api::runtime::TokioBridge;
+use veilport_api::AuthenticationApi as _;
+use veilport_api::Fido2Challenge;
+use veilport_api::Fido2Payload;
+use veilport_api::ForkSelector;
+use veilport_api::LoginStatus;
+use veilport_api::LoginStep;
+use veilport_api::auth::MemorySessionStore;
+use veilport_api::auth::MuonAuth;
+use veilport_api::runtime::EngineBridge as _;
+use veilport_api::runtime::TokioBridge;
 
 // The shared loopback harness (kept at `src/test_util.rs` so the
 // crate's unit tests and this integration test compile the ONE
@@ -272,7 +272,7 @@ fn fork_get_response(uid: &str, user_id: &str) -> Value {
 
 fn adapter_against(env: muon::Environment) -> MuonAuth {
     let app = muon::App::new("linux-vpn@1.0.0").expect("app version");
-    MuonAuth::connect(app, env, "protonwire").expect("adapter")
+    MuonAuth::connect(app, env, "veilport").expect("adapter")
 }
 
 fn adapter_on_port(port: u16) -> MuonAuth {
@@ -350,13 +350,13 @@ fn srp_login_success_round_trips_a_real_exchange() {
     let (handle, port, seen) = spawn_scripted(srp_login_steps(&["loggedin", "full"], tfa_none()));
     let adapter = adapter_on_port(port);
 
-    let api: &dyn protonwire_api::AuthenticationApi = &adapter;
+    let api: &dyn veilport_api::AuthenticationApi = &adapter;
     let step = api.begin_login(USERNAME, PASSWORD).expect("login");
     handle.join().expect("responder thread");
 
     assert_eq!(
         step,
-        LoginStep::Session(protonwire_api::SessionInfo {
+        LoginStep::Session(veilport_api::SessionInfo {
             user_id: USER_ID.to_owned(),
             session_id: USER_UID.to_owned(),
         })
@@ -409,14 +409,14 @@ fn srp_wrong_password_fails_with_transport_error() {
     handle.join().expect("responder thread");
 
     match err {
-        protonwire_api::ApiError::Transport(report) => assert!(!report.is_empty()),
+        veilport_api::ApiError::Transport(report) => assert!(!report.is_empty()),
         other => panic!("expected Transport failure, got {other:?}"),
     }
 }
 
 /// Login against a scripted refusal of the unauth session
 /// (`POST /auth/v4/sessions`).
-fn login_against_refused_session(code: i64, message: &str) -> protonwire_api::ApiError {
+fn login_against_refused_session(code: i64, message: &str) -> veilport_api::ApiError {
     let (handle, port, _seen) = spawn_scripted(vec![Step::static_json(
         "POST",
         "/auth/v4/sessions",
@@ -438,7 +438,7 @@ fn login_against_refused_session(code: i64, message: &str) -> protonwire_api::Ap
 #[test]
 fn a_refused_session_reports_the_api_status_and_code() {
     match login_against_refused_session(8004, "Operation not allowed") {
-        protonwire_api::ApiError::Transport(report) => {
+        veilport_api::ApiError::Transport(report) => {
             assert!(report.contains("HTTP 422"), "{report}");
             assert!(report.contains("Proton code 8004"), "{report}");
             assert!(report.contains("Operation not allowed"), "{report}");
@@ -452,8 +452,8 @@ fn a_refused_session_reports_the_api_status_and_code() {
 #[test]
 fn a_retired_app_version_is_blocked_upstream_with_the_remedy() {
     match login_against_refused_session(5003, "This version of the app is no longer supported") {
-        protonwire_api::ApiError::BlockedUpstream(reason) => {
-            assert_eq!(reason, protonwire_api::auth::APP_VERSION_RETIRED);
+        veilport_api::ApiError::BlockedUpstream(reason) => {
+            assert_eq!(reason, veilport_api::auth::APP_VERSION_RETIRED);
             assert!(reason.contains("account.api_app_version"));
         }
         other => panic!("expected BlockedUpstream, got {other:?}"),
@@ -478,7 +478,7 @@ fn two_factor_totp_round_trip() {
     let step = adapter.begin_login(USERNAME, PASSWORD).expect("login");
     assert_eq!(
         step,
-        LoginStep::Challenge(protonwire_api::Challenge {
+        LoginStep::Challenge(veilport_api::Challenge {
             totp_enabled: true,
             fido2: None,
         })
@@ -488,7 +488,7 @@ fn two_factor_totp_round_trip() {
 
     assert_eq!(
         completed,
-        LoginStep::Session(protonwire_api::SessionInfo {
+        LoginStep::Session(veilport_api::SessionInfo {
             user_id: USER_ID.to_owned(),
             session_id: USER_UID.to_owned(),
         })
@@ -523,7 +523,7 @@ fn two_factor_fido_round_trip() {
     let step = adapter.begin_login(USERNAME, PASSWORD).expect("login");
     assert_eq!(
         step,
-        LoginStep::Challenge(protonwire_api::Challenge {
+        LoginStep::Challenge(veilport_api::Challenge {
             totp_enabled: false,
             fido2: Some(Fido2Challenge {
                 challenge: FIDO_CHALLENGE_BYTES.to_vec(),
@@ -543,7 +543,7 @@ fn two_factor_fido_round_trip() {
 
     assert_eq!(
         completed,
-        LoginStep::Session(protonwire_api::SessionInfo {
+        LoginStep::Session(veilport_api::SessionInfo {
             user_id: USER_ID.to_owned(),
             session_id: USER_UID.to_owned(),
         })
@@ -579,7 +579,7 @@ fn recovery_code_input_fails_closed_without_wire_action() {
     let after_challenge = seen.lock().unwrap().len();
 
     match adapter.submit_two_factor("ABCD-EFGH") {
-        Err(protonwire_api::ApiError::UnsupportedChallenge(code)) => {
+        Err(veilport_api::ApiError::UnsupportedChallenge(code)) => {
             assert_eq!(code, "recovery-code");
         }
         other => panic!("expected UnsupportedChallenge, got {other:?}"),
@@ -603,7 +603,7 @@ fn challenge_with_no_submittable_arm_blocks() {
     handle.join().expect("responder thread");
     assert_eq!(
         step,
-        LoginStep::Blocked(protonwire_api::BlockedReason::UnsupportedChallenge)
+        LoginStep::Blocked(veilport_api::BlockedReason::UnsupportedChallenge)
     );
     // PR #43 review: the blocked login leaves its twofactor-scoped token
     // stored, and that token never enables the data adapters.
@@ -620,7 +620,7 @@ fn submit_two_factor_without_a_challenge_is_a_state_refusal() {
     let (handle, port, seen) = spawn_scripted(Vec::new());
     let adapter = adapter_on_port(port);
     match adapter.submit_two_factor("123456") {
-        Err(protonwire_api::ApiError::InvalidState(code)) => {
+        Err(veilport_api::ApiError::InvalidState(code)) => {
             assert_eq!(code, "no 2FA challenge in progress");
         }
         other => panic!("expected InvalidState, got {other:?}"),
@@ -645,7 +645,7 @@ fn fido_payload_without_a_fido_challenge_is_unsupported() {
         signature: "z".into(),
         credential_id: vec![1],
     }) {
-        Err(protonwire_api::ApiError::UnsupportedChallenge(code)) => {
+        Err(veilport_api::ApiError::UnsupportedChallenge(code)) => {
             assert_eq!(code, "fido2-not-offered");
         }
         other => panic!("expected UnsupportedChallenge, got {other:?}"),
@@ -716,7 +716,7 @@ fn submit_two_factor_after_refresh_is_a_state_refusal() {
     let before = seen.lock().unwrap().len();
 
     match adapter.submit_two_factor("123456") {
-        Err(protonwire_api::ApiError::InvalidState(code)) => {
+        Err(veilport_api::ApiError::InvalidState(code)) => {
             assert_eq!(code, "no 2FA challenge in progress");
         }
         other => panic!("expected InvalidState, got {other:?}"),
@@ -790,7 +790,7 @@ fn session_adapters_follow_the_login_and_fetch_as_the_session() {
     );
 
     let fetched = adapters.catalog.fetch(Some("\"rev-1\"")).expect("catalog");
-    assert_eq!(fetched, protonwire_api::CatalogFetch::NotModified);
+    assert_eq!(fetched, veilport_api::CatalogFetch::NotModified);
 
     adapter.logout().expect("logout");
     handle.join().expect("responder thread");
@@ -839,8 +839,8 @@ fn fork_mints_a_child_selector() {
     assert_eq!(body["ChildClientID"], "localagent");
     // Local provenance: the minted value scrubs if ever formatted.
     assert_eq!(
-        protonwire_core::redact::scrub("minted-selector-1"),
-        protonwire_core::redact::REDACTED
+        veilport_core::redact::scrub("minted-selector-1"),
+        veilport_core::redact::REDACTED
     );
 }
 
@@ -850,7 +850,7 @@ fn fork_logged_out_is_a_state_refusal() {
     let (handle, port, seen) = spawn_scripted(Vec::new());
     let adapter = adapter_on_port(port);
     match adapter.fork("localagent") {
-        Err(protonwire_api::ApiError::InvalidState(code)) => assert_eq!(code, "not logged in"),
+        Err(veilport_api::ApiError::InvalidState(code)) => assert_eq!(code, "not logged in"),
         other => panic!("expected InvalidState, got {other:?}"),
     }
     handle.join().expect("responder thread");
@@ -879,7 +879,7 @@ fn import_fork_consumes_the_selector() {
 
     assert_eq!(
         step,
-        LoginStep::Session(protonwire_api::SessionInfo {
+        LoginStep::Session(veilport_api::SessionInfo {
             user_id: "forked-user-1".to_owned(),
             session_id: "forked-uid-1".to_owned(),
         })
@@ -901,7 +901,7 @@ fn import_fork_over_an_active_session_refuses() {
     let before = seen.lock().unwrap().len();
 
     match adapter.import_fork(&ForkSelector::new("some-selector")) {
-        Err(protonwire_api::ApiError::InvalidState(code)) => {
+        Err(veilport_api::ApiError::InvalidState(code)) => {
             assert_eq!(code, "session active; logout before importing");
         }
         other => panic!("expected InvalidState, got {other:?}"),
@@ -916,7 +916,7 @@ fn import_fork_over_an_active_session_refuses() {
 fn transport_failures_map_to_transport_errors() {
     let adapter = adapter_on_port(dead_port());
     match adapter.begin_login(USERNAME, PASSWORD) {
-        Err(protonwire_api::ApiError::Transport(report)) => assert!(!report.is_empty()),
+        Err(veilport_api::ApiError::Transport(report)) => assert!(!report.is_empty()),
         other => panic!("expected Transport failure, got {other:?}"),
     }
 }
@@ -959,7 +959,7 @@ fn preloaded_refresh_only_session_resumes_needing_refresh() {
     {
         let mut preloaded = store.get_all_auth();
         preloaded.insert(
-            "protonwire".to_owned(),
+            "veilport".to_owned(),
             Auth::Internal {
                 user_id: USER_ID.to_owned(),
                 uid: USER_UID.to_owned(),
@@ -974,7 +974,7 @@ fn preloaded_refresh_only_session_resumes_needing_refresh() {
     let adapter = MuonAuth::build(
         app,
         loopback_env(port),
-        "protonwire".to_owned(),
+        "veilport".to_owned(),
         TokioBridge::dedicated().expect("runtime"),
         store,
         muon::NoInfo,
@@ -1000,11 +1000,10 @@ fn observed_credentials_round_trip_through_the_session_envelope() {
         .observed_credentials()
         .expect("internal credentials observed");
     let value = serde_json::to_value(&credentials).expect("muon serialization");
-    let envelope = protonwire_store::session::SessionEnvelope::new(value).expect("envelope");
+    let envelope = veilport_store::session::SessionEnvelope::new(value).expect("envelope");
 
     let dir = TempDirGuard::new("envelope");
-    let store =
-        protonwire_store::session::SessionEnvelopeStore::new(dir.path().join("session.json"));
+    let store = veilport_store::session::SessionEnvelopeStore::new(dir.path().join("session.json"));
     store.save(&envelope).expect("persist");
     let loaded = store.load().expect("load").expect("present");
 
@@ -1069,7 +1068,7 @@ fn observe_midcall_scrub(
     label: &'static str,
     value: &str,
 ) {
-    let leaked = protonwire_core::redact::scrub(value).as_ref() != value;
+    let leaked = veilport_core::redact::scrub(value).as_ref() != value;
     seen.lock().unwrap().push((label, value.to_owned(), leaked));
 }
 
@@ -1246,7 +1245,7 @@ fn wire_supplied_credentials_never_enter_the_scrub_registry() {
         imported_selector,
     ] {
         assert_eq!(
-            protonwire_core::redact::scrub(value),
+            veilport_core::redact::scrub(value),
             value,
             "a wire-supplied credential must never be registered for scrubbing"
         );
@@ -1256,8 +1255,8 @@ fn wire_supplied_credentials_never_enter_the_scrub_registry() {
     // every peer value above): the adapter's guard keeps it scrubbable
     // for the adapter's lifetime, which is what the flood arm leans on.
     assert_eq!(
-        protonwire_core::redact::scrub(minted_selector),
-        protonwire_core::redact::REDACTED
+        veilport_core::redact::scrub(minted_selector),
+        veilport_core::redact::REDACTED
     );
 
     // The S1 flood + local-asset arms (core pins them at the unit;
@@ -1267,18 +1266,18 @@ fn wire_supplied_credentials_never_enter_the_scrub_registry() {
     // PRE-REGISTERED local asset must stay exactly as scrubbable after
     // the flood as before it (weak-ref registry, no cap to poison).
     let flood: Vec<_> = (0..4096)
-        .map(|i| protonwire_core::redact::peer_secret(format!("peerpin-junk-{i:06}")))
+        .map(|i| veilport_core::redact::peer_secret(format!("peerpin-junk-{i:06}")))
         .collect();
     for peer in flood.iter().step_by(256) {
         assert_eq!(
-            protonwire_core::redact::scrub(peer.expose()),
+            veilport_core::redact::scrub(peer.expose()),
             peer.expose(),
             "a flooded peer value must never be registered"
         );
     }
     assert_eq!(
-        protonwire_core::redact::scrub(minted_selector),
-        protonwire_core::redact::REDACTED,
+        veilport_core::redact::scrub(minted_selector),
+        veilport_core::redact::REDACTED,
         "the pre-registered local asset must stay scrubbable after the flood"
     );
 }
@@ -1304,7 +1303,7 @@ impl muon::ProvideInformation for CanaryFingerprint {
 /// 2.6.2 code, offline, against the loopback responder:
 ///
 /// 1. `Client::builder(..).build()` — the real hyper transport over the
-///    real tokio OS/runtime pieces (production `protonwire_api::runtime`).
+///    real tokio OS/runtime pieces (production `veilport_api::runtime`).
 /// 2. Anonymous-session mint with a fingerprint provider (real
 ///    `muon::common::auth`: "setting fingerprint {canary}").
 /// 3. `Session::auth().login(canary, canary)` — the real SRP login
@@ -1373,16 +1372,16 @@ impl muon::ProvideInformation for CanaryFingerprint {
 /// catches it.
 struct RealMuonCanaryEmitter;
 
-impl protonwire_core::redact::canary::CanaryEmitter for RealMuonCanaryEmitter {
+impl veilport_core::redact::canary::CanaryEmitter for RealMuonCanaryEmitter {
     fn name(&self) -> &'static str {
         "muon-2.6.2"
     }
 
-    fn emit(&self, c: &protonwire_core::redact::canary::Canaries) {
+    fn emit(&self, c: &veilport_core::redact::canary::Canaries) {
         use muon::auth::LoginFlow;
-        use protonwire_api::runtime::TokioOs;
-        use protonwire_api::runtime::TokioSpawner;
-        use protonwire_api::runtime::os_prng;
+        use veilport_api::runtime::TokioOs;
+        use veilport_api::runtime::TokioSpawner;
+        use veilport_api::runtime::os_prng;
 
         // Owned canary values: the step closures and the single async
         // scope below are 'static.
@@ -1546,7 +1545,7 @@ impl protonwire_core::redact::canary::CanaryEmitter for RealMuonCanaryEmitter {
 /// permanent real-muon regression pin.
 #[test]
 fn t32_real_muon_arm_no_secret_class_reaches_any_writer() {
-    protonwire_core::redact::canary::assert_no_secrets_reach_logs(&RealMuonCanaryEmitter);
+    veilport_core::redact::canary::assert_no_secrets_reach_logs(&RealMuonCanaryEmitter);
 }
 
 // ===========================================================================
@@ -1555,35 +1554,35 @@ fn t32_real_muon_arm_no_secret_class_reaches_any_writer() {
 
 /// A recording persistence sink: what the daemon's worker would receive.
 fn recording_sink() -> (
-    protonwire_api::persist::PersistSink,
-    Arc<Mutex<Vec<protonwire_api::persist::PersistOp>>>,
+    veilport_api::persist::PersistSink,
+    Arc<Mutex<Vec<veilport_api::persist::PersistOp>>>,
 ) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink_seen = Arc::clone(&seen);
-    let sink: protonwire_api::persist::PersistSink =
+    let sink: veilport_api::persist::PersistSink =
         Arc::new(move |op| sink_seen.lock().unwrap().push(op));
     (sink, seen)
 }
 
 fn durable_adapter(
     port: u16,
-    store: protonwire_api::persist::DurableSessionStore,
-) -> MuonAuth<TokioBridge, protonwire_api::persist::DurableSessionStore> {
+    store: veilport_api::persist::DurableSessionStore,
+) -> MuonAuth<TokioBridge, veilport_api::persist::DurableSessionStore> {
     let app = muon::App::new("linux-vpn@1.0.0").expect("app version");
     MuonAuth::connect_durable(
         app,
         loopback_env(port),
-        "protonwire",
+        "veilport",
         store,
-        protonwire_api::runtime::TokioOs::default(),
+        veilport_api::runtime::TokioOs::default(),
     )
     .expect("adapter")
 }
 
 /// The saved credentials, or a panic naming what arrived instead.
-fn only_save(ops: &[protonwire_api::persist::PersistOp]) -> Value {
+fn only_save(ops: &[veilport_api::persist::PersistOp]) -> Value {
     match ops {
-        [protonwire_api::persist::PersistOp::Save(value)] => value.clone(),
+        [veilport_api::persist::PersistOp::Save(value)] => value.clone(),
         other => panic!("expected exactly one save, got {other:?}"),
     }
 }
@@ -1598,7 +1597,7 @@ fn a_durable_login_survives_a_restart_and_logout_clears_it() {
     let (sink, ops) = recording_sink();
     let adapter = durable_adapter(
         port,
-        protonwire_api::persist::DurableSessionStore::new("protonwire", sink),
+        veilport_api::persist::DurableSessionStore::new("veilport", sink),
     );
     adapter.begin_login(USERNAME, PASSWORD).expect("login");
     handle.join().expect("responder thread");
@@ -1616,7 +1615,7 @@ fn a_durable_login_survives_a_restart_and_logout_clears_it() {
     let (sink, ops) = recording_sink();
     let restored = durable_adapter(
         port,
-        protonwire_api::persist::DurableSessionStore::preloaded("protonwire", saved, sink)
+        veilport_api::persist::DurableSessionStore::preloaded("veilport", saved, sink)
             .expect("preload"),
     );
     assert_eq!(restored.login_status().unwrap(), LoginStatus::LoggedIn);
@@ -1629,7 +1628,7 @@ fn a_durable_login_survives_a_restart_and_logout_clears_it() {
     assert_eq!(restored.login_status().unwrap(), LoginStatus::LoggedOut);
     let ops = ops.lock().unwrap();
     assert!(
-        matches!(ops.as_slice(), [protonwire_api::persist::PersistOp::Clear]),
+        matches!(ops.as_slice(), [veilport_api::persist::PersistOp::Clear]),
         "logout must clear the durable envelope exactly once, got {ops:?}"
     );
     // The logout authorized with the RESTORED token.
@@ -1652,7 +1651,7 @@ fn a_pending_second_factor_is_not_durable_until_completed() {
     let (sink, ops) = recording_sink();
     let adapter = durable_adapter(
         port,
-        protonwire_api::persist::DurableSessionStore::new("protonwire", sink),
+        veilport_api::persist::DurableSessionStore::new("veilport", sink),
     );
     adapter.begin_login(USERNAME, PASSWORD).expect("login");
     assert!(
@@ -1682,14 +1681,14 @@ fn a_token_refresh_rewrites_the_durable_session() {
     let (sink, ops) = recording_sink();
     let adapter = durable_adapter(
         port,
-        protonwire_api::persist::DurableSessionStore::new("protonwire", sink),
+        veilport_api::persist::DurableSessionStore::new("veilport", sink),
     );
     adapter.begin_login(USERNAME, PASSWORD).expect("login");
     adapter.refresh().expect("refresh");
     handle.join().expect("responder thread");
     let ops = ops.lock().unwrap();
     let last = match ops.last() {
-        Some(protonwire_api::persist::PersistOp::Save(value)) => value.clone(),
+        Some(veilport_api::persist::PersistOp::Save(value)) => value.clone(),
         other => panic!("the refresh must end in a save, got {other:?}"),
     };
     assert_eq!(last["AccessToken"], "access-token-NEW");

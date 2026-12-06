@@ -2,13 +2,13 @@
 //! ordered BEFORE `network-pre.target`, surviving daemon
 //! stop/crash, removed only by an explicit authorized disable.
 //!
-//! The UNIT: `protonwire-early-firewall.service` — a Type=oneshot
+//! The UNIT: `veilport-early-firewall.service` — a Type=oneshot
 //! that applies a minimal drop-all kill switch (no TUN, no routes,
 //! just the inet-family default drop on the OUTPUT chain). The
 //! main daemon's `After=network-online.target` CANNOT provide this
 //! guarantee — the early unit runs before any uplink configuration.
 //!
-//! REMOVAL: only the daemon's explicit `protonwire config set
+//! REMOVAL: only the daemon's explicit `veilport config set
 //! kill_switch off` (or the recovery path) removes the early rules.
 //! A daemon crash, stop, or restart LEAVES THEM INTACT — the
 //! fail-closed contract.
@@ -16,23 +16,23 @@
 use crate::kill_switch::{self, GenerationId, KillSwitchError, KillSwitchPolicy};
 
 /// The early-boot unit's name (the systemd unit file's basename).
-pub const EARLY_UNIT_NAME: &str = "protonwire-early-firewall.service";
+pub const EARLY_UNIT_NAME: &str = "veilport-early-firewall.service";
 
 /// The systemd unit file's content — Before=network-pre.target,
 /// DefaultDependencies=no (it must run before anything else).
-/// The binary is the MAIN `protonwire` CLI with the
+/// The binary is the MAIN `veilport` CLI with the
 /// `early-firewall` subcommand (the round-5 P1: the original
-/// referenced a nonexistent `protonwire-early-firewall` helper —
+/// referenced a nonexistent `veilport-early-firewall` helper —
 /// the main CLI carries the subcommand; no separate binary to
 /// install). RequiredBy (not WantedBy) makes the networking units
 /// WAIT for the firewall (the round-5 P1).
 pub fn render_early_unit() -> String {
-    r#"# ProtonWire early-boot firewall (FR-63A, IT-27)
-# Installed by the protonwire daemon when permanent kill switch is
-# enabled. DO NOT EDIT — removed only by `protonwire config set
+    r#"# Veilport early-boot firewall (FR-63A, IT-27)
+# Installed by the veilport daemon when permanent kill switch is
+# enabled. DO NOT EDIT — removed only by `veilport config set
 # kill_switch off`.
 [Unit]
-Description=ProtonWire permanent kill switch (early boot)
+Description=Veilport permanent kill switch (early boot)
 Before=network-pre.target
 DefaultDependencies=no
 
@@ -40,7 +40,7 @@ DefaultDependencies=no
 Type=oneshot
 # The main CLI carries the early-firewall subcommand (applies the
 # minimal drop-all nftables ruleset before any uplink configures).
-ExecStart=/usr/bin/protonwire early-firewall apply
+ExecStart=/usr/bin/veilport early-firewall apply
 # Deliberately NO stop action (FR-63A): stop/crash LEAVES the
 # rules in place; removal is ONLY the explicit config-set disable.
 RemainAfterExit=yes
@@ -119,14 +119,14 @@ mod tests {
         assert!(unit.contains("Type=oneshot"));
         assert!(unit.contains("RequiredBy=network-pre.target"));
         assert!(!unit.contains("ExecStop="), "no automatic stop (FR-63A)");
-        assert!(unit.contains("/usr/bin/protonwire early-firewall"));
+        assert!(unit.contains("/usr/bin/veilport early-firewall"));
         assert!(unit.contains("DO NOT EDIT"));
     }
 
     #[test]
     fn early_unit_references_the_main_cli() {
         let unit = render_early_unit();
-        assert!(unit.contains("/usr/bin/protonwire"));
-        assert!(!unit.contains("protonwire-early-firewall "));
+        assert!(unit.contains("/usr/bin/veilport"));
+        assert!(!unit.contains("veilport-early-firewall "));
     }
 }

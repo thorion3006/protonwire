@@ -725,7 +725,7 @@ mod tests {
     /// The production case FR-94A exists for: ROOT publishing for
     /// ANOTHER user — the created directories and the file end up owned
     /// by that user, and a component owned by a third uid is refused.
-    /// Root-only: `sudo -E cargo test -p protonwire-pf -- --ignored`.
+    /// Root-only: `sudo -E cargo test -p veilport-pf -- --ignored`.
     #[test]
     #[ignore = "needs root"]
     fn root_publishes_for_another_user_with_user_ownership() {

@@ -1,6 +1,6 @@
 [package]
-name = "protonwire-ipc"
-description = "Unix-socket IPC transport for the ProtonWire frontend API: framing, peer credentials, authorization, event fan-out, server and client"
+name = "veilport-ipc"
+description = "Unix-socket IPC transport for the Veilport frontend API: framing, peer credentials, authorization, event fan-out, server and client"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,7 @@ workspace = true
 test-util = []
 
 [dependencies]
-protonwire-frontend-api = { workspace = true }
+veilport-frontend-api = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

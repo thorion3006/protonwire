@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use protonwire_frontend_api::{ClientInfo, ClientSurface};
+use veilport_frontend_api::{ClientInfo, ClientSurface};
 
 use crate::server::{IpcServer, RequestHandler};
 

@@ -29,7 +29,7 @@
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
 
-use protonwire_protocol::{CertificateOutcome, EngineForkSelector};
+use veilport_protocol::{CertificateOutcome, EngineForkSelector};
 
 use crate::fork::{ForkBroker, ForkFailure};
 
@@ -125,7 +125,7 @@ pub trait CertificateStore: Send + Sync {
     /// The refresh coordination a connection for `user` joins (M6 S3:
     /// the live engine and this store share one cache). `None`: no
     /// coordination (test stores).
-    fn coordination(&self, _user: &str) -> Option<protonwire_protocol::EngineCoordination> {
+    fn coordination(&self, _user: &str) -> Option<veilport_protocol::EngineCoordination> {
         None
     }
 }
@@ -133,32 +133,32 @@ pub trait CertificateStore: Send + Sync {
 /// The facade cache with its writes fenced to one account session (a
 /// stale refresh's reads see nothing either).
 pub(crate) struct FencedCache {
-    inner: protonwire_protocol::SharedFacadeCache,
+    inner: veilport_protocol::SharedFacadeCache,
     fence: Fence,
 }
 
 impl FencedCache {
     /// The facade cache, its writes fenced by `fence`.
-    pub(crate) fn new(facade: Arc<protonwire_protocol::PersistenceFacade>, fence: Fence) -> Self {
+    pub(crate) fn new(facade: Arc<veilport_protocol::PersistenceFacade>, fence: Fence) -> Self {
         Self {
-            inner: protonwire_protocol::SharedFacadeCache(facade),
+            inner: veilport_protocol::SharedFacadeCache(facade),
             fence,
         }
     }
 }
 
-impl protonwire_protocol::protun::api::connection::PersistentCache for FencedCache {
-    fn put(&self, key: protonwire_protocol::protun::api::connection::CacheKey, bytes: Vec<u8>) {
+impl veilport_protocol::protun::api::connection::PersistentCache for FencedCache {
+    fn put(&self, key: veilport_protocol::protun::api::connection::CacheKey, bytes: Vec<u8>) {
         self.fence.write(|| self.inner.put(key, bytes));
     }
-    fn get(&self, key: protonwire_protocol::protun::api::connection::CacheKey) -> Option<Vec<u8>> {
+    fn get(&self, key: veilport_protocol::protun::api::connection::CacheKey) -> Option<Vec<u8>> {
         if self.fence.current() {
             self.inner.get(key)
         } else {
             None
         }
     }
-    fn remove(&self, key: protonwire_protocol::protun::api::connection::CacheKey) {
+    fn remove(&self, key: veilport_protocol::protun::api::connection::CacheKey) {
         self.fence.write(|| self.inner.remove(key));
     }
     fn clear_all(&self) {
@@ -168,15 +168,15 @@ impl protonwire_protocol::protun::api::connection::PersistentCache for FencedCac
 
 /// The production store: protun's manager over the daemon's facade.
 pub struct EngineCertificateStore {
-    certificates: protonwire_protocol::EngineCertificates,
-    facade: Arc<protonwire_protocol::PersistenceFacade>,
+    certificates: veilport_protocol::EngineCertificates,
+    facade: Arc<veilport_protocol::PersistenceFacade>,
 }
 
 impl EngineCertificateStore {
     /// A store over `facade` (the connection lane's cache).
     pub fn new(
-        certificates: protonwire_protocol::EngineCertificates,
-        facade: Arc<protonwire_protocol::PersistenceFacade>,
+        certificates: veilport_protocol::EngineCertificates,
+        facade: Arc<veilport_protocol::PersistenceFacade>,
     ) -> Self {
         Self {
             certificates,
@@ -184,8 +184,8 @@ impl EngineCertificateStore {
         }
     }
 
-    fn cache(&self) -> Box<dyn protonwire_protocol::protun::api::connection::PersistentCache> {
-        Box::new(protonwire_protocol::SharedFacadeCache(Arc::clone(
+    fn cache(&self) -> Box<dyn veilport_protocol::protun::api::connection::PersistentCache> {
+        Box::new(veilport_protocol::SharedFacadeCache(Arc::clone(
             &self.facade,
         )))
     }
@@ -193,9 +193,9 @@ impl EngineCertificateStore {
     fn fenced(
         &self,
         fence: &Fence,
-    ) -> Box<dyn protonwire_protocol::protun::api::connection::PersistentCache> {
+    ) -> Box<dyn veilport_protocol::protun::api::connection::PersistentCache> {
         Box::new(FencedCache {
-            inner: protonwire_protocol::SharedFacadeCache(Arc::clone(&self.facade)),
+            inner: veilport_protocol::SharedFacadeCache(Arc::clone(&self.facade)),
             fence: fence.clone(),
         })
     }
@@ -217,7 +217,7 @@ impl CertificateStore for EngineCertificateStore {
         self.certificates
             .refresh_with(user, self.fenced(fence), selector)
     }
-    fn coordination(&self, user: &str) -> Option<protonwire_protocol::EngineCoordination> {
+    fn coordination(&self, user: &str) -> Option<veilport_protocol::EngineCoordination> {
         Some(self.certificates.coordination(user))
     }
 }
@@ -261,7 +261,7 @@ impl CertificateWarmer {
 
     /// The refresh coordination the next connection joins: the current
     /// account's, over the installed store (`None` without either).
-    pub fn coordination(&self) -> Option<protonwire_protocol::EngineCoordination> {
+    pub fn coordination(&self) -> Option<veilport_protocol::EngineCoordination> {
         let store = self.store.read().expect("certificate store lock").clone()?;
         let account = self
             .account

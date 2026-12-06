@@ -5,30 +5,30 @@
 //! missed-event detection, automatic full-state resynchronization, and a
 //! stable error surface that maps onto the PRD 9.8 exit codes.
 //!
-//! This crate must never link ProTUN, Muon, `protonwire-core`, the network
+//! This crate must never link ProTUN, Muon, `veilport-core`, the network
 //! adapters, or secure storage — `cargo xtask dep-graph` enforces that.
 
 use std::path::{Path, PathBuf};
 
-use protonwire_frontend_api::{
+use veilport_frontend_api::{
     ClientInfo, ClientSurface, ConnectModifiers, ConnectTarget, DaemonState, EVENT_SEQ_RESYNC_NOW,
     EventEnvelope, Request, RequestResult, RpcError, RpcErrorCode,
 };
-use protonwire_ipc::{ConnectError, IpcClient, RequestError, SecurityChecks};
+use veilport_ipc::{ConnectError, IpcClient, RequestError, SecurityChecks};
 
-/// Re-export so clients never need a direct protonwire-ipc dependency.
-pub use protonwire_ipc::SecurityChecks as IpcSecurityChecks;
+/// Re-export so clients never need a direct veilport-ipc dependency.
+pub use veilport_ipc::SecurityChecks as IpcSecurityChecks;
 
 /// Default production socket path (PRD 6.3).
-pub const DEFAULT_SOCKET_PATH: &str = "/run/protonwire/protonwire.sock";
+pub const DEFAULT_SOCKET_PATH: &str = "/run/veilport/veilport.sock";
 
 /// Environment variable overriding the daemon socket path.
-pub const SOCKET_ENV: &str = "PROTONWIRE_SOCKET";
+pub const SOCKET_ENV: &str = "VEILPORT_SOCKET";
 
 /// Environment variable that disables the root-socket trust checks for
 /// development sockets. Honored **only in debug builds**; release builds
 /// always perform the full checks.
-pub const DEV_UNSAFE_SOCKET_ENV: &str = "PROTONWIRE_DEV_UNSAFE_SOCKET";
+pub const DEV_UNSAFE_SOCKET_ENV: &str = "VEILPORT_DEV_UNSAFE_SOCKET";
 
 /// Errors surfaced to clients.
 #[derive(Debug, thiserror::Error)]
@@ -105,12 +105,12 @@ pub enum ClientEvent {
     },
 }
 
-/// How many times [`ProtonwireClient::servers_list`] restarts a paged read
+/// How many times [`VeilportClient::servers_list`] restarts a paged read
 /// when the catalog revision changes under it.
 pub const SERVERS_LIST_MAX_RESTARTS: usize = 3;
 
 /// The cached server catalog as served by
-/// [`ProtonwireClient::servers_list`] (FR-10: the raw upstream body
+/// [`VeilportClient::servers_list`] (FR-10: the raw upstream body
 /// byte-for-byte, never rewritten). Every field is `None` when nothing
 /// is cached yet — the daemon never fabricates a catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +124,7 @@ pub struct ServersSnapshot {
 }
 
 /// A connected client session with the daemon.
-pub struct ProtonwireClient {
+pub struct VeilportClient {
     ipc: IpcClient,
     /// The cursor: the seq of the last event actually DELIVERED to the
     /// client's stream (or, after a resync, the seq the snapshot covers).
@@ -176,7 +176,7 @@ fn unexpected_result(what: &str, result: RequestResult) -> ClientError {
     ))
 }
 
-impl ProtonwireClient {
+impl VeilportClient {
     /// Connects with production defaults: the socket from
     /// [`SOCKET_ENV`] or [`DEFAULT_SOCKET_PATH`], with strict trust checks.
     ///
@@ -185,7 +185,7 @@ impl ProtonwireClient {
     /// root-owned socket and root daemon peer. Tests and tooling that need
     /// the relaxation in release builds pass
     /// [`IpcSecurityChecks::dev_unchecked()`] explicitly via
-    /// [`ProtonwireClient::connect_to`].
+    /// [`VeilportClient::connect_to`].
     pub fn connect_default(surface: ClientSurface) -> Result<Self, ClientError> {
         let path = resolve_socket_path(None, std::env::var(SOCKET_ENV).ok().as_deref());
         Self::connect_to(&path, surface, security_checks_from_env())
@@ -211,7 +211,7 @@ impl ProtonwireClient {
         // stale on arrival and silently dropped them. Deliver-then-
         // advance instead: the cursor stays uninitialized until the first
         // delivery; the stamp is kept only as the gap-detection floor
-        // (see [`ProtonwireClient::next_event`]).
+        // (see [`VeilportClient::next_event`]).
         let hello_seq = ipc.hello().latest_event_seq;
         Ok(Self {
             ipc,
@@ -404,12 +404,12 @@ impl ProtonwireClient {
     /// [`RpcErrorCode::ConfirmationRequired`]; the caller surfaces the
     /// carried warning and replays the single-use
     /// `confirmation_token` (see
-    /// `protonwire_frontend_api::ConfirmationRequirement::from_error`).
+    /// `veilport_frontend_api::ConfirmationRequirement::from_error`).
     /// An active suppression refuses even a confirmed request (ER-16).
     pub fn servers_refresh(
         &mut self,
         confirmation_token: Option<&str>,
-    ) -> Result<protonwire_frontend_api::ServersRefreshReport, ClientError> {
+    ) -> Result<veilport_frontend_api::ServersRefreshReport, ClientError> {
         match self.ipc.request(Request::ServersRefresh {
             confirmation_token: confirmation_token.map(str::to_owned),
         }) {
@@ -426,10 +426,10 @@ impl ProtonwireClient {
         &mut self,
         username: impl Into<String>,
         password: impl Into<String>,
-    ) -> Result<protonwire_frontend_api::LoginOutcome, ClientError> {
+    ) -> Result<veilport_frontend_api::LoginOutcome, ClientError> {
         self.login_step(Request::BeginLogin {
-            username: protonwire_frontend_api::SecretParam::new(username),
-            password: protonwire_frontend_api::SecretParam::new(password),
+            username: veilport_frontend_api::SecretParam::new(username),
+            password: veilport_frontend_api::SecretParam::new(password),
         })
     }
 
@@ -437,9 +437,9 @@ impl ProtonwireClient {
     pub fn submit_two_factor(
         &mut self,
         code: impl Into<String>,
-    ) -> Result<protonwire_frontend_api::LoginOutcome, ClientError> {
+    ) -> Result<veilport_frontend_api::LoginOutcome, ClientError> {
         self.login_step(Request::SubmitTwoFactor {
-            code: protonwire_frontend_api::SecretParam::new(code),
+            code: veilport_frontend_api::SecretParam::new(code),
         })
     }
 
@@ -451,20 +451,18 @@ impl ProtonwireClient {
         authenticator_data: impl Into<String>,
         signature: impl Into<String>,
         credential_id: Vec<u8>,
-    ) -> Result<protonwire_frontend_api::LoginOutcome, ClientError> {
+    ) -> Result<veilport_frontend_api::LoginOutcome, ClientError> {
         self.login_step(Request::SubmitFidoPayload {
-            client_data: protonwire_frontend_api::SecretParam::new(client_data),
-            authenticator_data: protonwire_frontend_api::SecretParam::new(authenticator_data),
-            signature: protonwire_frontend_api::SecretParam::new(signature),
+            client_data: veilport_frontend_api::SecretParam::new(client_data),
+            authenticator_data: veilport_frontend_api::SecretParam::new(authenticator_data),
+            signature: veilport_frontend_api::SecretParam::new(signature),
             credential_id,
         })
     }
 
     /// Forces a session token refresh (FR-3); returns the
     /// post-refresh status.
-    pub fn refresh_session(
-        &mut self,
-    ) -> Result<protonwire_frontend_api::SessionStatus, ClientError> {
+    pub fn refresh_session(&mut self) -> Result<veilport_frontend_api::SessionStatus, ClientError> {
         match self.ipc.request(Request::RefreshSession) {
             Ok(RequestResult::LoginStatus { status }) => Ok(status),
             Ok(other) => Err(unexpected_result("session refresh", other)),
@@ -489,14 +487,14 @@ impl ProtonwireClient {
     ) -> Result<(), ClientError> {
         self.ack(Request::SubmitCredential {
             name: name.into(),
-            value: protonwire_frontend_api::SecretParam::new(value),
+            value: veilport_frontend_api::SecretParam::new(value),
         })
     }
 
     /// The account snapshot behind `account --json` (FR-7H): login
     /// status, credential input source, writable store, persistence
     /// health when reported — facts only, never a secret.
-    pub fn get_account(&mut self) -> Result<protonwire_frontend_api::AccountStatus, ClientError> {
+    pub fn get_account(&mut self) -> Result<veilport_frontend_api::AccountStatus, ClientError> {
         match self.ipc.request(Request::GetAccount) {
             Ok(RequestResult::Account { account }) => Ok(account),
             Ok(other) => Err(unexpected_result("account", other)),
@@ -519,8 +517,8 @@ impl ProtonwireClient {
     pub fn select(
         &mut self,
         target: ConnectTarget,
-        modifiers: protonwire_frontend_api::SelectionModifiers,
-    ) -> Result<Box<protonwire_frontend_api::SelectionResult>, ClientError> {
+        modifiers: veilport_frontend_api::SelectionModifiers,
+    ) -> Result<Box<veilport_frontend_api::SelectionResult>, ClientError> {
         match self.ipc.request(Request::Select {
             target,
             modifiers: Box::new(modifiers),
@@ -534,7 +532,7 @@ impl ProtonwireClient {
     /// The built-in connection-group catalog (FR-23I/U): the registry
     /// over the wire with per-group FR-23S availability — no network
     /// request, no client-side preset lists.
-    pub fn groups_list(&mut self) -> Result<protonwire_frontend_api::GroupsCatalog, ClientError> {
+    pub fn groups_list(&mut self) -> Result<veilport_frontend_api::GroupsCatalog, ClientError> {
         match self.ipc.request(Request::GroupsList) {
             Ok(RequestResult::Groups { catalog }) => Ok(catalog),
             Ok(other) => Err(unexpected_result("groups list", other)),
@@ -547,7 +545,7 @@ impl ProtonwireClient {
     pub fn group_show(
         &mut self,
         id: &str,
-    ) -> Result<Box<protonwire_frontend_api::GroupDetails>, ClientError> {
+    ) -> Result<Box<veilport_frontend_api::GroupDetails>, ClientError> {
         match self.ipc.request(Request::GroupShow { id: id.to_owned() }) {
             Ok(RequestResult::Group { group }) => Ok(group),
             Ok(other) => Err(unexpected_result("group show", other)),
@@ -559,7 +557,7 @@ impl ProtonwireClient {
     fn login_step(
         &mut self,
         request: Request,
-    ) -> Result<protonwire_frontend_api::LoginOutcome, ClientError> {
+    ) -> Result<veilport_frontend_api::LoginOutcome, ClientError> {
         match self.ipc.request(request) {
             Ok(RequestResult::LoginStep { step }) => Ok(step),
             Ok(other) => Err(unexpected_result("login", other)),
@@ -606,7 +604,7 @@ impl ProtonwireClient {
     /// snapshot would regress the client's view.
     ///
     /// Ordering caveat for callers composing this with
-    /// [`ProtonwireClient::state`]: pre-hello-window events — delivered
+    /// [`VeilportClient::state`]: pre-hello-window events — delivered
     /// first by the rule above — may predate a snapshot `state()` fetched
     /// before the window drained. The snapshot reflects the daemon's
     /// CURRENT state, so it is strictly newer than those buffered events;
@@ -707,7 +705,7 @@ impl ProtonwireClient {
 }
 
 fn client_identity() -> (&'static str, &'static str) {
-    ("protonwire-client", env!("CARGO_PKG_VERSION"))
+    ("veilport-client", env!("CARGO_PKG_VERSION"))
 }
 
 /// The single trust-check policy (refactorer step 3): the development
@@ -733,7 +731,7 @@ pub fn security_checks_from_env() -> IpcSecurityChecks {
 }
 
 /// Resolves the daemon socket path (Codex PR review finding 6): an explicit
-/// `--socket` flag wins, then `PROTONWIRE_SOCKET`, then the documented
+/// `--socket` flag wins, then `VEILPORT_SOCKET`, then the documented
 /// default. Pure so the precedence is unit-testable — the env read stays in
 /// the callers because edition 2024 makes `set_var` unsafe and the workspace
 /// denies `unsafe_code` (same seam as [`checks_for`]).
@@ -749,15 +747,15 @@ pub fn resolve_socket_path(socket: Option<&Path>, env_override: Option<&str>) ->
 /// Connects with an optional socket override and the SDK check policy.
 ///
 /// This is the connection entry point apps should use: it resolves the
-/// `--socket` flag and `PROTONWIRE_SOCKET` (flag wins — see
+/// `--socket` flag and `VEILPORT_SOCKET` (flag wins — see
 /// [`resolve_socket_path`]) plus the (debug-only) bypass in one place, so
 /// clients never assemble the policy themselves.
 pub fn connect_with_socket_override(
     socket: Option<&Path>,
     surface: ClientSurface,
-) -> Result<ProtonwireClient, ClientError> {
+) -> Result<VeilportClient, ClientError> {
     let path = resolve_socket_path(socket, std::env::var(SOCKET_ENV).ok().as_deref());
-    ProtonwireClient::connect_to(&path, surface, security_checks_from_env())
+    VeilportClient::connect_to(&path, surface, security_checks_from_env())
 }
 
 #[cfg(test)]
@@ -793,17 +791,17 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use protonwire_frontend_api::{
+    use veilport_frontend_api::{
         Event, NetworkIntegration, NoticeLevel, PROTOCOL_VERSION, ServerMessage, VpnState,
     };
-    use protonwire_ipc::EventBus;
+    use veilport_ipc::EventBus;
 
     struct PublishingHandler {
         bus: EventBus,
         seq: AtomicU64,
     }
 
-    impl protonwire_ipc::RequestHandler for PublishingHandler {
+    impl veilport_ipc::RequestHandler for PublishingHandler {
         fn daemon_version(&self) -> &str {
             "test-daemon"
         }
@@ -812,7 +810,7 @@ mod tests {
         }
         fn handle(
             &self,
-            _ctx: &protonwire_ipc::SessionContext,
+            _ctx: &veilport_ipc::SessionContext,
             request: Request,
         ) -> Result<RequestResult, RpcError> {
             match request {
@@ -865,7 +863,7 @@ mod tests {
                 Request::ServersRefresh { confirmation_token } => match confirmation_token {
                     None => Err(RpcError::confirmation_required(
                         "the server list is still fresh",
-                        protonwire_frontend_api::ConfirmationRequirement {
+                        veilport_frontend_api::ConfirmationRequirement {
                             catalog_age_seconds: 120,
                             last_request_unix: Some(1_771_000_000),
                             next_eligible_unix: 1_771_010_800,
@@ -874,8 +872,8 @@ mod tests {
                         },
                     )),
                     Some(token) => Ok(RequestResult::ServersRefreshed {
-                        report: protonwire_frontend_api::ServersRefreshReport {
-                            outcome: protonwire_frontend_api::ServersRefreshOutcome::Changed {
+                        report: veilport_frontend_api::ServersRefreshReport {
+                            outcome: veilport_frontend_api::ServersRefreshOutcome::Changed {
                                 etag: Some("\"rev-8\"".into()),
                             },
                             coalesced: false,
@@ -888,11 +886,11 @@ mod tests {
                     }),
                 },
                 Request::GetAccount => Ok(RequestResult::Account {
-                    account: protonwire_frontend_api::AccountStatus {
-                        login_status: protonwire_frontend_api::SessionStatus::LoggedOut,
+                    account: veilport_frontend_api::AccountStatus {
+                        login_status: veilport_frontend_api::SessionStatus::LoggedOut,
                         credential_source:
-                            protonwire_frontend_api::CredentialSourceStatus::Interactive,
-                        writable_store: protonwire_frontend_api::WritableStoreStatus {
+                            veilport_frontend_api::CredentialSourceStatus::Interactive,
+                        writable_store: veilport_frontend_api::WritableStoreStatus {
                             declared: "auto".into(),
                             priority: vec![],
                         },
@@ -908,39 +906,39 @@ mod tests {
                 // result (the FR-23T shape), the registry catalog, and
                 // the show arm's typed unknown-group refusal.
                 Request::Select { .. } => Ok(RequestResult::Selected {
-                    result: Box::new(protonwire_frontend_api::SelectionResult {
-                        catalog: protonwire_frontend_api::SelectionCatalogProvenance {
+                    result: Box::new(veilport_frontend_api::SelectionResult {
+                        catalog: veilport_frontend_api::SelectionCatalogProvenance {
                             server_catalog_etag: Some("\"rev-9\"".into()),
                             server_catalog_fetched_unix: Some(1_771_000_000),
                             group_catalog_revision: Some("groups-rev-1".into()),
                         },
-                        group: Some(protonwire_frontend_api::GroupProvenance {
-                            group_id: "protonwire:fastest-europe".into(),
-                            origin: "protonwire".into(),
+                        group: Some(veilport_frontend_api::GroupProvenance {
+                            group_id: "veilport:fastest-europe".into(),
+                            origin: "veilport".into(),
                             policy_provenance: "catalog-default".into(),
                         }),
-                        selector: protonwire_frontend_api::ResolvedSelector {
+                        selector: veilport_frontend_api::ResolvedSelector {
                             target: "group".into(),
-                            detail: Some("protonwire:fastest-europe".into()),
+                            detail: Some("veilport:fastest-europe".into()),
                             policy: "official".into(),
                         },
-                        hard_filters: protonwire_frontend_api::HardFiltersReport {
+                        hard_filters: veilport_frontend_api::HardFiltersReport {
                             considered: 20,
                             survivors: 1,
-                            stages: vec![protonwire_frontend_api::StageReport {
+                            stages: vec![veilport_frontend_api::StageReport {
                                 stage: "target-geography".into(),
                                 eliminated: 19,
                             }],
                         },
                         physical_country: None,
-                        winner: protonwire_frontend_api::SelectedServer {
+                        winner: veilport_frontend_api::SelectedServer {
                             id: "id-CH#10".into(),
                             name: "CH#10".into(),
                             entry_country: "CH".into(),
                             exit_country: "CH".into(),
                             city: Some("Zurich".into()),
                             tier: 2,
-                            signals: protonwire_frontend_api::WinnerSignals {
+                            signals: veilport_frontend_api::WinnerSignals {
                                 provenance: "catalog-only".into(),
                                 proton_score: Some(1.42),
                                 load: Some(42),
@@ -953,10 +951,10 @@ mod tests {
                     }),
                 }),
                 Request::GroupsList => Ok(RequestResult::Groups {
-                    catalog: protonwire_frontend_api::GroupsCatalog {
+                    catalog: veilport_frontend_api::GroupsCatalog {
                         catalog_revision: "groups-rev-1".into(),
                         taxonomy_revision: "un-m49-six-continent-view".into(),
-                        groups: vec![protonwire_frontend_api::GroupSummary {
+                        groups: vec![veilport_frontend_api::GroupSummary {
                             id: "proton:fastest-country".into(),
                             label: "Fastest country".into(),
                             origin: "proton".into(),
@@ -964,7 +962,7 @@ mod tests {
                             entitlement: "plan-dependent".into(),
                             ranking_policy: "proton-score".into(),
                             allowed_ranking_overrides: Vec::new(),
-                            availability: protonwire_frontend_api::GroupAvailability {
+                            availability: veilport_frontend_api::GroupAvailability {
                                 available: true,
                                 reason: None,
                             },
@@ -974,8 +972,8 @@ mod tests {
                 Request::GroupShow { id } => {
                     if id == "proton:fastest-country" {
                         Ok(RequestResult::Group {
-                            group: Box::new(protonwire_frontend_api::GroupDetails {
-                                summary: protonwire_frontend_api::GroupSummary {
+                            group: Box::new(veilport_frontend_api::GroupDetails {
+                                summary: veilport_frontend_api::GroupSummary {
                                     id: "proton:fastest-country".into(),
                                     label: "Fastest country".into(),
                                     origin: "proton".into(),
@@ -983,7 +981,7 @@ mod tests {
                                     entitlement: "plan-dependent".into(),
                                     ranking_policy: "proton-score".into(),
                                     allowed_ranking_overrides: Vec::new(),
-                                    availability: protonwire_frontend_api::GroupAvailability {
+                                    availability: veilport_frontend_api::GroupAvailability {
                                         available: true,
                                         reason: None,
                                     },
@@ -1006,7 +1004,7 @@ mod tests {
                     }
                 }
                 Request::BeginLogin { username, .. } => Ok(RequestResult::LoginStep {
-                    step: protonwire_frontend_api::LoginOutcome::Session {
+                    step: veilport_frontend_api::LoginOutcome::Session {
                         user_id: format!("{}-ok", username.expose()),
                         session_id: "s1".into(),
                     },
@@ -1024,15 +1022,12 @@ mod tests {
 
     fn spawn_server(
         dir: &tempfile::TempDir,
-    ) -> (
-        protonwire_ipc::test_util::TestServer,
-        Arc<PublishingHandler>,
-    ) {
+    ) -> (veilport_ipc::test_util::TestServer, Arc<PublishingHandler>) {
         let handler = Arc::new(PublishingHandler {
             bus: EventBus::new(),
             seq: AtomicU64::new(0),
         });
-        let server = protonwire_ipc::test_util::TestServer::start(
+        let server = veilport_ipc::test_util::TestServer::start(
             dir.path(),
             "sdk.sock",
             Arc::clone(&handler),
@@ -1041,8 +1036,8 @@ mod tests {
         (server, handler)
     }
 
-    fn dev_client(path: &Path) -> ProtonwireClient {
-        ProtonwireClient::connect_to(path, ClientSurface::Other, SecurityChecks::dev_unchecked())
+    fn dev_client(path: &Path) -> VeilportClient {
+        VeilportClient::connect_to(path, ClientSurface::Other, SecurityChecks::dev_unchecked())
             .unwrap()
     }
 
@@ -1080,7 +1075,7 @@ mod tests {
             bus: EventBus,
             pages_served: AtomicU64,
         }
-        impl protonwire_ipc::RequestHandler for RefreshingHandler {
+        impl veilport_ipc::RequestHandler for RefreshingHandler {
             fn daemon_version(&self) -> &str {
                 "refreshing-daemon"
             }
@@ -1089,7 +1084,7 @@ mod tests {
             }
             fn handle(
                 &self,
-                _ctx: &protonwire_ipc::SessionContext,
+                _ctx: &veilport_ipc::SessionContext,
                 request: Request,
             ) -> Result<RequestResult, RpcError> {
                 let Request::ServersList { offset } = request else {
@@ -1120,7 +1115,7 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().unwrap();
-        let server = protonwire_ipc::test_util::TestServer::start(
+        let server = veilport_ipc::test_util::TestServer::start(
             dir.path(),
             "sdk.sock",
             Arc::new(RefreshingHandler::default()),
@@ -1146,7 +1141,7 @@ mod tests {
             panic!("the early-refresh refusal is an RPC error: {err}");
         };
         assert_eq!(rpc.code, RpcErrorCode::ConfirmationRequired);
-        let requirement = protonwire_frontend_api::ConfirmationRequirement::from_error(rpc)
+        let requirement = veilport_frontend_api::ConfirmationRequirement::from_error(rpc)
             .expect("the refusal carries its typed requirement");
         assert_eq!(requirement.catalog_age_seconds, 120);
         assert_eq!(requirement.next_eligible_unix, 1_771_010_800);
@@ -1158,13 +1153,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             report.outcome,
-            protonwire_frontend_api::ServersRefreshOutcome::Changed {
+            veilport_frontend_api::ServersRefreshOutcome::Changed {
                 etag: Some("\"rev-8\"".into())
             }
         );
         // A non-ceremony code extracts no requirement (never guesses).
         let plain = RpcError::new(RpcErrorCode::NotImplemented, "x");
-        assert!(protonwire_frontend_api::ConfirmationRequirement::from_error(&plain).is_none());
+        assert!(veilport_frontend_api::ConfirmationRequirement::from_error(&plain).is_none());
     }
 
     #[test]
@@ -1175,11 +1170,11 @@ mod tests {
         let account = client.get_account().unwrap();
         assert_eq!(
             account.login_status,
-            protonwire_frontend_api::SessionStatus::LoggedOut
+            veilport_frontend_api::SessionStatus::LoggedOut
         );
         assert_eq!(
             account.credential_source,
-            protonwire_frontend_api::CredentialSourceStatus::Interactive
+            veilport_frontend_api::CredentialSourceStatus::Interactive
         );
         assert_eq!(account.persistence_health, None);
     }
@@ -1195,7 +1190,7 @@ mod tests {
         let step = client.begin_login("user@example", "hunter2").unwrap();
         assert_eq!(
             step,
-            protonwire_frontend_api::LoginOutcome::Session {
+            veilport_frontend_api::LoginOutcome::Session {
                 user_id: "user@example-ok".into(),
                 session_id: "s1".into(),
             }
@@ -1213,7 +1208,7 @@ mod tests {
     /// exit code is 5 (PRD 9.8).
     #[test]
     fn the_selection_and_groups_wrappers_round_trip() {
-        use protonwire_frontend_api::{
+        use veilport_frontend_api::{
             ConnectTarget, SelectionFeature, SelectionModifiers, SelectionProtocol,
         };
         let dir = tempfile::tempdir().unwrap();
@@ -1223,7 +1218,7 @@ mod tests {
         let result = client
             .select(
                 ConnectTarget::Group {
-                    group_id: "protonwire:fastest-europe".into(),
+                    group_id: "veilport:fastest-europe".into(),
                 },
                 SelectionModifiers {
                     by: Some("latency".into()),
@@ -1250,7 +1245,7 @@ mod tests {
         );
         assert_eq!(
             result.group.as_ref().unwrap().group_id,
-            "protonwire:fastest-europe"
+            "veilport:fastest-europe"
         );
         assert_eq!(result.winner.name, "CH#10");
         assert_eq!(result.winner.signals.provenance, "catalog-only");
@@ -1647,7 +1642,7 @@ mod tests {
         }
     }
 
-    impl protonwire_ipc::RequestHandler for PreHelloWindowHandler {
+    impl veilport_ipc::RequestHandler for PreHelloWindowHandler {
         fn daemon_version(&self) -> &str {
             "test-daemon"
         }
@@ -1665,7 +1660,7 @@ mod tests {
         }
         fn handle(
             &self,
-            _ctx: &protonwire_ipc::SessionContext,
+            _ctx: &veilport_ipc::SessionContext,
             request: Request,
         ) -> Result<RequestResult, RpcError> {
             match request {
@@ -1708,7 +1703,7 @@ mod tests {
             bus: EventBus::new(),
             window,
         });
-        let server = protonwire_ipc::test_util::TestServer::start(
+        let server = veilport_ipc::test_util::TestServer::start(
             dir.path(),
             "pre-hello.sock",
             Arc::clone(&handler),
@@ -1785,7 +1780,7 @@ mod tests {
             bus: EventBus::new(),
             window,
         });
-        let server = protonwire_ipc::test_util::TestServer::start(
+        let server = veilport_ipc::test_util::TestServer::start(
             dir.path(),
             "pre-hello-marker.sock",
             Arc::clone(&handler),
@@ -1858,7 +1853,7 @@ mod tests {
             seq: AtomicU64,
         }
 
-        impl protonwire_ipc::RequestHandler for RacyStateHandler {
+        impl veilport_ipc::RequestHandler for RacyStateHandler {
             fn daemon_version(&self) -> &str {
                 "test-daemon"
             }
@@ -1867,7 +1862,7 @@ mod tests {
             }
             fn handle(
                 &self,
-                _ctx: &protonwire_ipc::SessionContext,
+                _ctx: &veilport_ipc::SessionContext,
                 request: Request,
             ) -> Result<RequestResult, RpcError> {
                 match request {
@@ -1916,7 +1911,7 @@ mod tests {
             bus: EventBus::new(),
             seq: AtomicU64::new(0),
         });
-        let server = protonwire_ipc::test_util::TestServer::start(
+        let server = veilport_ipc::test_util::TestServer::start(
             dir.path(),
             "racy.sock",
             Arc::clone(&handler),
@@ -1979,7 +1974,7 @@ mod tests {
         struct LegacyStateHandler {
             bus: EventBus,
         }
-        impl protonwire_ipc::RequestHandler for LegacyStateHandler {
+        impl veilport_ipc::RequestHandler for LegacyStateHandler {
             fn daemon_version(&self) -> &str {
                 "legacy-daemon"
             }
@@ -1988,7 +1983,7 @@ mod tests {
             }
             fn handle(
                 &self,
-                _ctx: &protonwire_ipc::SessionContext,
+                _ctx: &veilport_ipc::SessionContext,
                 request: Request,
             ) -> Result<RequestResult, RpcError> {
                 match request {
@@ -2022,7 +2017,7 @@ mod tests {
         let handler = Arc::new(LegacyStateHandler {
             bus: EventBus::new(),
         });
-        let server = protonwire_ipc::test_util::TestServer::start(
+        let server = veilport_ipc::test_util::TestServer::start(
             dir.path(),
             "legacy.sock",
             Arc::clone(&handler),
@@ -2089,7 +2084,7 @@ mod tests {
         struct LaggingStampHandler {
             bus: EventBus,
         }
-        impl protonwire_ipc::RequestHandler for LaggingStampHandler {
+        impl veilport_ipc::RequestHandler for LaggingStampHandler {
             fn daemon_version(&self) -> &str {
                 "lagging-daemon"
             }
@@ -2098,7 +2093,7 @@ mod tests {
             }
             fn handle(
                 &self,
-                _ctx: &protonwire_ipc::SessionContext,
+                _ctx: &veilport_ipc::SessionContext,
                 request: Request,
             ) -> Result<RequestResult, RpcError> {
                 match request {
@@ -2140,7 +2135,7 @@ mod tests {
         let handler = Arc::new(LaggingStampHandler {
             bus: EventBus::new(),
         });
-        let server = protonwire_ipc::test_util::TestServer::start(
+        let server = veilport_ipc::test_util::TestServer::start(
             dir.path(),
             "lagging.sock",
             Arc::clone(&handler),
@@ -2192,8 +2187,8 @@ mod tests {
 
     #[test]
     fn missing_daemon_maps_to_exit_thirteen() {
-        let err = ProtonwireClient::connect_to(
-            Path::new("/nonexistent/protonwire.sock"),
+        let err = VeilportClient::connect_to(
+            Path::new("/nonexistent/veilport.sock"),
             ClientSurface::Cli,
             IpcSecurityChecks::dev_unchecked(),
         )
@@ -2218,25 +2213,24 @@ mod tests {
         std::thread::spawn(move || {
             let (mut peer, _) = listener.accept().unwrap();
             // Complete the handshake, then swallow every request forever.
-            let _ = protonwire_ipc::frame::read_msg::<_, protonwire_frontend_api::ClientMessage>(
+            let _ =
+                veilport_ipc::frame::read_msg::<_, veilport_frontend_api::ClientMessage>(&mut peer);
+            let _ = veilport_ipc::frame::write_msg(
                 &mut peer,
-            );
-            let _ = protonwire_ipc::frame::write_msg(
-                &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "silent".into(),
                     latest_event_seq: 0,
                 }),
             );
-            while protonwire_ipc::frame::read_msg::<_, protonwire_frontend_api::ClientMessage>(
+            while veilport_ipc::frame::read_msg::<_, veilport_frontend_api::ClientMessage>(
                 &mut peer,
             )
             .is_ok()
             {}
         });
 
-        let mut client = ProtonwireClient::connect_to(
+        let mut client = VeilportClient::connect_to(
             &path,
             ClientSurface::Other,
             IpcSecurityChecks::dev_unchecked(),
@@ -2315,14 +2309,14 @@ mod tests {
     /// an older daemon would have to interpret).
     #[test]
     fn connect_modifiers_ride_the_request_verbatim() {
-        use protonwire_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
+        use veilport_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
 
         #[derive(Default)]
         struct RecordingHandler {
             bus: EventBus,
             seen: std::sync::Mutex<Vec<Request>>,
         }
-        impl protonwire_ipc::RequestHandler for RecordingHandler {
+        impl veilport_ipc::RequestHandler for RecordingHandler {
             fn daemon_version(&self) -> &str {
                 "recording-daemon"
             }
@@ -2331,7 +2325,7 @@ mod tests {
             }
             fn handle(
                 &self,
-                _ctx: &protonwire_ipc::SessionContext,
+                _ctx: &veilport_ipc::SessionContext,
                 request: Request,
             ) -> Result<RequestResult, RpcError> {
                 match request {
@@ -2353,7 +2347,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let handler = Arc::new(RecordingHandler::default());
-        let server = protonwire_ipc::test_util::TestServer::start(
+        let server = veilport_ipc::test_util::TestServer::start(
             dir.path(),
             "modifiers.sock",
             Arc::clone(&handler),
@@ -2392,8 +2386,8 @@ mod socket_resolution_tests {
     use super::*;
 
     /// Codex PR review finding 6 (P2): an explicit --socket must WIN over
-    /// PROTONWIRE_SOCKET. The pre-fix branch resolved the environment first,
-    /// so `daemon stop --socket /run/protonwire-test.sock` with the env set
+    /// VEILPORT_SOCKET. The pre-fix branch resolved the environment first,
+    /// so `daemon stop --socket /run/veilport-test.sock` with the env set
     /// acted on a different daemon than the one named on the command line —
     /// contradicting the CLI help, where the env is only part of the default.
     /// Pure fn (env passed in) because edition 2024 makes set_var unsafe and

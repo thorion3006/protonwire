@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use protonwire_frontend_api::ServerMessage;
+use veilport_frontend_api::ServerMessage;
 
 /// Per-session outbound queue capacity. Small on purpose: a lagging client
 /// must resync rather than buffer unboundedly. Shared with the session
@@ -148,13 +148,13 @@ impl EventBus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protonwire_frontend_api::{Event, EventEnvelope};
+    use veilport_frontend_api::{Event, EventEnvelope};
 
     fn event_message(seq: u64) -> ServerMessage {
         ServerMessage::Event(EventEnvelope {
             seq,
             event: Event::Notice {
-                level: protonwire_frontend_api::NoticeLevel::Info,
+                level: veilport_frontend_api::NoticeLevel::Info,
                 message: "hello".into(),
             },
         })

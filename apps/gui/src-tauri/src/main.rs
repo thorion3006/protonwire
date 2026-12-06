@@ -1,4 +1,4 @@
-//! `protonwire-gui` — the Tauri shell (PRD 9.10, FR-127G).
+//! `veilport-gui` — the Tauri shell (PRD 9.10, FR-127G).
 //!
 //! The shell owns the shared client SDK connection and maps an explicit,
 //! minimal allowlist of typed GUI commands onto SDK calls: `daemon_state`
@@ -20,8 +20,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use protonwire_client::{ClientError, IpcSecurityChecks, ProtonwireClient};
-use protonwire_frontend_api::{ClientSurface, ConnectModifiers};
+use veilport_client::{ClientError, IpcSecurityChecks, VeilportClient};
+use veilport_frontend_api::{ClientSurface, ConnectModifiers};
 
 /// How long the GUI path waits on any single daemon exchange (R9-5):
 /// short enough that a stalled daemon renders the webview's explicit
@@ -43,11 +43,11 @@ const DAEMON_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// on the blocking pool.
 #[tauri::command]
 async fn daemon_state() -> Result<serde_json::Value, String> {
-    let socket = protonwire_client::resolve_socket_path(
+    let socket = veilport_client::resolve_socket_path(
         None,
-        std::env::var(protonwire_client::SOCKET_ENV).ok().as_deref(),
+        std::env::var(veilport_client::SOCKET_ENV).ok().as_deref(),
     );
-    let checks = protonwire_client::security_checks_from_env();
+    let checks = veilport_client::security_checks_from_env();
     daemon_query(socket, checks).await
 }
 
@@ -63,7 +63,7 @@ async fn daemon_query(
     checks: IpcSecurityChecks,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut client = ProtonwireClient::connect_to(&socket, ClientSurface::Gui, checks)
+        let mut client = VeilportClient::connect_to(&socket, ClientSurface::Gui, checks)
             .map_err(|e| e.to_string())?;
         fetch_state(&mut client)
     })
@@ -75,7 +75,7 @@ async fn daemon_query(
 /// session (R9-5): apply the GUI request deadline, then one GetState round
 /// trip, shaped for the webview. Extracted as a unit so the deadline is
 /// pinnable against a stubbed stalled daemon.
-fn fetch_state(client: &mut ProtonwireClient) -> Result<serde_json::Value, String> {
+fn fetch_state(client: &mut VeilportClient) -> Result<serde_json::Value, String> {
     client.set_request_timeout(DAEMON_REQUEST_TIMEOUT);
     let state = client.state().map_err(|e| e.to_string())?;
     serde_json::to_value(state).map_err(|e| e.to_string())
@@ -88,13 +88,13 @@ fn fetch_state(client: &mut ProtonwireClient) -> Result<serde_json::Value, Strin
 /// [`daemon_state`]'s does.
 #[tauri::command]
 async fn update_features(modifiers: ConnectModifiers) -> Result<(), String> {
-    let socket = protonwire_client::resolve_socket_path(
+    let socket = veilport_client::resolve_socket_path(
         None,
-        std::env::var(protonwire_client::SOCKET_ENV).ok().as_deref(),
+        std::env::var(veilport_client::SOCKET_ENV).ok().as_deref(),
     );
-    let checks = protonwire_client::security_checks_from_env();
+    let checks = veilport_client::security_checks_from_env();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut client = ProtonwireClient::connect_to(&socket, ClientSurface::Gui, checks)
+        let mut client = VeilportClient::connect_to(&socket, ClientSurface::Gui, checks)
             .map_err(|e| e.to_string())?;
         apply_change(&mut client, modifiers)
     })
@@ -106,7 +106,7 @@ async fn update_features(modifiers: ConnectModifiers) -> Result<(), String> {
 /// No GUI-short deadline: with port forwarding on, the daemon composes
 /// the entitlement within its own fetch budget before answering, so the
 /// SDK's default deadline applies.
-fn apply_change(client: &mut ProtonwireClient, modifiers: ConnectModifiers) -> Result<(), String> {
+fn apply_change(client: &mut VeilportClient, modifiers: ConnectModifiers) -> Result<(), String> {
     client.update_features(modifiers).map_err(|e| e.to_string())
 }
 
@@ -120,7 +120,7 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![daemon_state, update_features])
         .run(tauri::generate_context!())
-        .expect("protonwire-gui shell failed to start");
+        .expect("veilport-gui shell failed to start");
 }
 
 #[cfg(test)]
@@ -131,7 +131,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
-    use protonwire_frontend_api::{
+    use veilport_frontend_api::{
         ClientMessage, DaemonState, NetworkIntegration, PROTOCOL_VERSION, Request, RequestResult,
         RpcError, RpcErrorCode, ServerMessage, VpnState,
     };
@@ -139,8 +139,8 @@ mod tests {
     use super::*;
 
     // The fixture below deliberately adds NO dev-dependencies: the
-    // dep-graph gate forbids a protonwire-gui -> protonwire-ipc edge even
-    // test-only (frontends reach the daemon through protonwire-client,
+    // dep-graph gate forbids a veilport-gui -> veilport-ipc edge even
+    // test-only (frontends reach the daemon through veilport-client,
     // T-23), so the client SDK's TestServer/frame helpers are off limits
     // here. The two helpers below restate the frame codec's documented
     // layout (crates/ipc/src/frame.rs: 4-byte big-endian payload length,
@@ -176,7 +176,7 @@ mod tests {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let unique =
                 u64::from(std::process::id()) * 1_000_000 + COUNTER.fetch_add(1, Ordering::SeqCst);
-            let path = std::env::temp_dir().join(format!("protonwire-gui-test-{tag}-{unique}"));
+            let path = std::env::temp_dir().join(format!("veilport-gui-test-{tag}-{unique}"));
             std::fs::create_dir_all(&path).expect("scratch dir creates");
             Self(path)
         }
@@ -214,7 +214,7 @@ mod tests {
         read_frame(&mut peer)?;
         write_frame(
             &mut peer,
-            &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+            &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                 protocol_version: 1,
                 daemon_version: "test-daemon".into(),
                 latest_event_seq: 0,
@@ -233,7 +233,7 @@ mod tests {
                 Request::UpdateFeatures { modifiers } => {
                     write_frame(
                         &mut peer,
-                        &ServerMessage::Response(protonwire_frontend_api::Response::Error {
+                        &ServerMessage::Response(veilport_frontend_api::Response::Error {
                             id,
                             error: RpcError::new(
                                 RpcErrorCode::PermissionDenied,
@@ -247,7 +247,7 @@ mod tests {
                     let error = RpcError::new(RpcErrorCode::NotImplemented, format!("{other:?}"));
                     write_frame(
                         &mut peer,
-                        &ServerMessage::Response(protonwire_frontend_api::Response::Error {
+                        &ServerMessage::Response(veilport_frontend_api::Response::Error {
                             id,
                             error,
                         }),
@@ -257,7 +257,7 @@ mod tests {
             };
             write_frame(
                 &mut peer,
-                &ServerMessage::Response(protonwire_frontend_api::Response::Ok { id, result }),
+                &ServerMessage::Response(veilport_frontend_api::Response::Ok { id, result }),
             )?;
         }
         Ok(())
@@ -293,7 +293,7 @@ mod tests {
             let _ = read_frame(&mut peer);
             let _ = write_frame(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "stalled".into(),
                     latest_event_seq: 0,
@@ -315,7 +315,7 @@ mod tests {
         let dir = ScratchDir::new("serving");
         let path = spawn_serving_daemon(&dir);
         let mut client =
-            ProtonwireClient::connect_to(&path, ClientSurface::Gui, dev_checks()).unwrap();
+            VeilportClient::connect_to(&path, ClientSurface::Gui, dev_checks()).unwrap();
         let value = fetch_state(&mut client).expect("a serving daemon yields its snapshot");
         assert_eq!(value["daemon_version"], "test-daemon");
         assert_eq!(value["vpn_state"], "disconnected");
@@ -325,11 +325,11 @@ mod tests {
     /// refusal reaches the webview as the command's error text.
     #[test]
     fn a_feature_change_crosses_and_a_refusal_surfaces() {
-        use protonwire_frontend_api::NetshieldLevel;
+        use veilport_frontend_api::NetshieldLevel;
         let dir = ScratchDir::new("change");
         let path = spawn_serving_daemon(&dir);
         let mut client =
-            ProtonwireClient::connect_to(&path, ClientSurface::Gui, dev_checks()).unwrap();
+            VeilportClient::connect_to(&path, ClientSurface::Gui, dev_checks()).unwrap();
         let err = apply_change(
             &mut client,
             ConnectModifiers {
@@ -350,7 +350,7 @@ mod tests {
         let dir = ScratchDir::new("stalled-unit");
         let path = spawn_stalled_daemon(&dir);
         let mut client =
-            ProtonwireClient::connect_to(&path, ClientSurface::Gui, dev_checks()).unwrap();
+            VeilportClient::connect_to(&path, ClientSurface::Gui, dev_checks()).unwrap();
 
         let started = Instant::now();
         let err = fetch_state(&mut client).expect_err("a stalled daemon must not answer");
