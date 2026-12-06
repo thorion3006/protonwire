@@ -135,9 +135,13 @@ impl RequestHandler for DaemonHandler {
                     state.features = lane
                         .reconciliation_snapshot()
                         .map(|ledger| features_state_to_wire(&ledger));
-                    state.agent_wait = lane
-                        .agent_wait_snapshot()
-                        .map(|wait| agent_wait_to_wire(&wait));
+                    // The jail carries its own connection's owner: it
+                    // is shown only when that owner is the one the
+                    // redaction below decides on (an ownership change
+                    // in between drops it).
+                    state.agent_wait = lane.agent_wait_snapshot().and_then(|snapshot| {
+                        agent_wait_for_owner(snapshot, state.active_owner_uid)
+                    });
                 }
                 redact_state_for_peer(&mut state, ctx.peer.uid);
                 Ok(RequestResult::State { state })
@@ -529,6 +533,16 @@ fn features_state_to_wire(
         applied: ledger.applied().map(features),
         refused: ledger.refused().iter().copied().map(setting).collect(),
     }
+}
+
+/// The jail a snapshot read, mapped for the wire ONLY when the
+/// connection it belongs to is owned by `owner` (the owner the
+/// state reports and the redaction decides on).
+fn agent_wait_for_owner(
+    (wait_owner, wait): (Option<u32>, protonwire_protocol::engine::EngineAgentWait),
+    owner: Option<u32>,
+) -> Option<protonwire_frontend_api::AgentWaitState> {
+    (wait_owner == owner).then(|| agent_wait_to_wire(&wait))
 }
 
 /// The longest server jail message status carries (characters).
@@ -1370,6 +1384,20 @@ mod tests {
                 "the jail state follows the same rule: owner {owner:?}, peer {peer}"
             );
         }
+    }
+
+    /// M6 S3 (the Codex P2): a jail is shown only with the owner of its
+    /// own connection; an ownership change between the reads drops it.
+    #[test]
+    fn a_jail_pairs_only_with_its_own_connection_owner() {
+        use protonwire_protocol::engine::EngineAgentWait;
+        assert!(
+            agent_wait_for_owner((Some(1000), EngineAgentWait::SoftJailed), Some(1000)).is_some()
+        );
+        assert!(
+            agent_wait_for_owner((Some(1001), EngineAgentWait::SoftJailed), Some(1000)).is_none()
+        );
+        assert!(agent_wait_for_owner((None, EngineAgentWait::SoftJailed), Some(1000)).is_none());
     }
 
     /// M6 S3 (FR-7M): a hard jail maps reason by reason, and the
