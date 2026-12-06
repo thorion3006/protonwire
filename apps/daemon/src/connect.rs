@@ -398,6 +398,11 @@ pub struct ConnectionLane {
     /// The engine's API-session forks (M6 S3): every connection's pump
     /// answers `ForkSelectorNeeded` through it.
     forks: Arc<ForkBroker>,
+    /// The account-session fence the engine's cache writes go through
+    /// (M6 S3: a logout or account switch is never undone by a live
+    /// connection's certificate or API-session write). `None`: an
+    /// unfenced cache (the agent-less and test lanes).
+    session_fence: Option<Arc<crate::certificate::CertificateWarmer>>,
 }
 
 impl ConnectionLane {
@@ -424,6 +429,7 @@ impl ConnectionLane {
             draining: AtomicBool::new(false),
             pf_record: None,
             forks: Arc::new(ForkBroker::default()),
+            session_fence: None,
         }
     }
 
@@ -435,10 +441,37 @@ impl ConnectionLane {
         self
     }
 
+    /// Fences the engine's cache writes to the current account session
+    /// of `certificates` (M6 S3).
+    #[must_use]
+    pub fn with_session_fence(
+        mut self,
+        certificates: Arc<crate::certificate::CertificateWarmer>,
+    ) -> Self {
+        self.session_fence = Some(certificates);
+        self
+    }
+
+    /// The cache the next connection gets: fenced to the current account
+    /// session when a fence is installed.
+    fn engine_cache(
+        &self,
+    ) -> Box<dyn protonwire_protocol::protun::api::connection::PersistentCache> {
+        match &self.session_fence {
+            Some(certificates) => Box::new(crate::certificate::FencedCache::new(
+                Arc::clone(&self.facade),
+                certificates.fence(),
+            )),
+            None => Box::new(SharedFacadeCache(Arc::clone(&self.facade))),
+        }
+    }
+
     /// Drops the engine's cached API session and certificate (M6 S3):
     /// after a logout or an account change, the next connection must
     /// use the current account's, never the previous one's (the WireGuard
-    /// key stays: the next certificate binds it to the new account). A
+    /// key stays: the next certificate binds it to the new account). The
+    /// caller invalidates the session fence FIRST, so a live connection's
+    /// later writes cannot restore what this removes. A
     /// live connection keeps what it already opened.
     pub fn forget_api_session(&self) {
         use protonwire_protocol::protun::api::connection::{CacheKey, PersistentCache};
@@ -647,7 +680,7 @@ impl ConnectionLane {
         drop(lane);
         let connection = match self.engine.connect_with_agent_settings(
             params,
-            Box::new(SharedFacadeCache(Arc::clone(&self.facade))),
+            self.engine_cache(),
             agent_settings,
         ) {
             Ok(connection) => connection,

@@ -505,7 +505,8 @@ fn wire_production_lane(
         Arc::clone(core),
     )
     .with_pf_owner_record(pf_record)
-    .with_fork_broker(Arc::clone(&services.forks));
+    .with_fork_broker(Arc::clone(&services.forks))
+    .with_session_fence(Arc::clone(&services.certificates));
     services.lane.install(Arc::new(lane));
     // A session restored before the store existed warms now.
     services.certificates.warm();
