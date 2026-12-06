@@ -112,6 +112,10 @@ impl DaemonCore {
             forwarded_port: inner.forwarded_port.clone(),
             // The lane overlays this too (the connection's latest state).
             agent_wait: None,
+            // The lane overlays both (the connection's details and the
+            // host's kill switch live there, not in core).
+            connection: None,
+            kill_switch: None,
         }
     }
 

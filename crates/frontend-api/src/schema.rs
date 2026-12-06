@@ -3,8 +3,9 @@
 use schemars::schema_for;
 
 use crate::{
-    ClientMessage, ConfirmationRequirement, ConnectTarget, DaemonState, Event, EventEnvelope,
-    Request, RequestResult, Response, RpcError, RpcErrorCode, ServerMessage,
+    ClientMessage, ConfirmationRequirement, ConnectTarget, ConnectionInfo, DaemonState, Event,
+    EventEnvelope, Request, RequestResult, Response, RpcError, RpcErrorCode, ServerCatalog,
+    ServerCatalogPage, ServerMessage, UserLists, UserSettings,
 };
 
 /// Named root schemas emitted by the generator, in stable order.
@@ -25,6 +26,12 @@ pub fn root_schemas() -> Vec<(&'static str, schemars::Schema)> {
         ("daemon-state", schema_for!(DaemonState)),
         ("event", schema_for!(Event)),
         ("event-envelope", schema_for!(EventEnvelope)),
+        // Redesign slice 4: the client view models (NFR-40).
+        ("connection-info", schema_for!(ConnectionInfo)),
+        ("server-catalog", schema_for!(ServerCatalog)),
+        ("server-catalog-page", schema_for!(ServerCatalogPage)),
+        ("user-settings", schema_for!(UserSettings)),
+        ("user-lists", schema_for!(UserLists)),
     ]
 }
 
@@ -34,7 +41,7 @@ mod tests {
 
     #[test]
     fn every_root_schema_generates() {
-        assert_eq!(root_schemas().len(), 12);
+        assert_eq!(root_schemas().len(), 17);
         for (name, schema) in root_schemas() {
             assert!(
                 serde_json::to_value(&schema).is_ok(),

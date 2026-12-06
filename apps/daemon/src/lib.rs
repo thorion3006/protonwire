@@ -32,7 +32,12 @@ pub mod services;
 // M6 session lane S1: the account session engine and its persistence
 // worker (FR-7A..7JC).
 pub mod session;
+/// Redesign slice 4: per-user persistent defaults over the per-UID
+/// overlay.
+pub mod settings;
 pub mod upgrade;
+/// Redesign slice 4: per-UID recent and pinned targets.
+pub mod user_data;
 
 pub use services::DaemonServices;
 
@@ -163,6 +168,22 @@ impl RequestHandler for DaemonHandler {
                     state.agent_wait = lane.agent_wait_snapshot().and_then(|snapshot| {
                         agent_wait_for_owner(snapshot, state.active_owner_uid)
                     });
+                    // Slice 4 (FR-127M): the connection card (owner and
+                    // root only — the redaction below) and the host's
+                    // kill switch (every peer). The stats pull is
+                    // non-blocking: this snapshot carries the newest
+                    // sample, the next one the fresher reply.
+                    state.connection = lane.connection_info().map(Box::new);
+                    if state.connection.is_some() {
+                        lane.request_stats();
+                    }
+                    state.kill_switch = Some(lane.kill_switch_state());
+                    // The card belongs to the connection whose owner the
+                    // redaction decides on: an ownership change since
+                    // the first read drops it (the forwarded-port rule).
+                    if lane.active_owner_uid() != state.active_owner_uid {
+                        state.connection = None;
+                    }
                 }
                 redact_state_for_peer(&mut state, ctx.peer.uid);
                 Ok(RequestResult::State { state })
@@ -207,7 +228,12 @@ impl RequestHandler for DaemonHandler {
             // owner identity.
             Request::Connect { target, modifiers } => {
                 let lane = self.services.lane.current().ok_or_else(no_lane_installed)?;
-                let settings = self.effective_agent_settings(modifiers.as_ref())?;
+                // Slice 4: the peer's persistent defaults apply — their
+                // per-UID overlay merged over the system document (an
+                // overlay that fails a check refuses ConfigInvalid,
+                // fail-closed, never a silent system-only connect).
+                let config = self.effective_config_for(ctx, &self.services.overlay_base)?;
+                let settings = self.effective_agent_settings(&config, modifiers.as_ref())?;
                 // FR-87: a port-forwarding request selects ONLY a
                 // PF-capable server (the constraint rides selection's
                 // required-feature stage — an incapable target refuses
@@ -231,9 +257,73 @@ impl RequestHandler for DaemonHandler {
                     .certificates
                     .ensure(certificate::CONNECT_CERTIFICATE_WAIT)
                     .map_err(certificate_failure_to_rpc)?;
-                lane.connect_approved(ctx.peer.uid, &params, settings, approval)
+                let meta = self.connection_meta(
+                    ctx.peer.uid,
+                    &target,
+                    connected_server(&winner.winner),
+                    connect::now_unix(),
+                );
+                lane.connect_approved(ctx.peer.uid, &params, settings, approval, meta)
                     .map_err(lane_error_to_rpc)?;
                 Ok(RequestResult::Acknowledged)
+            }
+            // Slice 4 (NFR-40, FR-127RA): the typed server listing.
+            Request::ListServers {
+                filter,
+                offset,
+                revision,
+                fastest,
+            } => self
+                .services
+                .selection
+                .catalog_page(&filter, offset, revision.as_ref(), fastest)
+                .map(|page| RequestResult::ServerPage { page }),
+            // Slice 4: the peer's persistent defaults (their overlay).
+            Request::GetSettings => {
+                let overlay = self.load_overlay(ctx)?;
+                settings::user_settings(&self.services.config, overlay.as_ref())
+                    .map(|settings| RequestResult::Settings { settings })
+            }
+            Request::SetSettings { patch } => {
+                let _serialized = self
+                    .services
+                    .settings_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let current = self.load_overlay(ctx)?;
+                if patch.is_empty() {
+                    return settings::user_settings(&self.services.config, current.as_ref())
+                        .map(|settings| RequestResult::Settings { settings });
+                }
+                let overlay =
+                    settings::apply_patch(&self.services.config, current, &patch, || {
+                        self.services.selection.port_forwarding_entitlement()
+                    })?;
+                overlay
+                    .save_for_uid(&self.services.overlay_base, ctx.peer.uid)
+                    .map_err(|error| {
+                        tracing::warn!(uid = ctx.peer.uid, "could not store the user's settings");
+                        RpcError::new(
+                            RpcErrorCode::Internal,
+                            format!("could not store the settings: {error}"),
+                        )
+                    })?;
+                settings::user_settings(&self.services.config, Some(&overlay))
+                    .map(|settings| RequestResult::Settings { settings })
+            }
+            // Slice 4: the peer's recents and pins.
+            Request::ListRecents => self
+                .services
+                .user_data
+                .load(ctx.peer.uid)
+                .map(|lists| RequestResult::UserLists { lists }),
+            Request::Pin { target } => {
+                let (lists, _changed) = self.services.user_data.pin(ctx.peer.uid, &target)?;
+                Ok(RequestResult::UserLists { lists })
+            }
+            Request::Unpin { target } => {
+                let (lists, _changed) = self.services.user_data.unpin(ctx.peer.uid, &target)?;
+                Ok(RequestResult::UserLists { lists })
             }
             // M6 S4 (IT-33): a mid-session feature change. The knobs
             // overlay the LIVE request, T-18 re-validates the effective
@@ -400,12 +490,15 @@ impl DaemonHandler {
     /// The port-forwarding entitlement is composed only when port
     /// forwarding is effectively ON, so the default connect path never
     /// waits on an entitlement read.
+    ///
+    /// `config` is the requesting peer's EFFECTIVE configuration (slice
+    /// 4: their per-UID overlay merged over the system document).
     fn effective_agent_settings(
         &self,
+        config: &veilport_store::config::SystemConfig,
         modifiers: Option<&veilport_frontend_api::ConnectModifiers>,
     ) -> Result<veilport_protocol::engine::EngineAgentSettings, RpcError> {
         use crate::features::PortForwardingEntitlement;
-        let config = &self.services.config;
         let base = crate::features::posture(config).map_err(|error| error.to_rpc())?;
         let port_forwarding = if base.port_forwarding == Some(true) {
             self.services.selection.port_forwarding_entitlement()?
@@ -441,6 +534,40 @@ impl DaemonHandler {
             port_forwarding,
         )
         .map_err(|error| error.to_rpc())
+    }
+
+    /// What the lane records about `uid`'s connect to `target` (slice 4,
+    /// FR-127M): the selected server and the start time for the status
+    /// card, and the recents record, made when the connection first
+    /// reaches Connected. A connect that never connects (a dead server,
+    /// a handshake the user gave up on) is not a recent, so the quick
+    /// connect's "last used" target is one that worked. Best-effort: a
+    /// store failure is logged by the store (uid and kind only) and
+    /// never touches the connection.
+    fn connection_meta(
+        &self,
+        uid: u32,
+        target: &veilport_frontend_api::ConnectTarget,
+        server: veilport_frontend_api::ConnectedServer,
+        started: u64,
+    ) -> connect::ConnectionMeta {
+        let user_data = Arc::clone(&self.services.user_data);
+        let target = target.clone();
+        let recent = server.clone();
+        connect::ConnectionMeta::new(server, started).on_first_connected(move |connected_at| {
+            let _ = user_data.record_connect(uid, &target, Some(recent), connected_at);
+        })
+    }
+
+    /// The requesting peer's overlay document (slice 4), keyed by the
+    /// kernel-provided UID. A present document that fails the hardened
+    /// load is `ConfigInvalid` (fail closed).
+    fn load_overlay(
+        &self,
+        ctx: &SessionContext,
+    ) -> Result<Option<veilport_store::config::UserOverlay>, RpcError> {
+        veilport_store::config::UserOverlay::load_for_uid(&self.services.overlay_base, ctx.peer.uid)
+            .map_err(|error| RpcError::new(RpcErrorCode::ConfigInvalid, error.to_string()))
     }
 
     /// Runs `call` against the installed auth adapter — the login
@@ -676,12 +803,29 @@ pub fn redact_state_for_peer(state: &mut veilport_frontend_api::DaemonState, pee
         state.forwarded_port = None;
         // M6 S3: the jail state is a fact about the owner's account.
         state.agent_wait = None;
+        // Slice 4 (SEC-21): addresses and traffic are the owner's
+        // connection data. The kill switch stays: a host fact.
+        state.connection = None;
     }
     if let Some(owner) = state.active_owner_uid
         && peer_uid != owner
         && peer_uid != 0
     {
         state.active_owner_uid = None;
+    }
+}
+
+/// The connection card's server from the selection winner (slice 4).
+fn connected_server(
+    winner: &veilport_frontend_api::SelectedServer,
+) -> veilport_frontend_api::ConnectedServer {
+    veilport_frontend_api::ConnectedServer {
+        id: winner.id.clone(),
+        name: winner.name.clone(),
+        entry_country: winner.entry_country.clone(),
+        exit_country: winner.exit_country.clone(),
+        city: winner.city.clone(),
+        tier: winner.tier,
     }
 }
 
@@ -1141,7 +1285,9 @@ mod tests {
 
         // No modifiers: the configured posture (the shipped defaults).
         let (handler, _) = handler();
-        let settings = handler.effective_agent_settings(None).unwrap();
+        let settings = handler
+            .effective_agent_settings(&handler.services.config, None)
+            .unwrap();
         assert_eq!(
             settings.netshield_level,
             Some(EngineNetshield::AdsAndMalwareFilter)
@@ -1151,11 +1297,14 @@ mod tests {
 
         // The modifiers override their own knobs.
         let settings = handler
-            .effective_agent_settings(Some(&ConnectModifiers {
-                netshield: Some(NetshieldLevel::Off),
-                nat: Some(NatMode::Moderate),
-                vpn_accelerator: Some(false),
-            }))
+            .effective_agent_settings(
+                &handler.services.config,
+                Some(&ConnectModifiers {
+                    netshield: Some(NetshieldLevel::Off),
+                    nat: Some(NatMode::Moderate),
+                    vpn_accelerator: Some(false),
+                }),
+            )
             .unwrap();
         assert_eq!(settings.netshield_level, Some(EngineNetshield::None));
         assert_eq!(settings.random_nat, Some(true));
@@ -1166,7 +1315,9 @@ mod tests {
         let mut config = SystemConfig::default();
         config.features.port_forwarding = true;
         let (handler, _) = handler_with_config(config);
-        let error = handler.effective_agent_settings(None).unwrap_err();
+        let error = handler
+            .effective_agent_settings(&handler.services.config, None)
+            .unwrap_err();
         assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
         assert!(error.message.contains("cannot be verified"), "{error}");
 
@@ -1174,10 +1325,13 @@ mod tests {
         // COMBINATION (InvalidParams — the caller's parameters), and
         // it refuses before any entitlement read is attempted.
         let error = handler
-            .effective_agent_settings(Some(&ConnectModifiers {
-                nat: Some(NatMode::Moderate),
-                ..Default::default()
-            }))
+            .effective_agent_settings(
+                &handler.services.config,
+                Some(&ConnectModifiers {
+                    nat: Some(NatMode::Moderate),
+                    ..Default::default()
+                }),
+            )
             .unwrap_err();
         assert_eq!(error.code, RpcErrorCode::InvalidParams);
 
@@ -1189,7 +1343,7 @@ mod tests {
             .install(Arc::new(FakeEntitlements::paid()));
         assert_eq!(
             handler
-                .effective_agent_settings(None)
+                .effective_agent_settings(&handler.services.config, None)
                 .unwrap()
                 .port_forwarding,
             Some(true)
@@ -1204,7 +1358,9 @@ mod tests {
             .selection
             .entitlement()
             .install(Arc::new(FakeEntitlements::free()));
-        let error = handler.effective_agent_settings(None).unwrap_err();
+        let error = handler
+            .effective_agent_settings(&handler.services.config, None)
+            .unwrap_err();
         assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
         assert!(error.message.contains("does not include"), "{error}");
     }
@@ -1469,6 +1625,8 @@ mod tests {
                 active_owner_uid: owner,
                 latest_event_seq: Some(0),
                 features: None,
+                connection: None,
+                kill_switch: None,
             }
         }
 
@@ -1518,6 +1676,27 @@ mod tests {
                 active_owner_uid: owner,
                 latest_event_seq: Some(0),
                 features: None,
+                connection: Some(Box::new(veilport_frontend_api::ConnectionInfo {
+                    server: veilport_frontend_api::ConnectedServer {
+                        id: "id-CH#10".into(),
+                        name: "CH#10".into(),
+                        entry_country: "CH".into(),
+                        exit_country: "CH".into(),
+                        city: None,
+                        tier: 2,
+                    },
+                    entry_ip: Some("192.0.2.10".into()),
+                    exit_ips: vec!["198.51.100.7".into()],
+                    protocol: None,
+                    port: Some(51820),
+                    started_unix: 10,
+                    connected_since_unix: Some(12),
+                    stats: None,
+                })),
+                kill_switch: Some(veilport_frontend_api::KillSwitchState {
+                    mode: veilport_frontend_api::KillSwitchMode::On,
+                    engaged: true,
+                }),
                 agent_wait: Some(veilport_frontend_api::AgentWaitState::SoftJailed),
             }
         }
@@ -1539,6 +1718,15 @@ mod tests {
                 state.agent_wait.is_some(),
                 visible,
                 "the jail state follows the same rule: owner {owner:?}, peer {peer}"
+            );
+            assert_eq!(
+                state.connection.is_some(),
+                visible,
+                "slice 4: the connection card follows the same rule: owner {owner:?}, peer {peer}"
+            );
+            assert!(
+                state.kill_switch.is_some(),
+                "the kill switch is a host fact every peer reads"
             );
         }
     }
@@ -1955,6 +2143,422 @@ mod tests {
             "the admin's permanent floor must outrank the peer's request"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ------------------------------------------------------------------
+    // Redesign slice 4: settings, recents and pins, and the listing
+    // through the handler.
+    // ------------------------------------------------------------------
+
+    fn settings_of(handler: &DaemonHandler, uid: u32, request: Request) -> UserSettingsResult {
+        handler
+            .handle(&peer_ctx(uid), request)
+            .map(|result| match result {
+                RequestResult::Settings { settings } => settings,
+                other => panic!("unexpected result: {other:?}"),
+            })
+    }
+
+    type UserSettingsResult = Result<veilport_frontend_api::UserSettings, RpcError>;
+
+    fn set(patch: veilport_frontend_api::SettingsPatch) -> Request {
+        Request::SetSettings { patch }
+    }
+
+    /// Set writes the caller's overlay (mode 0600), Get reads it back,
+    /// another UID never sees it, and Reset removes the override.
+    #[test]
+    fn settings_write_the_callers_overlay_and_reset_removes_it() {
+        use std::os::unix::fs::PermissionsExt;
+        use veilport_frontend_api::{NetshieldLevel, SettingChange, SettingsPatch};
+        let (handler, _) = handler();
+        let before = handler.latest_event_seq();
+        let settings = settings_of(
+            &handler,
+            1000,
+            set(SettingsPatch {
+                netshield: Some(SettingChange::Set {
+                    value: NetshieldLevel::Off,
+                }),
+                ..SettingsPatch::default()
+            }),
+        )
+        .expect("the set applies");
+        assert_eq!(settings.features.netshield.user, Some(NetshieldLevel::Off));
+        assert_eq!(settings.features.netshield.effective, NetshieldLevel::Off);
+        assert_eq!(
+            handler.latest_event_seq(),
+            before,
+            "a user's data changes are not broadcast (the bus reaches every user)"
+        );
+        let path = handler
+            .services
+            .overlay_base
+            .join("1000")
+            .join("config.yaml");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let read = settings_of(&handler, 1000, Request::GetSettings).unwrap();
+        assert_eq!(read, settings);
+        let other = settings_of(&handler, 1001, Request::GetSettings).unwrap();
+        assert_eq!(other.features.netshield.user, None, "UIDs are isolated");
+        assert_ne!(other.features.netshield.effective, NetshieldLevel::Off);
+
+        // An empty patch changes nothing and publishes nothing.
+        let seq = handler.latest_event_seq();
+        let same = settings_of(&handler, 1000, set(SettingsPatch::default())).unwrap();
+        assert_eq!(same, settings);
+        assert_eq!(handler.latest_event_seq(), seq);
+
+        let reset = settings_of(
+            &handler,
+            1000,
+            set(SettingsPatch {
+                netshield: Some(SettingChange::Reset),
+                ..SettingsPatch::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(reset.features.netshield.user, None);
+        assert_eq!(
+            reset.features.netshield.effective,
+            other.features.netshield.effective
+        );
+    }
+
+    /// The kill switch is host-wide: a user cannot set it.
+    #[test]
+    fn settings_refuse_the_host_wide_kill_switch() {
+        use veilport_frontend_api::{KillSwitchMode, SettingChange, SettingsPatch};
+        let (handler, _) = handler();
+        let error = settings_of(
+            &handler,
+            1000,
+            set(SettingsPatch {
+                kill_switch: Some(SettingChange::Set {
+                    value: KillSwitchMode::Off,
+                }),
+                ..SettingsPatch::default()
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::PermissionDenied);
+        assert!(
+            !handler
+                .services
+                .overlay_base
+                .join("1000")
+                .join("config.yaml")
+                .exists(),
+            "a refused patch writes nothing"
+        );
+        let settings = settings_of(&handler, 1000, Request::GetSettings).unwrap();
+        assert!(settings.features.kill_switch.locked.is_some());
+    }
+
+    /// A stored overlay that fails the hardened load refuses
+    /// ConfigInvalid on read and write, and the write never replaces it.
+    #[test]
+    fn a_corrupt_overlay_refuses_and_is_never_overwritten() {
+        use veilport_frontend_api::{SettingChange, SettingsPatch};
+        let (handler, _) = handler();
+        let path = handler
+            .services
+            .overlay_base
+            .join("1000")
+            .join("config.yaml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"features: [not, a, map\n").unwrap();
+        let error = settings_of(&handler, 1000, Request::GetSettings).unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::ConfigInvalid);
+        let error = settings_of(
+            &handler,
+            1000,
+            set(SettingsPatch {
+                vpn_accelerator: Some(SettingChange::Set { value: false }),
+                ..SettingsPatch::default()
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::ConfigInvalid);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"features: [not, a, map\n",
+            "the corrupt document is left for the user to inspect"
+        );
+    }
+
+    /// Connect's agent request is composed over the caller's effective
+    /// configuration: their overlay applies to them and nobody else.
+    #[test]
+    fn connect_composes_over_the_callers_overlay() {
+        use veilport_frontend_api::{NetshieldLevel, SettingChange, SettingsPatch};
+        use veilport_protocol::engine::EngineNetshield;
+        let (handler, _) = handler();
+        settings_of(
+            &handler,
+            1000,
+            set(SettingsPatch {
+                netshield: Some(SettingChange::Set {
+                    value: NetshieldLevel::Off,
+                }),
+                ..SettingsPatch::default()
+            }),
+        )
+        .unwrap();
+        let agent = |uid: u32| {
+            let config = handler
+                .effective_config_for(&peer_ctx(uid), &handler.services.overlay_base)
+                .unwrap();
+            handler.effective_agent_settings(&config, None).unwrap()
+        };
+        assert_eq!(agent(1000).netshield_level, Some(EngineNetshield::None));
+        assert_eq!(
+            agent(1001).netshield_level,
+            Some(EngineNetshield::AdsAndMalwareFilter)
+        );
+    }
+
+    /// Pins are per UID; pinning twice and unpinning an absent target
+    /// change nothing. Nothing is published: the event bus reaches every
+    /// local user, and its timing alone would tell them when this user
+    /// pinned something.
+    #[test]
+    fn pins_are_per_user_and_idempotent() {
+        use veilport_frontend_api::ConnectTarget;
+        let (handler, _) = handler();
+        let lists =
+            |uid: u32, request: Request| match handler.handle(&peer_ctx(uid), request).unwrap() {
+                RequestResult::UserLists { lists } => lists,
+                other => panic!("unexpected result: {other:?}"),
+            };
+        let target = ConnectTarget::Country {
+            country: "CH".into(),
+        };
+        let empty = lists(1000, Request::ListRecents);
+        assert!(empty.recents.is_empty() && empty.pinned.is_empty());
+
+        let seq = handler.latest_event_seq();
+        let pinned = lists(
+            1000,
+            Request::Pin {
+                target: target.clone(),
+            },
+        );
+        assert_eq!(pinned.pinned, vec![target.clone()]);
+        let after_pin = handler.latest_event_seq();
+        assert_eq!(after_pin, seq, "a pin is not broadcast");
+        let again = lists(
+            1000,
+            Request::Pin {
+                target: target.clone(),
+            },
+        );
+        assert_eq!(again.pinned, vec![target.clone()]);
+        assert_eq!(handler.latest_event_seq(), after_pin, "no change, no event");
+
+        assert!(lists(1001, Request::ListRecents).pinned.is_empty());
+        let unpinned = lists(
+            1000,
+            Request::Unpin {
+                target: target.clone(),
+            },
+        );
+        assert!(unpinned.pinned.is_empty());
+        let seq = handler.latest_event_seq();
+        lists(1000, Request::Unpin { target });
+        assert_eq!(handler.latest_event_seq(), seq);
+    }
+
+    /// Port forwarding opens an inbound port on the host's shared
+    /// tunnel: under the administrator's `features.port_forwarding:
+    /// false` no user can turn it on (reported locked, refused, and an
+    /// overlay written before cannot re-enable it at connect).
+    #[test]
+    fn settings_keep_the_administrators_port_forwarding_ceiling() {
+        use veilport_frontend_api::{SettingChange, SettingLock, SettingsPatch};
+        let (handler, _) = handler();
+        let settings = settings_of(&handler, 1001, Request::GetSettings).unwrap();
+        assert_eq!(
+            settings.features.port_forwarding.locked,
+            Some(SettingLock::AdministratorCeiling)
+        );
+        let error = settings_of(
+            &handler,
+            1001,
+            set(SettingsPatch {
+                port_forwarding: Some(SettingChange::Set { value: true }),
+                ..SettingsPatch::default()
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::PermissionDenied);
+        // Turning it off stays allowed.
+        settings_of(
+            &handler,
+            1001,
+            set(SettingsPatch {
+                port_forwarding: Some(SettingChange::Set { value: false }),
+                ..SettingsPatch::default()
+            }),
+        )
+        .expect("lowering is allowed");
+
+        // An overlay stored before (or by hand) cannot raise it.
+        let base = temp_base("pf-ceiling");
+        plant_overlay(
+            &base,
+            1001,
+            "schema_version: 2\nfeatures:\n  port_forwarding: true\n",
+        );
+        let config = handler
+            .effective_config_for(&peer_ctx(1001), &base)
+            .unwrap();
+        assert!(!config.features.port_forwarding);
+        assert_eq!(
+            handler
+                .effective_agent_settings(&config, None)
+                .unwrap()
+                .port_forwarding,
+            Some(false),
+            "the connect request carries no port forwarding"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Under the administrator's allowance, turning port forwarding on
+    /// checks the plan up front: a free plan is refused at SetSettings
+    /// (EntitlementMissing) instead of breaking every later connect.
+    #[test]
+    fn settings_refuse_port_forwarding_the_plan_does_not_include() {
+        use crate::selection::tests::FakeEntitlements;
+        use veilport_frontend_api::{SettingChange, SettingsPatch};
+        let allowing = || {
+            let mut config = SystemConfig::default();
+            config.features.port_forwarding = true;
+            config
+        };
+        let turn_on = || {
+            set(SettingsPatch {
+                port_forwarding: Some(SettingChange::Set { value: true }),
+                ..SettingsPatch::default()
+            })
+        };
+        let (handler, _) = handler_with_config(allowing());
+        handler
+            .services
+            .selection
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::free()));
+        let error = settings_of(&handler, 1000, turn_on()).unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
+        assert!(
+            !handler
+                .services
+                .overlay_base
+                .join("1000")
+                .join("config.yaml")
+                .exists(),
+            "a refused patch writes nothing"
+        );
+
+        let (handler, _) = handler_with_config(allowing());
+        handler
+            .services
+            .selection
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::paid()));
+        let settings = settings_of(&handler, 1000, turn_on()).expect("a paid plan may");
+        assert_eq!(settings.features.port_forwarding.user, Some(true));
+        assert_eq!(settings.features.port_forwarding.locked, None);
+    }
+
+    /// The recents record rides the connection: nothing at accept, the
+    /// target once the connection first reaches Connected, and not
+    /// again after an engine-internal reconnect.
+    #[test]
+    fn a_connect_becomes_a_recent_only_once_it_connects() {
+        use veilport_frontend_api::{ConnectTarget, ConnectedServer};
+        let (handler, _) = handler();
+        let recents = |uid: u32| match handler
+            .handle(&peer_ctx(uid), Request::ListRecents)
+            .unwrap()
+        {
+            RequestResult::UserLists { lists } => lists.recents,
+            other => panic!("unexpected result: {other:?}"),
+        };
+        let target = ConnectTarget::Country {
+            country: "JP".into(),
+        };
+        let server = ConnectedServer {
+            id: "id-JP#1".into(),
+            name: "JP#1".into(),
+            entry_country: "JP".into(),
+            exit_country: "JP".into(),
+            city: None,
+            tier: 2,
+        };
+        let meta = handler.connection_meta(1000, &target, server.clone(), 100);
+        assert!(
+            recents(1000).is_empty(),
+            "an accepted connect is not a recent"
+        );
+        meta.observe(false, 101);
+        assert!(
+            recents(1000).is_empty(),
+            "nor is a connect that is still trying"
+        );
+        meta.observe(true, 105);
+        let listed = recents(1000);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].target, target);
+        assert_eq!(listed[0].server.as_ref(), Some(&server));
+        assert!(recents(1001).is_empty(), "the owner's list only");
+        meta.observe(false, 110);
+        meta.observe(true, 120);
+        assert_eq!(recents(1000).len(), 1);
+    }
+
+    /// The listing through the handler: a first-boot daemon (no cached
+    /// catalog) answers an empty page, and a bad country refuses typed.
+    #[test]
+    fn list_servers_serves_through_the_handler() {
+        use veilport_frontend_api::ServerFilter;
+        let (handler, _) = handler();
+        match handler
+            .handle(
+                &peer_ctx(1000),
+                Request::ListServers {
+                    filter: ServerFilter::default(),
+                    offset: 0,
+                    revision: None,
+                    fastest: false,
+                },
+            )
+            .unwrap()
+        {
+            RequestResult::ServerPage { page } => {
+                assert!(page.rows.is_empty());
+                assert!(page.revision.is_none());
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        let error = handler
+            .handle(
+                &peer_ctx(1000),
+                Request::ListServers {
+                    filter: ServerFilter {
+                        country: Some("Switzerland".into()),
+                        ..ServerFilter::default()
+                    },
+                    offset: 0,
+                    revision: None,
+                    fastest: false,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::InvalidParams);
     }
 }
 

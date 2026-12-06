@@ -2096,6 +2096,177 @@ impl SelectionEngine {
         })
     }
 
+    /// One page of the typed server listing (redesign slice 4, NFR-40,
+    /// FR-127RA): the cached catalog filtered, marked and sorted by the
+    /// daemon, cut on a serialized-size budget
+    /// ([`veilport_frontend_api::SERVER_PAGE_BYTES`]) so a page always
+    /// fits one IPC frame.
+    ///
+    /// - The parsed catalog is the per-revision memo every selection
+    ///   uses, so a page costs a filter and sort, not a reparse.
+    /// - ONE entitlement snapshot marks the whole page (the
+    ///   `groups_catalog` rule): no snapshot means nothing is marked
+    ///   and `entitlement_known` is false, never a guessed plan.
+    /// - A later page names the revision the first one reported; a
+    ///   different cached revision refuses typed so the reader starts
+    ///   again instead of stitching two catalogs together.
+    /// - `fastest` (first page only) runs [`Self::resolve`], the same
+    ///   selection `Select` and `connect fastest` run, so the listing's
+    ///   pick and `select` never disagree (FR-127RA). The pick is
+    ///   best-effort: its refusal (`NoEligibleServer`, no catalog, a
+    ///   missing entitlement, ...) rides in `fastest_refusal` beside the
+    ///   rows instead of failing the page.
+    /// - Gateway (dedicated-server) logicals are not listed: they are
+    ///   addressed by `connect gateway`, not by location.
+    pub fn catalog_page(
+        &self,
+        filter: &veilport_frontend_api::ServerFilter,
+        offset: u64,
+        revision: Option<&veilport_frontend_api::CatalogRevision>,
+        fastest: bool,
+    ) -> Result<Box<veilport_frontend_api::ServerCatalogPage>, RpcError> {
+        use veilport_frontend_api::{CatalogRevision, ServerCatalogPage, catalog::row_order};
+        if let Some(country) = filter.country.as_deref()
+            && veilport_core::selection::validate_country(country).is_err()
+        {
+            return Err(RpcError::new(
+                RpcErrorCode::InvalidParams,
+                format!(
+                    "country `{country}` is not a canonical uppercase ISO 3166-1 alpha-2 code — \
+                     non-canonical input refuses typed, never approximated"
+                ),
+            ));
+        }
+        let revision_changed = veilport_frontend_api::catalog_revision_changed;
+        let snapshot = self.entitlement.cached_snapshot();
+        let Some((etag, fetched_unix, document)) = self.cached_catalog()? else {
+            if offset > 0 || revision.is_some() {
+                return Err(revision_changed());
+            }
+            // No catalog: the pick refuses exactly as `select` does
+            // without one, so "no catalog yet" is told apart from
+            // "nothing to pick".
+            let fastest_refusal = if fastest {
+                self.fastest_under(filter, None).err()
+            } else {
+                None
+            };
+            return Ok(Box::new(ServerCatalogPage {
+                revision: None,
+                entitlement_known: snapshot.is_some(),
+                rows: Vec::new(),
+                next_offset: None,
+                total_rows: 0,
+                fastest: None,
+                fastest_refusal,
+            }));
+        };
+        let current = CatalogRevision { etag, fetched_unix };
+        if revision.is_some_and(|expected| *expected != current) {
+            return Err(revision_changed());
+        }
+        let pf_capable = Self::port_forwarding_capable(&document);
+        let mut rows: Vec<veilport_frontend_api::ServerEntry> = document
+            .logical_servers
+            .iter()
+            .filter(|logical| {
+                !logical.is_gateway() && listing_matches(filter, logical, &pf_capable)
+            })
+            .map(|logical| server_entry(logical, snapshot.as_ref()))
+            .collect();
+        rows.sort_by(row_order);
+        let total = rows.len();
+        let start = usize::try_from(offset)
+            .ok()
+            .filter(|start| *start <= total)
+            .ok_or_else(|| {
+                RpcError::new(
+                    RpcErrorCode::InvalidParams,
+                    format!("server listing offset {offset} is past the listing's {total} rows"),
+                )
+            })?;
+        // The byte budget: at least one row per page (a single row is
+        // a few hundred bytes), then rows while the serialized total
+        // stays inside the budget.
+        let mut end = start;
+        let mut used = 0usize;
+        while end < total {
+            let size = serde_json::to_vec(&rows[end]).map_or(usize::MAX, |bytes| bytes.len());
+            if end > start && used.saturating_add(size) > veilport_frontend_api::SERVER_PAGE_BYTES {
+                break;
+            }
+            used = used.saturating_add(size);
+            end += 1;
+        }
+        // Best-effort: a refused pick never costs the rows (a free plan
+        // browsing a paid-only country still sees them, locked).
+        let (fastest, fastest_refusal) = if fastest && start == 0 {
+            match self.fastest_under(filter, Some(&document)) {
+                Ok(pick) => (Some(pick), None),
+                Err(refusal) => (None, Some(refusal)),
+            }
+        } else {
+            (None, None)
+        };
+        let page_rows = rows.drain(start..end).collect();
+        Ok(Box::new(ServerCatalogPage {
+            revision: Some(current),
+            entitlement_known: snapshot.is_some(),
+            rows: page_rows,
+            next_offset: (end < total).then_some(end as u64),
+            total_rows: total as u64,
+            fastest,
+            fastest_refusal,
+        }))
+    }
+
+    /// FR-127RA's `--fastest`: the server [`Self::resolve`] picks under
+    /// the listing's filters — the target is the city when one is given
+    /// (other countries with a same-named city excluded, so the pick is
+    /// exact), else the country, else fastest; the features are
+    /// required and the load cap rides along.
+    fn fastest_under(
+        &self,
+        filter: &veilport_frontend_api::ServerFilter,
+        document: Option<&CatalogDocument>,
+    ) -> Result<SelectedServer, RpcError> {
+        let mut modifiers = SelectionModifiers {
+            required_features: filter.features.clone(),
+            max_load: filter.max_load,
+            ..SelectionModifiers::default()
+        };
+        let target = match (filter.country.as_deref(), filter.city.as_deref()) {
+            (country, Some(city)) => {
+                if let Some(country) = country
+                    && let Some(document) = document
+                {
+                    modifiers.excluded_countries = document
+                        .logical_servers
+                        .iter()
+                        .filter(|logical| {
+                            logical.city.as_deref() == Some(city)
+                                && logical.exit_country != country
+                                && veilport_core::selection::validate_country(&logical.exit_country)
+                                    .is_ok()
+                        })
+                        .map(|logical| logical.exit_country.clone())
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                }
+                ConnectTarget::City {
+                    city: city.to_owned(),
+                }
+            }
+            (Some(country), None) => ConnectTarget::Country {
+                country: country.to_owned(),
+            },
+            (None, None) => ConnectTarget::Fastest,
+        };
+        self.resolve(&target, &modifiers)
+            .map(|result| result.winner.clone())
+    }
+
     /// One group's FR-23S availability: resolve + hard-filter over the
     /// cached catalog (no ranking — availability is not an ordering
     /// question, so the official missing-score refusal cannot pollute
@@ -2296,6 +2467,117 @@ impl SelectionEngine {
 }
 
 /// The unavailable arm's constructor (keeps the match above flat).
+/// A logical server's availability for the listing: online needs the
+/// catalog's online status AND an online physical (the core's online
+/// stages); a reported-offline logical or one whose physicals are all
+/// down is maintenance; no status is unknown (never online, FR-13B).
+fn server_status(
+    logical: &veilport_store::catalog::LogicalServer,
+) -> veilport_frontend_api::ServerStatus {
+    use veilport_frontend_api::ServerStatus;
+    match logical.is_online() {
+        None => ServerStatus::Unknown,
+        Some(false) => ServerStatus::Maintenance,
+        Some(true) if logical.servers.iter().any(|physical| physical.is_online()) => {
+            ServerStatus::Online
+        }
+        Some(true) => ServerStatus::Maintenance,
+    }
+}
+
+/// Whether a logical server passes the listing's filters. Feature
+/// tokens evaluate like selection's required-features stage: the
+/// catalog bits, Secure Core by the routed shape or the bit, and port
+/// forwarding by the per-server capability set.
+fn listing_matches(
+    filter: &veilport_frontend_api::ServerFilter,
+    logical: &veilport_store::catalog::LogicalServer,
+    pf_capable: &BTreeSet<String>,
+) -> bool {
+    if !filter.include_offline
+        && server_status(logical) != veilport_frontend_api::ServerStatus::Online
+    {
+        return false;
+    }
+    if filter
+        .country
+        .as_deref()
+        .is_some_and(|country| logical.exit_country != country)
+    {
+        return false;
+    }
+    if filter
+        .city
+        .as_deref()
+        .is_some_and(|city| logical.city.as_deref() != Some(city))
+    {
+        return false;
+    }
+    if let Some(max) = filter.max_load {
+        let within = logical
+            .load
+            .and_then(|load| u8::try_from(load).ok())
+            .is_some_and(|load| load <= max);
+        if !within {
+            return false;
+        }
+    }
+    filter.features.iter().all(|feature| match feature {
+        SelectionFeature::SecureCore => {
+            logical.is_secure_core_route() || logical.features.secure_core()
+        }
+        SelectionFeature::P2p => logical.features.p2p(),
+        SelectionFeature::Tor => logical.features.tor(),
+        SelectionFeature::Streaming => logical.features.streaming(),
+        SelectionFeature::Ipv6 => logical.features.ipv6(),
+        SelectionFeature::PortForwarding => pf_capable.contains(&logical.id),
+    })
+}
+
+/// One listing row, marked against the caller's ONE entitlement
+/// snapshot: a tier above the account's is `account-tier`; a
+/// plan-gated capability (Secure Core, P2P, Tor) the plan does not
+/// include is `plan-feature` (the same allowances the selection gate
+/// reads). No snapshot marks nothing.
+fn server_entry(
+    logical: &veilport_store::catalog::LogicalServer,
+    entitlements: Option<&VpnEntitlements>,
+) -> veilport_frontend_api::ServerEntry {
+    use veilport_frontend_api::{ServerFeatureFlags, ServerLock};
+    let secure_core = logical.is_secure_core_route() || logical.features.secure_core();
+    let locked = entitlements.and_then(|snapshot| {
+        let tier = SelectionEngine::account_tier(Some(snapshot));
+        if tier.is_some_and(|tier| logical.tier > tier) {
+            return Some(ServerLock::AccountTier);
+        }
+        let allowances = &snapshot.features;
+        let gated = (secure_core && allowances.secure_core != Some(true))
+            || (logical.features.p2p() && allowances.p2p != Some(true))
+            || (logical.features.tor() && allowances.tor != Some(true));
+        gated.then_some(ServerLock::PlanFeature)
+    });
+    veilport_frontend_api::ServerEntry {
+        id: logical.id.clone(),
+        name: logical.name.clone(),
+        entry_country: logical.entry_country.clone(),
+        exit_country: logical.exit_country.clone(),
+        city: logical.city.clone(),
+        state: logical.state.clone(),
+        load: logical.load.and_then(|load| u8::try_from(load).ok()),
+        tier: logical.tier,
+        features: ServerFeatureFlags {
+            secure_core,
+            tor: logical.features.tor(),
+            p2p: logical.features.p2p(),
+            streaming: logical.features.streaming(),
+            ipv6: logical.features.ipv6(),
+            restricted: logical.features.restricted(),
+        },
+        status: server_status(logical),
+        locked,
+    }
+}
+
 fn unavailable(reason: &str) -> GroupAvailability {
     GroupAvailability {
         available: false,
@@ -2580,6 +2862,8 @@ fn merge_group_modifiers(
     if request.constraints.required_protocol.is_none() {
         request.constraints.required_protocol = required_protocol;
     }
+    // FR-127RA: the caller's load cap rides the group's request too.
+    request.constraints.max_load = modifiers.max_load;
     Ok(request)
 }
 
@@ -2663,6 +2947,7 @@ fn direct_request(
             required_features,
             optional_features,
             required_protocol,
+            max_load: modifiers.max_load,
             ..Constraints::default()
         },
     })
@@ -6987,5 +7272,321 @@ pub(crate) mod tests {
         > {
             veilport_api::entitlements::VpnEntitlements::from_wire_bytes(self.body.as_bytes())
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Redesign slice 4: the typed server listing (`ListServers`).
+    // ------------------------------------------------------------------
+
+    fn listing(
+        engine: &SelectionEngine,
+        filter: veilport_frontend_api::ServerFilter,
+    ) -> veilport_frontend_api::ServerCatalogPage {
+        *engine
+            .catalog_page(&filter, 0, None, false)
+            .expect("the listing serves")
+    }
+
+    fn names(page: &veilport_frontend_api::ServerCatalogPage) -> Vec<&str> {
+        page.rows.iter().map(|row| row.name.as_str()).collect()
+    }
+
+    /// Every non-gateway logical, in the listing order (exit country,
+    /// city, load, name), unmarked while no entitlement snapshot is
+    /// cached.
+    #[test]
+    fn the_listing_sorts_and_leaves_rows_unmarked_without_a_snapshot() {
+        let engine = default_engine();
+        let page = listing(&engine, veilport_frontend_api::ServerFilter::default());
+        assert_eq!(
+            names(&page),
+            ["CH#10", "GB-P2P", "GB#1", "GB#2", "JP#1", "CH-SE#1"]
+        );
+        assert_eq!(page.total_rows, 6);
+        assert_eq!(page.next_offset, None);
+        assert!(page.fastest.is_none());
+        assert!(!page.entitlement_known);
+        assert!(page.rows.iter().all(|row| row.locked.is_none()));
+        let revision = page.revision.expect("a cached catalog has a revision");
+        assert_eq!(revision.etag.as_deref(), Some("\"test-rev-1\""));
+        assert_eq!(revision.fetched_unix, 1_771_000_000);
+        let secure_core = page.rows.last().unwrap();
+        assert!(secure_core.features.secure_core);
+        assert_eq!(secure_core.entry_country, "CH");
+        assert_eq!(secure_core.exit_country, "SE");
+        assert_eq!(page.rows[0].load, Some(42));
+    }
+
+    /// The filters: country, city, features and the load cap.
+    #[test]
+    fn the_listing_filters_by_country_city_feature_and_load() {
+        use veilport_frontend_api::ServerFilter;
+        let engine = default_engine();
+        let gb = listing(
+            &engine,
+            ServerFilter {
+                country: Some("GB".into()),
+                ..ServerFilter::default()
+            },
+        );
+        assert_eq!(names(&gb), ["GB-P2P", "GB#1", "GB#2"]);
+        let loaded = listing(
+            &engine,
+            ServerFilter {
+                max_load: Some(25),
+                ..ServerFilter::default()
+            },
+        );
+        assert_eq!(names(&loaded), ["GB-P2P", "GB#1"]);
+        let p2p = listing(
+            &engine,
+            ServerFilter {
+                features: vec![SelectionFeature::P2p],
+                ..ServerFilter::default()
+            },
+        );
+        assert_eq!(names(&p2p), ["GB-P2P"]);
+        let secure_core = listing(
+            &engine,
+            ServerFilter {
+                features: vec![SelectionFeature::SecureCore],
+                ..ServerFilter::default()
+            },
+        );
+        assert_eq!(names(&secure_core), ["CH-SE#1"]);
+        let nowhere = listing(
+            &engine,
+            ServerFilter {
+                city: Some("Atlantis".into()),
+                ..ServerFilter::default()
+            },
+        );
+        assert!(nowhere.rows.is_empty());
+        assert_eq!(nowhere.total_rows, 0);
+    }
+
+    /// A non-canonical country refuses typed, never approximated; an
+    /// offset past the listing refuses too.
+    #[test]
+    fn the_listing_refuses_bad_countries_and_offsets() {
+        use veilport_frontend_api::ServerFilter;
+        let engine = default_engine();
+        let error = engine
+            .catalog_page(
+                &ServerFilter {
+                    country: Some("gb".into()),
+                    ..ServerFilter::default()
+                },
+                0,
+                None,
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::InvalidParams);
+        let error = engine
+            .catalog_page(&ServerFilter::default(), 7, None, false)
+            .unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::InvalidParams);
+        // The exact end is an empty last page, not an error.
+        let page = engine
+            .catalog_page(&ServerFilter::default(), 6, None, false)
+            .unwrap();
+        assert!(page.rows.is_empty());
+        assert_eq!(page.next_offset, None);
+    }
+
+    /// A later page naming a revision the cache no longer holds refuses
+    /// with `catalog-revision-changed`; the matching one serves. With
+    /// no cached catalog, a first page is empty and a later one
+    /// refuses the same way.
+    #[test]
+    fn a_changed_revision_refuses_a_later_page() {
+        use veilport_frontend_api::{CatalogRevision, ServerFilter};
+        let engine = default_engine();
+        let first = listing(&engine, ServerFilter::default());
+        let revision = first.revision.clone().unwrap();
+        engine
+            .catalog_page(&ServerFilter::default(), 2, Some(&revision), false)
+            .expect("the same revision serves");
+        let stale = CatalogRevision {
+            etag: Some("\"test-rev-0\"".into()),
+            fetched_unix: revision.fetched_unix,
+        };
+        let error = engine
+            .catalog_page(&ServerFilter::default(), 2, Some(&stale), false)
+            .unwrap_err();
+        assert!(veilport_frontend_api::is_catalog_revision_changed(&error));
+
+        let empty = engine_without_catalog();
+        let page = empty
+            .catalog_page(&ServerFilter::default(), 0, None, true)
+            .expect("no catalog is an empty listing");
+        assert!(page.revision.is_none());
+        assert!(page.rows.is_empty());
+        assert!(page.fastest.is_none());
+        // The pick refuses as `select` does with no catalog, so "no
+        // catalog yet" is not mistaken for "nothing to pick".
+        let select = empty
+            .resolve(&ConnectTarget::Fastest, &modifiers())
+            .unwrap_err();
+        assert_eq!(
+            page.fastest_refusal.as_ref().map(|refusal| refusal.code),
+            Some(select.code)
+        );
+        let plain = empty
+            .catalog_page(&ServerFilter::default(), 0, None, false)
+            .unwrap();
+        assert_eq!(plain.fastest_refusal, None, "no pick asked, no refusal");
+        let error = empty
+            .catalog_page(&ServerFilter::default(), 0, Some(&revision), false)
+            .unwrap_err();
+        assert!(veilport_frontend_api::is_catalog_revision_changed(&error));
+    }
+
+    /// A listing larger than one page's byte budget pages: every page
+    /// fits the budget, the offsets chain, and the pages reassemble to
+    /// the whole listing in order.
+    #[test]
+    fn a_large_listing_pages_inside_the_byte_budget() {
+        use veilport_frontend_api::{SERVER_PAGE_BYTES, ServerFilter};
+        let mut body: serde_json::Value = serde_json::from_str(&catalog_body()).unwrap();
+        let template = body["LogicalServers"][1].clone();
+        let logicals: Vec<serde_json::Value> = (0..3000)
+            .map(|index| {
+                let mut logical = template.clone();
+                logical["ID"] = serde_json::json!(format!("id-GB#{index}"));
+                logical["Name"] = serde_json::json!(format!("GB#{index:04}"));
+                logical
+            })
+            .collect();
+        body["LogicalServers"] = serde_json::Value::Array(logicals);
+        let body = body.to_string();
+        let mut engine = default_engine();
+        engine.catalog_read = Box::new(move || {
+            Ok(Some(Arc::new(CachedCatalog {
+                schema_version: 1,
+                etag: Some("\"big\"".to_owned()),
+                fetched_unix: 1,
+                body: body.clone(),
+            })))
+        });
+        let mut offset = 0;
+        let mut revision = None;
+        let mut seen = Vec::new();
+        let mut pages = 0;
+        loop {
+            let page = engine
+                .catalog_page(&ServerFilter::default(), offset, revision.as_ref(), false)
+                .expect("a page");
+            assert_eq!(page.total_rows, 3000);
+            let bytes = serde_json::to_vec(&page.rows).unwrap().len();
+            assert!(bytes <= SERVER_PAGE_BYTES + page.rows.len() + 2, "{bytes}");
+            seen.extend(page.rows.iter().map(|row| row.name.clone()));
+            revision = page.revision.clone();
+            pages += 1;
+            match page.next_offset {
+                Some(next) => offset = next,
+                None => break,
+            }
+        }
+        assert!(pages > 1, "3000 rows do not fit one page");
+        let expected: Vec<String> = (0..3000).map(|index| format!("GB#{index:04}")).collect();
+        assert_eq!(seen, expected);
+    }
+
+    /// `fastest` is the server `resolve` picks for the same filters
+    /// (FR-127RA: the listing and `select` never disagree), and only
+    /// the first page carries it.
+    #[test]
+    fn the_listing_fastest_is_the_select_winner() {
+        use veilport_frontend_api::ServerFilter;
+        let engine = default_engine();
+        engine
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::paid()));
+        let filter = ServerFilter {
+            country: Some("GB".into()),
+            ..ServerFilter::default()
+        };
+        let page = engine.catalog_page(&filter, 0, None, true).unwrap();
+        let selected = engine.resolve(&country("GB"), &modifiers()).unwrap();
+        assert_eq!(page.fastest.as_ref(), Some(&selected.winner));
+        let later = engine.catalog_page(&filter, 1, None, true).unwrap();
+        assert!(later.fastest.is_none());
+
+        let capped = ServerFilter {
+            country: Some("GB".into()),
+            max_load: Some(15),
+            ..ServerFilter::default()
+        };
+        let page = engine.catalog_page(&capped, 0, None, true).unwrap();
+        assert_eq!(
+            page.fastest.as_ref().map(|s| s.name.as_str()),
+            Some("GB-P2P")
+        );
+    }
+
+    /// A free plan's snapshot marks paid-tier rows `account-tier` and
+    /// plan-gated capabilities `plan-feature`; a paid plan marks
+    /// nothing.
+    #[test]
+    fn the_listing_marks_rows_against_the_cached_snapshot() {
+        use veilport_frontend_api::{ServerFilter, ServerLock};
+        let engine = default_engine();
+        engine
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::free()));
+        let _ = engine.resolve(&ConnectTarget::Fastest, &modifiers());
+        let page = listing(&engine, ServerFilter::default());
+        assert!(page.entitlement_known, "the resolve composed a snapshot");
+        let lock = |name: &str| {
+            page.rows
+                .iter()
+                .find(|row| row.name == name)
+                .unwrap()
+                .locked
+        };
+        assert_eq!(lock("CH#10"), Some(ServerLock::AccountTier));
+        assert_eq!(lock("JP#1"), Some(ServerLock::AccountTier));
+        assert_eq!(lock("GB#1"), None);
+        assert_eq!(lock("GB-P2P"), Some(ServerLock::PlanFeature));
+
+        let engine = default_engine();
+        engine
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::paid()));
+        let _ = engine.resolve(&ConnectTarget::Fastest, &modifiers());
+        let page = listing(&engine, ServerFilter::default());
+        assert!(page.entitlement_known);
+        assert!(page.rows.iter().all(|row| row.locked.is_none()));
+    }
+
+    /// A refused pick never costs the rows: a free plan browsing a
+    /// paid-only country gets the rows, marked `account-tier`, with
+    /// the typed refusal `select` gives beside them.
+    #[test]
+    fn a_refused_fastest_pick_still_serves_the_rows() {
+        use veilport_frontend_api::{ServerFilter, ServerLock};
+        let engine = default_engine();
+        engine
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::free()));
+        let select = engine
+            .resolve(&country("JP"), &modifiers())
+            .expect_err("a free plan cannot pick a paid-only country");
+        let filter = ServerFilter {
+            country: Some("JP".into()),
+            ..ServerFilter::default()
+        };
+        let page = engine
+            .catalog_page(&filter, 0, None, true)
+            .expect("the rows are served");
+        assert_eq!(names(&page), ["JP#1"]);
+        assert_eq!(page.rows[0].locked, Some(ServerLock::AccountTier));
+        assert!(page.fastest.is_none());
+        assert_eq!(
+            page.fastest_refusal.as_ref().map(|refusal| refusal.code),
+            Some(select.code)
+        );
     }
 }

@@ -15,6 +15,7 @@ path = "src/main.rs"
 workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 # IT-32's protun stderr logger (the m4-exit harness's pattern).
 log = { workspace = true }
 # IT-32's mocked WireGuard responder (the M4-exit pattern).
@@ -60,6 +61,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 # M3 U6: the FR-22 elimination report rides `RpcError::details` as
 # structured JSON (already everywhere in the lockfile).
+serde = { workspace = true }
 serde_json = { workspace = true }
 # M3 U6: the random selection policy's caller-supplied entropy — the
 # same OS-CSPRNG dependency core's scheduler uses (m2-plan decision 3;

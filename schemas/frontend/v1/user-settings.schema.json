@@ -1,0 +1,338 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UserSettings",
+  "description": "The requesting user's persistent defaults.",
+  "type": "object",
+  "properties": {
+    "features": {
+      "description": "Connection-feature defaults.",
+      "$ref": "#/$defs/FeatureDefaults"
+    },
+    "presentation": {
+      "description": "Presentation defaults.",
+      "$ref": "#/$defs/PresentationSettings"
+    }
+  },
+  "required": [
+    "features",
+    "presentation"
+  ],
+  "$defs": {
+    "FeatureDefaults": {
+      "description": "The connection-feature defaults.",
+      "type": "object",
+      "properties": {
+        "kill_switch": {
+          "description": "The kill switch (host-wide, so always locked for users).",
+          "$ref": "#/$defs/Setting4"
+        },
+        "nat": {
+          "description": "The NAT mode.",
+          "$ref": "#/$defs/Setting2"
+        },
+        "netshield": {
+          "description": "The NetShield level.",
+          "$ref": "#/$defs/Setting"
+        },
+        "port_forwarding": {
+          "description": "Port forwarding.",
+          "$ref": "#/$defs/Setting3"
+        },
+        "vpn_accelerator": {
+          "description": "VPN Accelerator.",
+          "$ref": "#/$defs/Setting3"
+        }
+      },
+      "required": [
+        "netshield",
+        "nat",
+        "vpn_accelerator",
+        "port_forwarding",
+        "kill_switch"
+      ]
+    },
+    "KillSwitchMode": {
+      "description": "A kill-switch mode, in the config section's vocabulary.",
+      "oneOf": [
+        {
+          "description": "No kill switch.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Armed per connection; removed on teardown.",
+          "type": "string",
+          "const": "on"
+        },
+        {
+          "description": "Armed per connection and kept through every teardown until an\nexplicit authorized disable (FR-63).",
+          "type": "string",
+          "const": "permanent"
+        }
+      ]
+    },
+    "NatMode": {
+      "description": "The NAT mode (PRD 9.3's `--nat strict|moderate`).",
+      "oneOf": [
+        {
+          "description": "Strict (symmetric) NAT.",
+          "type": "string",
+          "const": "strict"
+        },
+        {
+          "description": "Moderate NAT; incompatible with port forwarding (T-18).",
+          "type": "string",
+          "const": "moderate"
+        }
+      ]
+    },
+    "NetshieldLevel": {
+      "description": "A NetShield filtering level (the wire mirror of the engine's\nenum, in the config section's vocabulary).",
+      "oneOf": [
+        {
+          "description": "No filtering.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Malware only.",
+          "type": "string",
+          "const": "malware"
+        },
+        {
+          "description": "Ads, trackers, malware.",
+          "type": "string",
+          "const": "ads-trackers-malware"
+        },
+        {
+          "description": "Adult content plus ads, trackers, malware.",
+          "type": "string",
+          "const": "adult-ads-trackers-malware"
+        }
+      ]
+    },
+    "OutputPreference": {
+      "description": "The output format a CLI uses by default.",
+      "oneOf": [
+        {
+          "description": "Human-readable output.",
+          "type": "string",
+          "const": "human"
+        },
+        {
+          "description": "JSON output.",
+          "type": "string",
+          "const": "json"
+        }
+      ]
+    },
+    "PresentationSettings": {
+      "description": "Presentation defaults.",
+      "type": "object",
+      "properties": {
+        "default_output": {
+          "description": "The default CLI output format; absent when neither the user nor\nthe system set one (the client's own default applies).",
+          "$ref": "#/$defs/Setting5"
+        }
+      },
+      "required": [
+        "default_output"
+      ]
+    },
+    "Setting": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "$ref": "#/$defs/NetshieldLevel"
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetshieldLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effective"
+      ]
+    },
+    "Setting2": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "$ref": "#/$defs/NatMode"
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NatMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effective"
+      ]
+    },
+    "Setting3": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "type": "boolean"
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "effective"
+      ]
+    },
+    "Setting4": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "$ref": "#/$defs/KillSwitchMode"
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KillSwitchMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effective"
+      ]
+    },
+    "Setting5": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPreference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPreference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SettingLock": {
+      "description": "Why a setting cannot be changed by the user.",
+      "oneOf": [
+        {
+          "description": "The administrator pinned a floor no user can lower (the\npermanent kill switch).",
+          "type": "string",
+          "const": "administrator-floor"
+        },
+        {
+          "description": "The administrator turned off a feature that exposes the host,\nand no user can turn it on (port forwarding opens an inbound\nport on the tunnel every user shares). Turning it off stays\nallowed.",
+          "type": "string",
+          "const": "administrator-ceiling"
+        },
+        {
+          "description": "The setting is host-wide: only the administrator's system\nconfiguration sets it.",
+          "type": "string",
+          "const": "system-scope"
+        }
+      ]
+    }
+  }
+}

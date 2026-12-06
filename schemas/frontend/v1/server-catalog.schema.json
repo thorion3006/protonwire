@@ -1,0 +1,611 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ServerCatalog",
+  "description": "The whole filtered listing as a tree: countries → cities → servers.",
+  "type": "object",
+  "properties": {
+    "countries": {
+      "description": "The countries, by code.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CountryNode"
+      }
+    },
+    "entitlement_known": {
+      "description": "Whether an entitlement snapshot marked the locks.",
+      "type": "boolean"
+    },
+    "fastest": {
+      "description": "The fastest pick under the same filters, when asked for.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SelectedServer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "fastest_refusal": {
+      "description": "Why there is no fastest pick when one was asked for (see\n[`ServerCatalogPage::fastest_refusal`]).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RpcError"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revision": {
+      "description": "The revision the listing comes from; absent when nothing is\ncached.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CatalogRevision"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "entitlement_known",
+    "countries"
+  ],
+  "$defs": {
+    "CatalogRevision": {
+      "description": "The cached catalog revision a listing was read from.",
+      "type": "object",
+      "properties": {
+        "etag": {
+          "description": "The revision's `ETag`, when the upstream sent one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fetched_unix": {
+          "description": "When the revision was fetched (Unix seconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "fetched_unix"
+      ]
+    },
+    "CityNode": {
+      "description": "A city and its servers.",
+      "type": "object",
+      "properties": {
+        "min_load": {
+          "description": "The lowest published load among them.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The city name; absent for the servers with no city.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_count": {
+          "description": "How many servers the city has in the listing.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "servers": {
+          "description": "The servers, lowest load first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServerEntry"
+          }
+        }
+      },
+      "required": [
+        "server_count",
+        "servers"
+      ]
+    },
+    "CountryNode": {
+      "description": "A country and its cities.",
+      "type": "object",
+      "properties": {
+        "all_locked": {
+          "description": "Whether every listed server is locked for the account.",
+          "type": "boolean"
+        },
+        "cities": {
+          "description": "The cities, by name (servers with no city last).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CityNode"
+          }
+        },
+        "code": {
+          "description": "The exit country code.",
+          "type": "string"
+        },
+        "min_load": {
+          "description": "The lowest published load among them.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "server_count": {
+          "description": "How many servers the country has in the listing.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "code",
+        "server_count",
+        "all_locked",
+        "cities"
+      ]
+    },
+    "RpcError": {
+      "description": "Structured RPC error payload.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Machine-readable code; never localized.",
+          "$ref": "#/$defs/RpcErrorCode"
+        },
+        "details": {
+          "description": "Optional structured details."
+        },
+        "message": {
+          "description": "Human-readable diagnostic message, already redacted.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "RpcErrorCode": {
+      "description": "Machine-readable error taxonomy crossing the IPC boundary. Codes align\nwith the PRD 9.8 exit codes where one exists; clients map them directly.",
+      "oneOf": [
+        {
+          "description": "The requested capability is planned but not implemented yet.",
+          "type": "string",
+          "const": "not-implemented"
+        },
+        {
+          "description": "The request parameters failed validation.",
+          "type": "string",
+          "const": "invalid-params"
+        },
+        {
+          "description": "The client requested an unsupported protocol version.",
+          "type": "string",
+          "const": "unsupported-protocol"
+        },
+        {
+          "description": "The authenticated peer is not allowed to perform the request.",
+          "type": "string",
+          "const": "permission-denied"
+        },
+        {
+          "description": "No authenticated session exists for the peer's UID.",
+          "type": "string",
+          "const": "not-authenticated"
+        },
+        {
+          "description": "The account is not entitled to the requested capability.",
+          "type": "string",
+          "const": "entitlement-missing"
+        },
+        {
+          "description": "No server satisfies the requested constraints.",
+          "type": "string",
+          "const": "no-eligible-server"
+        },
+        {
+          "description": "The network is unavailable.",
+          "type": "string",
+          "const": "network-unavailable"
+        },
+        {
+          "description": "The tunnel failed to establish or broke down.",
+          "type": "string",
+          "const": "tunnel-failed"
+        },
+        {
+          "description": "The kill switch could not be enforced.",
+          "type": "string",
+          "const": "kill-switch-failed"
+        },
+        {
+          "description": "DNS could not be configured as requested.",
+          "type": "string",
+          "const": "dns-config-failed"
+        },
+        {
+          "description": "Firewall (nftables) configuration failed.",
+          "type": "string",
+          "const": "firewall-failed"
+        },
+        {
+          "description": "Split-tunnel policy could not be applied.",
+          "type": "string",
+          "const": "split-tunnel-failed"
+        },
+        {
+          "description": "Port forwarding failed.",
+          "type": "string",
+          "const": "port-forwarding-failed"
+        },
+        {
+          "description": "The daemon is busy and the request was not queued.",
+          "type": "string",
+          "const": "daemon-busy"
+        },
+        {
+          "description": "The configuration failed validation.",
+          "type": "string",
+          "const": "config-invalid"
+        },
+        {
+          "description": "The configured credential backend is unavailable.",
+          "type": "string",
+          "const": "credential-backend-unavailable"
+        },
+        {
+          "description": "No Secure Core route satisfies the request.",
+          "type": "string",
+          "const": "secure-core-unavailable"
+        },
+        {
+          "description": "The requested protocol is unavailable.",
+          "type": "string",
+          "const": "protocol-unavailable"
+        },
+        {
+          "description": "The requested capability has no verified public upstream flow\n(human verification, organization SSO, guest mode, feedback):\nfail closed with a stable code and remediation, never an\nautomatic retry or an undocumented endpoint (ER-17).",
+          "type": "string",
+          "const": "upstream-capability-blocked"
+        },
+        {
+          "description": "The upstream presented an authentication challenge this daemon\ncannot continue — an unknown 2FA or verification shape (PRD §7).\nFail closed: no retry, no untrusted URL, no approximation.",
+          "type": "string",
+          "const": "unsupported-challenge"
+        },
+        {
+          "description": "The request requires explicit user confirmation before it may\nproceed — the FR-11 early manual catalog refresh now, the FR-7D\nraw-password-storage and FR-7EA none-store confirmations later.\n`details` carries the typed [`ConfirmationRequirement`]\nenvelope; a confirmed retry echoes its single-use token.",
+          "type": "string",
+          "const": "confirmation-required"
+        },
+        {
+          "description": "The request was refused by a local suppression deadline or an\nupstream rate limit; the carried eligibility time governs the\nnext attempt and no path may bypass it (ER-16).",
+          "type": "string",
+          "const": "rate-limited"
+        },
+        {
+          "description": "The writable credential store failed its health check: restart\npersistence is at risk and operations that require durable\nlogin must fail (ER-18).",
+          "type": "string",
+          "const": "credential-persistence-unhealthy"
+        },
+        {
+          "description": "An internal daemon error without a more specific code.",
+          "type": "string",
+          "const": "internal"
+        }
+      ]
+    },
+    "SelectedServer": {
+      "description": "The winning server (FR-23T; FR-23D's both-ends rule for Secure Core\nrides `entry_country`/`exit_country`).",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "The city, when exposed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry_country": {
+          "description": "The route's entry country (equals the exit outside Secure\nCore).",
+          "type": "string"
+        },
+        "exit_country": {
+          "description": "The exit country — the canonical selector.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The logical server ID.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The display name (`UK#42`, `CH-SE#1`, ...).",
+          "type": "string"
+        },
+        "signals": {
+          "description": "The signals that ranked it.",
+          "$ref": "#/$defs/WinnerSignals"
+        },
+        "tier": {
+          "description": "The minimum plan tier (0 free .. 3 PM).",
+          "type": "integer",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "entry_country",
+        "exit_country",
+        "tier",
+        "signals"
+      ]
+    },
+    "ServerEntry": {
+      "description": "One logical server row.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "The city, when exposed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry_country": {
+          "description": "The route's entry country (equals the exit outside Secure Core).",
+          "type": "string"
+        },
+        "exit_country": {
+          "description": "The exit country — the canonical location.",
+          "type": "string"
+        },
+        "features": {
+          "description": "The catalog feature bits.",
+          "$ref": "#/$defs/ServerFeatureFlags"
+        },
+        "id": {
+          "description": "The logical server ID.",
+          "type": "string"
+        },
+        "load": {
+          "description": "The published load percentage, when exposed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "locked": {
+          "description": "Why the account cannot use it, when it cannot. Absent both when\nthe server is usable and when the entitlement is unknown (see\n[`ServerCatalogPage::entitlement_known`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServerLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "The display name (`UK#42`, `CH-SE#1`, ...).",
+          "type": "string"
+        },
+        "state": {
+          "description": "The state or region, when exposed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "The availability.",
+          "$ref": "#/$defs/ServerStatus"
+        },
+        "tier": {
+          "description": "The minimum plan tier (0 free .. 3 PM).",
+          "type": "integer",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "entry_country",
+        "exit_country",
+        "tier",
+        "features",
+        "status"
+      ]
+    },
+    "ServerFeatureFlags": {
+      "description": "The catalog-exposed feature bits of one server.",
+      "type": "object",
+      "properties": {
+        "ipv6": {
+          "description": "IPv6-capable.",
+          "type": "boolean"
+        },
+        "p2p": {
+          "description": "P2P-friendly.",
+          "type": "boolean"
+        },
+        "restricted": {
+          "description": "Restricted (the catalog's restricted bit).",
+          "type": "boolean"
+        },
+        "secure_core": {
+          "description": "Secure Core (the routed shape or the catalog bit).",
+          "type": "boolean"
+        },
+        "streaming": {
+          "description": "Streaming-capable.",
+          "type": "boolean"
+        },
+        "tor": {
+          "description": "Tor over VPN.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "secure_core",
+        "tor",
+        "p2p",
+        "streaming",
+        "ipv6",
+        "restricted"
+      ]
+    },
+    "ServerLock": {
+      "description": "Why the account cannot connect to a listed server (FR-23S). A locked\nserver stays listed (FR-127M); the lock explains it.",
+      "oneOf": [
+        {
+          "description": "The server's tier is above the account's plan tier.",
+          "type": "string",
+          "const": "account-tier"
+        },
+        {
+          "description": "The server is a plan-gated feature (Secure Core, P2P, Tor) the\nplan does not include.",
+          "type": "string",
+          "const": "plan-feature"
+        }
+      ]
+    },
+    "ServerStatus": {
+      "description": "A server's availability as the catalog reports it.",
+      "oneOf": [
+        {
+          "description": "Online with at least one online physical server.",
+          "type": "string",
+          "const": "online"
+        },
+        {
+          "description": "Reported offline, or every physical server is down (the\nofficial clients' \"under maintenance\").",
+          "type": "string",
+          "const": "maintenance"
+        },
+        {
+          "description": "The catalog carries no status (never treated as online).",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "WeightedBreakdownWire": {
+      "description": "The per-term decomposition of a balanced ranking (FR-16's formula,\nwire form; lower is better).",
+      "type": "object",
+      "properties": {
+        "feature_match_term": {
+          "description": "`feature_weight × (1 − match_ratio)`.",
+          "type": "number",
+          "format": "float"
+        },
+        "history_term": {
+          "description": "Zero until connection statistics exist (post-M4).",
+          "type": "number",
+          "format": "float"
+        },
+        "latency_term": {
+          "description": "`latency_weight × normalized_latency`.",
+          "type": "number",
+          "format": "float"
+        },
+        "load_term": {
+          "description": "`load_weight × normalized_load`.",
+          "type": "number",
+          "format": "float"
+        },
+        "stability_term": {
+          "description": "Zero until connection statistics exist (post-M4).",
+          "type": "number",
+          "format": "float"
+        },
+        "total": {
+          "description": "The weighted sum (lower is better).",
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "load_term",
+        "latency_term",
+        "stability_term",
+        "feature_match_term",
+        "history_term",
+        "total"
+      ]
+    },
+    "WinnerSignals": {
+      "description": "The scoring signals behind the winning candidate (FR-23T/FR-14:\nstatus must identify the policy AND the signal provenance).",
+      "type": "object",
+      "properties": {
+        "latency_ms": {
+          "description": "The latency observation, when one served the ranking\n(milliseconds).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "load": {
+          "description": "The Proton-exposed load percentage, when present.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128
+        },
+        "proton_score": {
+          "description": "The catalog's opaque Proton score, when exposed.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "provenance": {
+          "description": "The signal provenance: `catalog-only` (Proton-exposed catalog\nfields alone), `probe-observed` (plus the bounded on-demand\nprober's latency), or `weighted-breakdown` (the balanced\ndecomposition).",
+          "type": "string"
+        },
+        "weighted": {
+          "description": "The balanced decomposition, when the balanced policy ranked the\nwinner.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WeightedBreakdownWire"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "provenance"
+      ]
+    }
+  }
+}

@@ -399,6 +399,10 @@ pub struct Constraints {
     pub optional_features: Vec<FeatureConstraint>,
     /// Required protocol (FR-23P's protocol-compatibility stage).
     pub required_protocol: Option<ProtocolConstraint>,
+    /// The highest acceptable published load (FR-127RA's `--max-load`).
+    /// A server with no published load is eliminated while this is set
+    /// (fail-closed: an unknown load is never assumed low).
+    pub max_load: Option<u8>,
 }
 
 /// The full selection request: what the user asked for.
@@ -496,6 +500,9 @@ pub enum FilterStage {
     RequiredFeatures,
     /// No online physical exposes the required protocol.
     ProtocolCompatibility,
+    /// The published load is above the requested maximum, or no load is
+    /// published while a maximum is set (FR-127RA).
+    LoadAboveMax,
     /// Policy stage: no Proton-exposed load under a load-weighted
     /// ranking (never approximated).
     LoadNotExposed,
@@ -538,6 +545,7 @@ impl FilterStage {
         (FilterStage::ExcludedServer, "excluded-server"),
         (FilterStage::RequiredFeatures, "required-features"),
         (FilterStage::ProtocolCompatibility, "protocol-compatibility"),
+        (FilterStage::LoadAboveMax, "load-above-max"),
         (FilterStage::LoadNotExposed, "load-not-exposed"),
         (FilterStage::NoLatencyObservation, "no-latency-observation"),
     ];
@@ -1167,6 +1175,19 @@ fn protocol_stage(server: &LogicalServer, constraints: &Constraints) -> Option<F
         .then_some(FilterStage::ProtocolCompatibility)
 }
 
+/// The max-load stage (FR-127RA): with a maximum set, a server passes
+/// only with a published load at or under it. No published load (or a
+/// malformed negative one) eliminates: an unknown load is never assumed
+/// to be low.
+fn max_load_stage(server: &LogicalServer, constraints: &Constraints) -> Option<FilterStage> {
+    let max = constraints.max_load?;
+    let within = server
+        .load
+        .and_then(|load| u8::try_from(load).ok())
+        .is_some_and(|load| load <= max);
+    (!within).then_some(FilterStage::LoadAboveMax)
+}
+
 /// The Secure Core routing exclusions (FR-23C): the dedicated lists
 /// remove routes THROUGH an entry country / ENDING in an exit country.
 /// Only the routed target may carry them (validated up front), so this
@@ -1204,6 +1225,7 @@ fn eliminating_stage(
         .or_else(|| secure_core_exclusion_stage(server, &request.constraints))
         .or_else(|| required_features_stage(server, &request.constraints, context))
         .or_else(|| protocol_stage(server, &request.constraints))
+        .or_else(|| max_load_stage(server, &request.constraints))
 }
 
 /// Whether port forwarding appears in the required or optional set
@@ -2565,6 +2587,46 @@ mod tests {
             panic!("balanced carries the breakdown");
         };
         assert_eq!(weighted.feature_match_term, 1.0);
+    }
+
+    #[test]
+    fn max_load_eliminates_loaded_and_unknown_load_servers() {
+        // FR-127RA: `--max-load` is a hard filter; a server with no
+        // published load cannot prove it is under the cap (fail-closed).
+        let catalog = build_catalog(&[
+            Spec {
+                load: Some(30),
+                ..Spec::new("GB#1", "GB")
+            },
+            Spec {
+                load: Some(60),
+                ..Spec::new("GB#2", "GB")
+            },
+            Spec {
+                load: Some(61),
+                ..Spec::new("GB#3", "GB")
+            },
+            Spec {
+                load: None,
+                ..Spec::new("GB#4", "GB")
+            },
+        ]);
+        let mut request = official(Target::Fastest);
+        request.constraints.max_load = Some(60);
+        let (survivors, report) =
+            filter_candidates(&catalog, &request, &SelectionContext::default()).unwrap();
+        assert_eq!(names(&survivors), ["GB#1", "GB#2"]);
+        assert_eq!(stage_count(&report, FilterStage::LoadAboveMax), 2);
+        // Unset, nothing is charged to the stage.
+        let (survivors, report) = filter_candidates(
+            &catalog,
+            &official(Target::Fastest),
+            &SelectionContext::default(),
+        )
+        .unwrap();
+        assert_eq!(survivors.len(), 4);
+        assert_eq!(stage_count(&report, FilterStage::LoadAboveMax), 0);
+        assert_eq!(FilterStage::LoadAboveMax.to_string(), "load-above-max");
     }
 
     #[test]

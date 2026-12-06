@@ -8,10 +8,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use veilport_frontend_api::{ClientInfo, ClientSurface};
 
-use crate::server::{IpcServer, RequestHandler};
+use crate::server::{IpcServer, RequestHandler, ServeBudgets};
 
 /// A daemon-side server serving `handler` until dropped.
 pub struct TestServer {
@@ -26,11 +27,40 @@ impl TestServer {
         socket_name: &str,
         handler: Arc<H>,
     ) -> std::io::Result<Self> {
+        Self::start_with_budgets(dir, socket_name, handler, ServeBudgets::default())
+    }
+
+    /// [`TestServer::start`] with the per-session idle ceiling shrunk
+    /// to `idle_timeout` (production keeps minutes), so a client's
+    /// keepalive can be exercised inside a test's time budget.
+    pub fn start_with_idle_timeout<H: RequestHandler + 'static>(
+        dir: &Path,
+        socket_name: &str,
+        handler: Arc<H>,
+        idle_timeout: Duration,
+    ) -> std::io::Result<Self> {
+        Self::start_with_budgets(
+            dir,
+            socket_name,
+            handler,
+            ServeBudgets {
+                idle_timeout,
+                ..ServeBudgets::default()
+            },
+        )
+    }
+
+    fn start_with_budgets<H: RequestHandler + 'static>(
+        dir: &Path,
+        socket_name: &str,
+        handler: Arc<H>,
+        budgets: ServeBudgets,
+    ) -> std::io::Result<Self> {
         let server = IpcServer::bind(dir, socket_name)?;
         let path = server.socket_path().to_owned();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
-        std::thread::spawn(move || server.serve(handler, stop_flag));
+        std::thread::spawn(move || server.serve_with(handler, stop_flag, budgets));
         Ok(Self { path, stop })
     }
 

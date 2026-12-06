@@ -7819,8 +7819,10 @@ dependencies = [
 name = "veilport-client"
 version = "0.1.0"
 dependencies = [
+ "futures-core",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "veilport-frontend-api",
  "veilport-ipc",
 ]
@@ -7859,7 +7861,9 @@ dependencies = [
  "nix 0.32.0",
  "proton-boringtun",
  "rtnetlink",
+ "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

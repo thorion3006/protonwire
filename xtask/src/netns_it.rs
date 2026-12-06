@@ -52,6 +52,10 @@ const GATED_TARGETS: &[(&str, &str)] = &[
     // M6 S4 (IT-33): a mid-session feature change rides the T-20 epoch
     // on a live lane connection (no handshake needed, unlike IT-32).
     ("veilport-daemon", "it_features"),
+    // Redesign slice 4: status reports the live connection (the
+    // selected server, start time, kill switch) and redacts it for
+    // other users, on the same unreachable-peer rig as IT-33.
+    ("veilport-daemon", "it_connection_info"),
     // ("veilport-daemon", "it_composition"), — M6 1b: WRITTEN but
     // PARKED (the mocked peer vs protun v3.0.5's connection probe:
     // ICMP echo implemented; the simultaneous-open retry exchange

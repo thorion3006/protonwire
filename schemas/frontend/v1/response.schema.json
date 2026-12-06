@@ -257,6 +257,408 @@
         }
       ]
     },
+    "CatalogRevision": {
+      "description": "The cached catalog revision a listing was read from.",
+      "type": "object",
+      "properties": {
+        "etag": {
+          "description": "The revision's `ETag`, when the upstream sent one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fetched_unix": {
+          "description": "When the revision was fetched (Unix seconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "fetched_unix"
+      ]
+    },
+    "ConnectTarget": {
+      "description": "The connection target grammar (PRD 9.2). The daemon validates and resolves\nit; clients only construct it.",
+      "oneOf": [
+        {
+          "description": "`veilport connect fastest`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fastest"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "`veilport connect random`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "random"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "`connect country <ISO-3166-1-alpha-2>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "country"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "country": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "country"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect state <STATE_OR_REGION>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "state"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "state_or_region": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state_or_region"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect city <CITY_NAME>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "city"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect server <SERVER_NAME>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "server"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "server": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "server"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect p2p` / `connect tor`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "special"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "class": {
+                  "$ref": "#/$defs/SpecialClass"
+                }
+              },
+              "required": [
+                "class"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect gateway <GATEWAY_NAME>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "gateway"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "gateway": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "gateway"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect secure-core` with optional entry/exit country constraints.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "secure-core"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "entry_country": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "exit_country": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect group <namespaced-group-id>` (for example `proton:fastest-country`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "group"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "group_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group_id"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect profile <PROFILE_NAME>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "profile"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "profile": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "profile"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
+      ]
+    },
+    "ConnectedServer": {
+      "description": "The server an active connection was opened to: the selection\nwinner recorded when the lane accepted the connect.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "The city, when the catalog exposes one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry_country": {
+          "description": "The route's entry country (equals the exit outside Secure Core).",
+          "type": "string"
+        },
+        "exit_country": {
+          "description": "The exit country.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The logical server ID.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The display name (`UK#42`, `CH-SE#1`, ...).",
+          "type": "string"
+        },
+        "tier": {
+          "description": "The minimum plan tier (0 free .. 3 PM).",
+          "type": "integer",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "entry_country",
+        "exit_country",
+        "tier"
+      ]
+    },
+    "ConnectionInfo": {
+      "description": "The active connection's details (FR-127M). Every field the daemon\ncannot fill truthfully yet is absent, never guessed.",
+      "type": "object",
+      "properties": {
+        "connected_since_unix": {
+          "description": "When the connection last reached the connected state (Unix\nseconds); absent while it is not connected. An engine-internal\nreconnect restarts it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "entry_ip": {
+          "description": "The entry address in use; absent until the engine reports the\nselected peer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_ips": {
+          "description": "The server's exit addresses, when the LocalAgent reported them;\nempty when unknown.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "port": {
+          "description": "The port in use, once a peer is selected.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "protocol": {
+          "description": "The transport in use, once a peer is selected.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SelectionProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server": {
+          "description": "The server the connection was opened to.",
+          "$ref": "#/$defs/ConnectedServer"
+        },
+        "started_unix": {
+          "description": "When the lane accepted the connect (Unix seconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stats": {
+          "description": "The newest traffic counters; absent until the engine reports a\nsample.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrafficStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "server",
+        "started_unix"
+      ]
+    },
     "CredentialSourceStatus": {
       "description": "The resolved credential input source (S5a's two arms).",
       "oneOf": [
@@ -389,6 +791,17 @@
             }
           ]
         },
+        "connection": {
+          "description": "The active connection's details (FR-127M's connection card:\nserver and location, entry and exit IPs, protocol, connected-for\ntime, traffic). Present only while a connection exists, and only\nto the connection owner and root: addresses and traffic counters\nare sensitive connection data (SEC-21). The same additive-optional\nrule as `features`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "daemon_version": {
           "description": "Daemon build version.",
           "type": "string"
@@ -409,6 +822,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ForwardedPortState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kill_switch": {
+          "description": "The host's kill-switch posture and whether a switch is installed\nright now. A host fact with no user data, so every peer sees it.\nIt sits beside `connection`, not inside it: a `permanent` switch\nstays engaged after the connection ends. Absent when the daemon\nhas no connection lane (the same additive-optional rule).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KillSwitchState"
             },
             {
               "type": "null"
@@ -444,6 +868,39 @@
         "daemon_version",
         "vpn_state",
         "network_integration"
+      ]
+    },
+    "FeatureDefaults": {
+      "description": "The connection-feature defaults.",
+      "type": "object",
+      "properties": {
+        "kill_switch": {
+          "description": "The kill switch (host-wide, so always locked for users).",
+          "$ref": "#/$defs/Setting4"
+        },
+        "nat": {
+          "description": "The NAT mode.",
+          "$ref": "#/$defs/Setting2"
+        },
+        "netshield": {
+          "description": "The NetShield level.",
+          "$ref": "#/$defs/Setting"
+        },
+        "port_forwarding": {
+          "description": "Port forwarding.",
+          "$ref": "#/$defs/Setting3"
+        },
+        "vpn_accelerator": {
+          "description": "VPN Accelerator.",
+          "$ref": "#/$defs/Setting3"
+        }
+      },
+      "required": [
+        "netshield",
+        "nat",
+        "vpn_accelerator",
+        "port_forwarding",
+        "kill_switch"
       ]
     },
     "FeatureSetting": {
@@ -840,6 +1297,44 @@
         "stages"
       ]
     },
+    "KillSwitchMode": {
+      "description": "A kill-switch mode, in the config section's vocabulary.",
+      "oneOf": [
+        {
+          "description": "No kill switch.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Armed per connection; removed on teardown.",
+          "type": "string",
+          "const": "on"
+        },
+        {
+          "description": "Armed per connection and kept through every teardown until an\nexplicit authorized disable (FR-63).",
+          "type": "string",
+          "const": "permanent"
+        }
+      ]
+    },
+    "KillSwitchState": {
+      "description": "The host's kill switch: its configured mode and whether a switch of\nthe daemon's is installed right now (blocking non-tunnel traffic).",
+      "type": "object",
+      "properties": {
+        "engaged": {
+          "description": "Whether a switch is installed now.",
+          "type": "boolean"
+        },
+        "mode": {
+          "description": "The configured mode (host-wide).",
+          "$ref": "#/$defs/KillSwitchMode"
+        }
+      },
+      "required": [
+        "mode",
+        "engaged"
+      ]
+    },
     "LoginBlockedReason": {
       "description": "Stable reasons a login flow stops without a session (ER-17; the\nstrings are recorded in `docs/official-parity.yaml`).",
       "oneOf": [
@@ -969,6 +1464,21 @@
         }
       ]
     },
+    "NatMode": {
+      "description": "The NAT mode (PRD 9.3's `--nat strict|moderate`).",
+      "oneOf": [
+        {
+          "description": "Strict (symmetric) NAT.",
+          "type": "string",
+          "const": "strict"
+        },
+        {
+          "description": "Moderate NAT; incompatible with port forwarding (T-18).",
+          "type": "string",
+          "const": "moderate"
+        }
+      ]
+    },
     "NetshieldLevel": {
       "description": "A NetShield filtering level (the wire mirror of the engine's\nenum, in the config section's vocabulary).",
       "oneOf": [
@@ -1016,6 +1526,21 @@
           "description": "Cooperate with systemd-networkd.",
           "type": "string",
           "const": "networkd"
+        }
+      ]
+    },
+    "OutputPreference": {
+      "description": "The output format a CLI uses by default.",
+      "oneOf": [
+        {
+          "description": "Human-readable output.",
+          "type": "string",
+          "const": "human"
+        },
+        {
+          "description": "JSON output.",
+          "type": "string",
+          "const": "json"
         }
       ]
     },
@@ -1087,6 +1612,50 @@
       "required": [
         "country",
         "source"
+      ]
+    },
+    "PresentationSettings": {
+      "description": "Presentation defaults.",
+      "type": "object",
+      "properties": {
+        "default_output": {
+          "description": "The default CLI output format; absent when neither the user nor\nthe system set one (the client's own default applies).",
+          "$ref": "#/$defs/Setting5"
+        }
+      },
+      "required": [
+        "default_output"
+      ]
+    },
+    "RecentEntry": {
+      "description": "One recently used connection target: a connect becomes a recent only\nonce its connection first reaches Connected (a connect that never\nconnected is not offered as \"last used\").",
+      "type": "object",
+      "properties": {
+        "at_unix": {
+          "description": "When the connection first reached Connected (Unix seconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "server": {
+          "description": "The server that target resolved to last time.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectedServer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "description": "The target as the user asked for it (connecting to it again\nre-runs selection).",
+          "$ref": "#/$defs/ConnectTarget"
+        }
+      },
+      "required": [
+        "target",
+        "at_unix"
       ]
     },
     "RequestResult": {
@@ -1387,6 +1956,84 @@
             "result",
             "data"
           ]
+        },
+        {
+          "description": "Reply to [`Request::ListServers`]: one page of the listing.\nBoxed for the same reason as [`RequestResult::Selected`].",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "page": {
+                  "description": "The page.",
+                  "$ref": "#/$defs/ServerCatalogPage"
+                }
+              },
+              "required": [
+                "page"
+              ]
+            },
+            "result": {
+              "type": "string",
+              "const": "server-page"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ]
+        },
+        {
+          "description": "Reply to [`Request::GetSettings`] and [`Request::SetSettings`]:\nthe user's settings after the request.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "settings": {
+                  "description": "The settings.",
+                  "$ref": "#/$defs/UserSettings"
+                }
+              },
+              "required": [
+                "settings"
+              ]
+            },
+            "result": {
+              "type": "string",
+              "const": "settings"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ]
+        },
+        {
+          "description": "Reply to [`Request::ListRecents`], [`Request::Pin`] and\n[`Request::Unpin`]: the user's lists after the request.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "lists": {
+                  "description": "The lists.",
+                  "$ref": "#/$defs/UserLists"
+                }
+              },
+              "required": [
+                "lists"
+              ]
+            },
+            "result": {
+              "type": "string",
+              "const": "user-lists"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ]
         }
       ]
     },
@@ -1643,6 +2290,26 @@
         }
       }
     },
+    "SelectionProtocol": {
+      "description": "A required protocol as a selection constraint (§9.4's vocabulary;\nFR-23P's protocol-compatibility stage). `smart` is deliberately\nabsent — smart-protocol resolution is the connection plane's (M4).",
+      "oneOf": [
+        {
+          "description": "WireGuard over UDP.",
+          "type": "string",
+          "const": "wireguard-udp"
+        },
+        {
+          "description": "WireGuard over TCP.",
+          "type": "string",
+          "const": "wireguard-tcp"
+        },
+        {
+          "description": "TLS-based Stealth.",
+          "type": "string",
+          "const": "stealth"
+        }
+      ]
+    },
     "SelectionResult": {
       "description": "The full selection result — FR-23T's field set, end to end.",
       "type": "object",
@@ -1707,6 +2374,230 @@
         "winner",
         "requested_features",
         "feature_difference"
+      ]
+    },
+    "ServerCatalogPage": {
+      "description": "One page of a server listing. The rows of every page, in order, are\nthe whole filtered listing; a page from a different revision means\nthe catalog changed mid-read and the reader starts again.",
+      "type": "object",
+      "properties": {
+        "entitlement_known": {
+          "description": "Whether an entitlement snapshot marked the locks. `false` means\nno row carries a lock because the plan is not known, not because\nevery server is usable.",
+          "type": "boolean"
+        },
+        "fastest": {
+          "description": "The server core selection picks as fastest under the same\nfilters (FR-127RA), on the first page when it was asked for.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SelectedServer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fastest_refusal": {
+          "description": "Why there is no fastest pick when one was asked for (the\nrefusal `select` would give: no catalog, no eligible server, a\nmissing entitlement, ...). The pick is best-effort: the rows are\nserved either way.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RpcError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_offset": {
+          "description": "Where the next page starts; absent on the last page.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "revision": {
+          "description": "The revision the rows come from; absent when nothing is cached.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogRevision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "description": "This page's rows, sorted by exit country, city, load (unknown\nlast) and name.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServerEntry"
+          }
+        },
+        "total_rows": {
+          "description": "How many rows the whole filtered listing has.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "entitlement_known",
+        "rows",
+        "total_rows"
+      ]
+    },
+    "ServerEntry": {
+      "description": "One logical server row.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "The city, when exposed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry_country": {
+          "description": "The route's entry country (equals the exit outside Secure Core).",
+          "type": "string"
+        },
+        "exit_country": {
+          "description": "The exit country — the canonical location.",
+          "type": "string"
+        },
+        "features": {
+          "description": "The catalog feature bits.",
+          "$ref": "#/$defs/ServerFeatureFlags"
+        },
+        "id": {
+          "description": "The logical server ID.",
+          "type": "string"
+        },
+        "load": {
+          "description": "The published load percentage, when exposed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "locked": {
+          "description": "Why the account cannot use it, when it cannot. Absent both when\nthe server is usable and when the entitlement is unknown (see\n[`ServerCatalogPage::entitlement_known`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServerLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "The display name (`UK#42`, `CH-SE#1`, ...).",
+          "type": "string"
+        },
+        "state": {
+          "description": "The state or region, when exposed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "The availability.",
+          "$ref": "#/$defs/ServerStatus"
+        },
+        "tier": {
+          "description": "The minimum plan tier (0 free .. 3 PM).",
+          "type": "integer",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "entry_country",
+        "exit_country",
+        "tier",
+        "features",
+        "status"
+      ]
+    },
+    "ServerFeatureFlags": {
+      "description": "The catalog-exposed feature bits of one server.",
+      "type": "object",
+      "properties": {
+        "ipv6": {
+          "description": "IPv6-capable.",
+          "type": "boolean"
+        },
+        "p2p": {
+          "description": "P2P-friendly.",
+          "type": "boolean"
+        },
+        "restricted": {
+          "description": "Restricted (the catalog's restricted bit).",
+          "type": "boolean"
+        },
+        "secure_core": {
+          "description": "Secure Core (the routed shape or the catalog bit).",
+          "type": "boolean"
+        },
+        "streaming": {
+          "description": "Streaming-capable.",
+          "type": "boolean"
+        },
+        "tor": {
+          "description": "Tor over VPN.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "secure_core",
+        "tor",
+        "p2p",
+        "streaming",
+        "ipv6",
+        "restricted"
+      ]
+    },
+    "ServerLock": {
+      "description": "Why the account cannot connect to a listed server (FR-23S). A locked\nserver stays listed (FR-127M); the lock explains it.",
+      "oneOf": [
+        {
+          "description": "The server's tier is above the account's plan tier.",
+          "type": "string",
+          "const": "account-tier"
+        },
+        {
+          "description": "The server is a plan-gated feature (Secure Core, P2P, Tor) the\nplan does not include.",
+          "type": "string",
+          "const": "plan-feature"
+        }
+      ]
+    },
+    "ServerStatus": {
+      "description": "A server's availability as the catalog reports it.",
+      "oneOf": [
+        {
+          "description": "Online with at least one online physical server.",
+          "type": "string",
+          "const": "online"
+        },
+        {
+          "description": "Reported offline, or every physical server is down (the\nofficial clients' \"under maintenance\").",
+          "type": "string",
+          "const": "maintenance"
+        },
+        {
+          "description": "The catalog carries no status (never treated as online).",
+          "type": "string",
+          "const": "unknown"
+        }
       ]
     },
     "ServersRefreshOutcome": {
@@ -1861,6 +2752,209 @@
         }
       ]
     },
+    "Setting": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "$ref": "#/$defs/NetshieldLevel"
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetshieldLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effective"
+      ]
+    },
+    "Setting2": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "$ref": "#/$defs/NatMode"
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NatMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effective"
+      ]
+    },
+    "Setting3": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "type": "boolean"
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "effective"
+      ]
+    },
+    "Setting4": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "$ref": "#/$defs/KillSwitchMode"
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KillSwitchMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effective"
+      ]
+    },
+    "Setting5": {
+      "description": "One setting: what applies, what the user chose, and whether policy\nlocks it.",
+      "type": "object",
+      "properties": {
+        "effective": {
+          "description": "The value that applies to this user's next connection.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPreference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "locked": {
+          "description": "Why the user cannot change it, when they cannot.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "description": "The user's own value; absent when the system default applies.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPreference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SettingLock": {
+      "description": "Why a setting cannot be changed by the user.",
+      "oneOf": [
+        {
+          "description": "The administrator pinned a floor no user can lower (the\npermanent kill switch).",
+          "type": "string",
+          "const": "administrator-floor"
+        },
+        {
+          "description": "The administrator turned off a feature that exposes the host,\nand no user can turn it on (port forwarding opens an inbound\nport on the tunnel every user shares). Turning it off stays\nallowed.",
+          "type": "string",
+          "const": "administrator-ceiling"
+        },
+        {
+          "description": "The setting is host-wide: only the administrator's system\nconfiguration sets it.",
+          "type": "string",
+          "const": "system-scope"
+        }
+      ]
+    },
+    "SpecialClass": {
+      "description": "Special server classes addressed without a name (PRD 9.2).",
+      "type": "string",
+      "enum": [
+        "p2p",
+        "tor"
+      ]
+    },
     "StageReport": {
       "description": "One hard-filter stage's accounting (FR-22's structured report, wire\nform; stages with zero eliminations are omitted).",
       "type": "object",
@@ -1879,6 +2973,92 @@
       "required": [
         "stage",
         "eliminated"
+      ]
+    },
+    "TrafficStats": {
+      "description": "WireGuard traffic counters for the active connection, as the engine\nlast reported them. Only as fresh as the engine's newest sample.",
+      "type": "object",
+      "properties": {
+        "last_handshake_age_secs": {
+          "description": "Seconds since the last WireGuard handshake.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "loss_ratio": {
+          "description": "The engine's estimated loss ratio (0.0 to 1.0); absent when the\nengine's estimate is not a number (JSON has no NaN).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "rtt_ms": {
+          "description": "The engine's estimated round-trip time (milliseconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rx_bytes": {
+          "description": "Bytes received through the tunnel.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tx_bytes": {
+          "description": "Bytes sent through the tunnel.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "rx_bytes",
+        "tx_bytes",
+        "last_handshake_age_secs",
+        "rtt_ms"
+      ]
+    },
+    "UserLists": {
+      "description": "The requesting user's recent and pinned targets.",
+      "type": "object",
+      "properties": {
+        "pinned": {
+          "description": "Pinned targets in the order they were pinned, at most\n[`PINS_MAX`].",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConnectTarget"
+          }
+        },
+        "recents": {
+          "description": "Recent targets, newest first, one entry per target, at most\n[`RECENTS_MAX`].",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecentEntry"
+          }
+        }
+      },
+      "required": [
+        "recents",
+        "pinned"
+      ]
+    },
+    "UserSettings": {
+      "description": "The requesting user's persistent defaults.",
+      "type": "object",
+      "properties": {
+        "features": {
+          "description": "Connection-feature defaults.",
+          "$ref": "#/$defs/FeatureDefaults"
+        },
+        "presentation": {
+          "description": "Presentation defaults.",
+          "$ref": "#/$defs/PresentationSettings"
+        }
+      },
+      "required": [
+        "features",
+        "presentation"
       ]
     },
     "VpnState": {

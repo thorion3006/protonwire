@@ -115,6 +115,124 @@ pub struct DaemonState {
     /// a fact about their account (the same additive-optional rule).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_wait: Option<AgentWaitState>,
+    /// The active connection's details (FR-127M's connection card:
+    /// server and location, entry and exit IPs, protocol, connected-for
+    /// time, traffic). Present only while a connection exists, and only
+    /// to the connection owner and root: addresses and traffic counters
+    /// are sensitive connection data (SEC-21). The same additive-optional
+    /// rule as `features`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<Box<ConnectionInfo>>,
+    /// The host's kill-switch posture and whether a switch is installed
+    /// right now. A host fact with no user data, so every peer sees it.
+    /// It sits beside `connection`, not inside it: a `permanent` switch
+    /// stays engaged after the connection ends. Absent when the daemon
+    /// has no connection lane (the same additive-optional rule).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kill_switch: Option<KillSwitchState>,
+}
+
+/// The server an active connection was opened to: the selection
+/// winner recorded when the lane accepted the connect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectedServer {
+    /// The logical server ID.
+    pub id: String,
+    /// The display name (`UK#42`, `CH-SE#1`, ...).
+    pub name: String,
+    /// The route's entry country (equals the exit outside Secure Core).
+    pub entry_country: String,
+    /// The exit country.
+    pub exit_country: String,
+    /// The city, when the catalog exposes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    /// The minimum plan tier (0 free .. 3 PM).
+    pub tier: i8,
+}
+
+/// WireGuard traffic counters for the active connection, as the engine
+/// last reported them. Only as fresh as the engine's newest sample.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TrafficStats {
+    /// Bytes received through the tunnel.
+    pub rx_bytes: u64,
+    /// Bytes sent through the tunnel.
+    pub tx_bytes: u64,
+    /// Seconds since the last WireGuard handshake.
+    pub last_handshake_age_secs: u64,
+    /// The engine's estimated round-trip time (milliseconds).
+    pub rtt_ms: u64,
+    /// The engine's estimated loss ratio (0.0 to 1.0); absent when the
+    /// engine's estimate is not a number (JSON has no NaN).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss_ratio: Option<f32>,
+}
+
+/// The active connection's details (FR-127M). Every field the daemon
+/// cannot fill truthfully yet is absent, never guessed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionInfo {
+    /// The server the connection was opened to.
+    pub server: ConnectedServer,
+    /// The entry address in use; absent until the engine reports the
+    /// selected peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_ip: Option<String>,
+    /// The server's exit addresses, when the LocalAgent reported them;
+    /// empty when unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_ips: Vec<String>,
+    /// The transport in use, once a peer is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<crate::proto::SelectionProtocol>,
+    /// The port in use, once a peer is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// When the lane accepted the connect (Unix seconds).
+    pub started_unix: u64,
+    /// When the connection last reached the connected state (Unix
+    /// seconds); absent while it is not connected. An engine-internal
+    /// reconnect restarts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_since_unix: Option<u64>,
+    /// The newest traffic counters; absent until the engine reports a
+    /// sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<TrafficStats>,
+}
+
+/// A kill-switch mode, in the config section's vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum KillSwitchMode {
+    /// No kill switch.
+    Off,
+    /// Armed per connection; removed on teardown.
+    On,
+    /// Armed per connection and kept through every teardown until an
+    /// explicit authorized disable (FR-63).
+    Permanent,
+}
+
+impl std::fmt::Display for KillSwitchMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Permanent => "permanent",
+        })
+    }
+}
+
+/// The host's kill switch: its configured mode and whether a switch of
+/// the daemon's is installed right now (blocking non-tunnel traffic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KillSwitchState {
+    /// The configured mode (host-wide).
+    pub mode: KillSwitchMode,
+    /// Whether a switch is installed now.
+    pub engaged: bool,
 }
 
 /// Why the LocalAgent session is waiting (FR-7M).
@@ -330,6 +448,8 @@ mod tests {
         let state = DaemonState {
             forwarded_port: None,
             agent_wait: None,
+            connection: None,
+            kill_switch: None,
             protocol_version: PROTOCOL_VERSION,
             daemon_version: "0.1.0".into(),
             vpn_state: VpnState::Disconnected,
@@ -396,6 +516,95 @@ mod tests {
         }
     }
 
+    fn connected_state() -> DaemonState {
+        DaemonState {
+            protocol_version: PROTOCOL_VERSION,
+            daemon_version: "0.1.0".into(),
+            vpn_state: VpnState::Connected,
+            network_integration: NetworkIntegration::Auto,
+            active_owner_uid: Some(1000),
+            latest_event_seq: Some(9),
+            features: None,
+            forwarded_port: None,
+            agent_wait: None,
+            connection: Some(Box::new(ConnectionInfo {
+                server: ConnectedServer {
+                    id: "id-1".into(),
+                    name: "CH#1".into(),
+                    entry_country: "CH".into(),
+                    exit_country: "CH".into(),
+                    city: Some("Zurich".into()),
+                    tier: 2,
+                },
+                entry_ip: Some("192.0.2.1".into()),
+                exit_ips: vec!["198.51.100.7".into()],
+                protocol: Some(crate::proto::SelectionProtocol::WireguardUdp),
+                port: Some(51820),
+                started_unix: 1_771_000_000,
+                connected_since_unix: Some(1_771_000_002),
+                stats: Some(TrafficStats {
+                    rx_bytes: 1024,
+                    tx_bytes: 512,
+                    last_handshake_age_secs: 3,
+                    rtt_ms: 21,
+                    loss_ratio: Some(0.0),
+                }),
+            })),
+            kill_switch: Some(KillSwitchState {
+                mode: KillSwitchMode::Permanent,
+                engaged: true,
+            }),
+        }
+    }
+
+    /// Slice 4: the connection card and the kill switch are additive
+    /// optional fields — a full document round-trips with the wire
+    /// vocabulary pinned, and a legacy document without them parses
+    /// with both absent.
+    #[test]
+    fn connection_info_and_kill_switch_round_trip() {
+        let state = connected_state();
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["connection"]["server"]["name"], "CH#1");
+        assert_eq!(json["connection"]["protocol"], "wireguard-udp");
+        assert_eq!(json["connection"]["stats"]["rx_bytes"], 1024);
+        assert_eq!(json["kill_switch"]["mode"], "permanent");
+        assert_eq!(json["kill_switch"]["engaged"], true);
+        let back: DaemonState = serde_json::from_value(json).unwrap();
+        assert_eq!(back.connection, state.connection);
+        assert_eq!(back.kill_switch, state.kill_switch);
+
+        let legacy = serde_json::json!({
+            "protocol_version": 1,
+            "daemon_version": "0.1.0",
+            "vpn_state": "disconnected",
+            "network_integration": "auto",
+        });
+        let back: DaemonState = serde_json::from_value(legacy).unwrap();
+        assert!(back.connection.is_none());
+        assert!(back.kill_switch.is_none());
+    }
+
+    /// Unknown facts stay off the wire: a connection with no peer yet,
+    /// no exit IPs and no stats serializes only what is known.
+    #[test]
+    fn an_early_connection_omits_what_is_not_known_yet() {
+        let mut state = connected_state();
+        let connection = state.connection.as_mut().unwrap();
+        connection.entry_ip = None;
+        connection.exit_ips.clear();
+        connection.protocol = None;
+        connection.port = None;
+        connection.connected_since_unix = None;
+        connection.stats = None;
+        let json = serde_json::to_value(&state).unwrap();
+        let connection = json["connection"].as_object().unwrap();
+        let mut keys: Vec<&str> = connection.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["server", "started_unix"]);
+        assert_eq!(KillSwitchMode::On.to_string(), "on");
+    }
+
     #[test]
     fn features_state_round_trips_with_no_refusals() {
         let state = DaemonState {
@@ -407,6 +616,8 @@ mod tests {
             latest_event_seq: None,
             forwarded_port: None,
             agent_wait: None,
+            connection: None,
+            kill_switch: None,
             features: Some(FeaturesState {
                 requested: AgentFeatures::default(),
                 applied: None,

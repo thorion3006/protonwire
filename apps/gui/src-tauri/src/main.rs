@@ -201,6 +201,8 @@ mod tests {
     /// The snapshot a serving test daemon hands out.
     fn test_state() -> DaemonState {
         DaemonState {
+            connection: None,
+            kill_switch: None,
             forwarded_port: None,
             agent_wait: None,
             protocol_version: PROTOCOL_VERSION,
