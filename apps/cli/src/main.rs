@@ -28,7 +28,7 @@ use veilport_client::{ClientError, VeilportClient};
 #[command(
     name = "veilport",
     version,
-    about = "Veilport — Proton VPN control plane for Linux"
+    about = "Veilport — unofficial Proton VPN client for Linux (not affiliated with Proton AG)"
 )]
 pub(crate) struct Cli {
     // The deprecated spellings in this help text go with the client
