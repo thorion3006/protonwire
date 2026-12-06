@@ -58,6 +58,11 @@ pub enum LaneRefusal {
     /// the lane frees when the join completes.
     #[error("a disconnect is in progress; retry")]
     Disconnecting,
+    /// The account session the connect was approved for (its
+    /// certificate) changed before the routes were installed (M6 S3);
+    /// retry.
+    #[error("the account session changed during the connect; retry")]
+    SessionChanged,
 }
 
 /// A failed connect: the typed refusal, the engine's own error, or
@@ -456,13 +461,18 @@ impl ConnectionLane {
     /// session when a fence is installed.
     fn engine_cache(
         &self,
+        approval: Option<&crate::certificate::Fence>,
     ) -> Box<dyn protonwire_protocol::protun::api::connection::PersistentCache> {
-        match &self.session_fence {
-            Some(certificates) => Box::new(crate::certificate::FencedCache::new(
+        match (approval, &self.session_fence) {
+            (Some(fence), _) => Box::new(crate::certificate::FencedCache::new(
+                Arc::clone(&self.facade),
+                fence.clone(),
+            )),
+            (None, Some(certificates)) => Box::new(crate::certificate::FencedCache::new(
                 Arc::clone(&self.facade),
                 certificates.fence(),
             )),
-            None => Box::new(SharedFacadeCache(Arc::clone(&self.facade))),
+            (None, None) => Box::new(SharedFacadeCache(Arc::clone(&self.facade))),
         }
     }
 
@@ -598,6 +608,21 @@ impl ConnectionLane {
         params: &TunnelParams,
         agent_settings: protonwire_protocol::engine::EngineAgentSettings,
     ) -> Result<(), LaneError> {
+        self.connect_approved(uid, params, agent_settings, None)
+    }
+
+    /// [`Self::connect_with_settings`] under a certificate APPROVAL (M6
+    /// S3): the fence of the account session whose certificate was
+    /// checked. The engine's cache is fenced to THAT session, and a
+    /// session change before the routes are installed refuses the
+    /// connect (the certificate it was approved for may be gone).
+    pub fn connect_approved(
+        &self,
+        uid: u32,
+        params: &TunnelParams,
+        agent_settings: protonwire_protocol::engine::EngineAgentSettings,
+        approval: Option<crate::certificate::Fence>,
+    ) -> Result<(), LaneError> {
         // M6 3b: the port-forwarding owner resolves HERE, before any
         // lane lock (an NSS lookup may block) — only when the request
         // asks the server for port forwarding (FR-90).
@@ -686,7 +711,7 @@ impl ConnectionLane {
             .and_then(|certificates| certificates.coordination());
         let connection = match self.engine.connect_coordinated(
             params,
-            self.engine_cache(),
+            self.engine_cache(approval.as_ref()),
             agent_settings,
             coordination,
         ) {
@@ -714,6 +739,18 @@ impl ConnectionLane {
         // carried the bypass mark — FR-32B's gate), then the session
         // arms and routes. A composition failure tears the engine
         // connection down — nothing half-armed survives.
+        // A stale approval never reaches the routes: the account
+        // session it checked changed (a logout or switch cleared its
+        // certificate) while the engine started.
+        if approval.as_ref().is_some_and(|fence| !fence.current()) {
+            connection.disconnect();
+            self.core.set_vpn_state(VpnState::Disconnected);
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reconnecting = false;
+            return Err(LaneRefusal::SessionChanged.into());
+        }
         let composed = match self.compose_net_session(&connection) {
             Ok(session) => session,
             Err(error) => {
