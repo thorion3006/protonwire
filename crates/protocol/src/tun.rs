@@ -40,6 +40,7 @@ use std::fs::File;
 use std::io;
 use std::net::IpAddr;
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
 
 use protun::api::connection::TunStreamInfo;
 use thiserror::Error;
@@ -228,6 +229,21 @@ fn tunsetiff(fd: RawFd, name: &CStr) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&raw[..end]).into_owned())
 }
 
+/// Opens the TUN control device NONBLOCKING (and close-on-exec):
+/// ProTUN drives the descriptor from a mio loop that reads until
+/// `WouldBlock`. A blocking descriptor parks that loop in `read()` once
+/// the queue drains — the WireGuard handshake replies, the timers and
+/// `Disconnect` then wait for the next host packet (the S3 live test:
+/// no handshake completed, and a disconnect after the routes reverted
+/// never returned). ProTUN's own sample opens it `O_RDWR | O_NONBLOCK`.
+fn open_device(path: &std::path::Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+}
+
 impl TunHandle {
     /// Validates `name` without touching the system.
     pub fn validate_name(name: &str) -> Result<(), TunError> {
@@ -251,11 +267,8 @@ impl TunHandle {
     /// — the netns harness grants it without real root).
     pub fn create(name: &str) -> Result<Self, TunError> {
         Self::validate_name(name)?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .open("/dev/net/tun")
-            .map_err(TunError::DeviceOpen)?;
+        let file =
+            open_device(std::path::Path::new("/dev/net/tun")).map_err(TunError::DeviceOpen)?;
         // validate_name guarantees no interior NUL and IFNAMSIZ-1
         // length, so the CString round-trip cannot fail.
         let c_name = CString::new(name).expect("validated name has no NUL");
@@ -344,6 +357,28 @@ impl Drop for TunHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The descriptor ProTUN gets is nonblocking (its mio loop reads
+    /// until WouldBlock) and close-on-exec. /dev/null stands in for
+    /// /dev/net/tun: the open flags are what is under test.
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_device_opens_nonblocking_and_cloexec() {
+        let file = open_device(std::path::Path::new("/dev/null")).expect("open /dev/null");
+        // SAFETY: F_GETFL / F_GETFD on a descriptor this test owns.
+        let (status, fd_flags) = unsafe {
+            (
+                libc::fcntl(file.as_raw_fd(), libc::F_GETFL),
+                libc::fcntl(file.as_raw_fd(), libc::F_GETFD),
+            )
+        };
+        assert!(
+            status & libc::O_NONBLOCK != 0,
+            "O_NONBLOCK missing: {status:#x}"
+        );
+        assert_eq!(status & libc::O_ACCMODE, libc::O_RDWR);
+        assert!(fd_flags & libc::FD_CLOEXEC != 0, "FD_CLOEXEC missing");
+    }
 
     /// FR-27's contract, restated independently: the plan the adapter
     /// will configure is exactly the hardcoded integration addresses
