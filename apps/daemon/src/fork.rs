@@ -57,15 +57,45 @@ impl AcceptsForkSelector for protonwire_protocol::ActiveConnection {
     }
 }
 
+/// A fork asked for by a connection other than the one the running
+/// fork answers: it runs once that fork finishes.
+type QueuedFork = Box<dyn FnOnce() + Send>;
+
 /// The single-flight fork worker and the account's reauthentication
 /// flag (shared by the connection lane, which requests forks, and the
 /// account surface, which reports the flag).
-#[derive(Default)]
 pub struct ForkBroker {
     source: RwLock<Option<Arc<dyn ForkSource>>>,
-    in_flight: AtomicBool,
+    /// The connection slot the running fork answers (its address), if
+    /// one runs. A request for the SAME slot joins it; a request for
+    /// another slot (a replacement connection) is queued, never
+    /// dropped: the running fork's selector goes only to its own slot.
+    in_flight: Mutex<Option<usize>>,
+    /// The latest queued request from another slot (taken under the
+    /// `in_flight` lock, so a request is never lost between them).
+    queued: Mutex<Option<QueuedFork>>,
+    /// Serializes every fork (both paths) across the floor wait.
+    forking: Mutex<()>,
     last_fork: Mutex<Option<Instant>>,
+    floor: Duration,
+    /// The account-session generation (bumped by `session_changed`).
+    generation: RwLock<u64>,
     reauthentication_required: AtomicBool,
+}
+
+impl Default for ForkBroker {
+    fn default() -> Self {
+        Self {
+            source: RwLock::new(None),
+            in_flight: Mutex::new(None),
+            queued: Mutex::new(None),
+            forking: Mutex::new(()),
+            last_fork: Mutex::new(None),
+            floor: FORK_MIN_INTERVAL,
+            generation: RwLock::new(0),
+            reauthentication_required: AtomicBool::new(false),
+        }
+    }
 }
 
 impl ForkBroker {
@@ -82,14 +112,33 @@ impl ForkBroker {
     /// The account session changed (a login, a logout, another
     /// account): the reauthentication flag described the old one.
     pub fn session_changed(&self) {
+        // The generation moves under its write lock: a delivery holds
+        // the read lock across its check and the hand-off, so no
+        // selector reaches a connection of the previous session after
+        // this returns.
+        *self.generation.write().expect("fork generation lock") += 1;
         self.reauthentication_required
             .store(false, Ordering::SeqCst);
+    }
+
+    /// A ticket binding a connection's fork requests to the account
+    /// session current NOW (take it when the connection starts).
+    pub(crate) fn ticket(self: &Arc<Self>) -> ForkTicket {
+        ForkTicket {
+            broker: Arc::clone(self),
+            generation: *self.generation.read().expect("fork generation lock"),
+        }
+    }
+
+    fn generation_is(&self, generation: u64) -> bool {
+        *self.generation.read().expect("fork generation lock") == generation
     }
 
     /// Forks now, on the caller's thread (the pre-connect certificate
     /// path: no connection exists to hand the selector to). A fork the
     /// account cannot make marks reauthentication required, as the
-    /// in-connection path does.
+    /// in-connection path does. Paced and serialized with every other
+    /// fork (it may wait out the floor).
     ///
     /// # Errors
     /// [`ForkFailure`] when no selector could be made (no source is a
@@ -97,12 +146,21 @@ impl ForkBroker {
     pub fn fork_now(&self) -> Result<EngineForkSelector, ForkFailure> {
         let source = self.source.read().expect("fork source lock").clone();
         let outcome = source.map_or(Err(ForkFailure::ReauthenticationRequired), |source| {
-            source.fork()
+            self.paced_fork(source.as_ref(), None)
         });
         if matches!(outcome, Err(ForkFailure::ReauthenticationRequired)) {
             self.reauthentication_required.store(true, Ordering::SeqCst);
         }
         outcome
+    }
+
+    /// A broker with no pacing floor (tests that are not about it).
+    #[cfg(test)]
+    pub(crate) fn without_floor() -> Self {
+        Self {
+            floor: Duration::ZERO,
+            ..Self::default()
+        }
     }
 
     /// Sets the reauthentication flag as a failed fork would (tests).
@@ -113,12 +171,31 @@ impl ForkBroker {
 
     /// Answers the engine's request for a selector: forks on a worker
     /// thread and hands the result to the connection in `slot`, if it
-    /// is still there. A request while a fork runs joins it (the
-    /// running fork answers the same connection).
+    /// is still there. A request for the same slot while a fork runs
+    /// joins it; a request for another slot runs after it.
+    #[cfg(test)]
     pub(crate) fn request<C: AcceptsForkSelector>(
         self: &Arc<Self>,
         slot: &Arc<Mutex<Option<C>>>,
     ) -> Option<std::thread::JoinHandle<()>> {
+        self.ticket().request(slot)
+    }
+
+    /// Answers a fork request for a connection of account-session
+    /// `generation`: a request, a fork and a delivery from a session
+    /// that has since changed are dropped (the connection would
+    /// otherwise get another account's session).
+    fn request_for<C: AcceptsForkSelector>(
+        self: &Arc<Self>,
+        slot: &Arc<Mutex<Option<C>>>,
+        generation: u64,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        if !self.generation_is(generation) {
+            tracing::info!(
+                "a connection of a previous account session asked for a fork; nothing is forked"
+            );
+            return None;
+        }
         let Some(source) = self.source.read().expect("fork source lock").clone() else {
             tracing::warn!(
                 "the engine asked for an API session fork, but no account session engine \
@@ -126,36 +203,59 @@ impl ForkBroker {
             );
             return None;
         };
-        if self.in_flight.swap(true, Ordering::SeqCst) {
-            return None;
+        let key = Arc::as_ptr(slot).cast::<()>() as usize;
+        {
+            let mut in_flight = self.in_flight.lock().expect("fork flight lock");
+            match *in_flight {
+                Some(running) if running == key => return None,
+                Some(_) => {
+                    let broker = Arc::clone(self);
+                    let slot = Arc::clone(slot);
+                    *self.queued.lock().expect("fork queue lock") = Some(Box::new(move || {
+                        let _ = broker.request_for(&slot, generation);
+                    }));
+                    return None;
+                }
+                None => *in_flight = Some(key),
+            }
         }
         let broker = Arc::clone(self);
         let slot = Arc::clone(slot);
         Some(std::thread::spawn(move || {
-            broker.wait_for_floor();
-            let outcome = source.fork();
-            *broker.last_fork.lock().expect("fork floor lock") = Some(Instant::now());
+            // The floor wait may outlast the session: re-check first so
+            // the fork is never made from the NEXT account's session.
+            let outcome = if broker.generation_is(generation) {
+                broker.paced_fork(source.as_ref(), Some(generation))
+            } else {
+                Err(ForkFailure::Failed(
+                    "the account session changed".to_owned(),
+                ))
+            };
             match outcome {
                 Ok(selector) => {
-                    let delivered = slot
-                        .lock()
-                        .ok()
-                        .and_then(|guard| {
-                            guard
-                                .as_ref()
-                                .map(|connection| connection.provide_fork_selector(&selector))
-                        })
-                        .is_some();
+                    let delivered = slot.lock().ok().is_some_and(|guard| {
+                        // Lock order: the slot, THEN the generation
+                        // (the pump never takes the generation under
+                        // the slot). The generation read lock is held
+                        // across the check and the hand-off (see
+                        // session_changed).
+                        let current = broker.generation.read().expect("fork generation lock");
+                        *current == generation
+                            && guard.as_ref().is_some_and(|connection| {
+                                connection.provide_fork_selector(&selector);
+                                true
+                            })
+                    });
                     if delivered {
                         tracing::info!("handed the engine a fresh API session fork");
                     } else {
                         tracing::info!(
-                            "the connection that asked for a fork is gone; the selector is \
-                             dropped"
+                            "the connection that asked for a fork is gone or belongs to a \
+                             previous account session; the selector is dropped"
                         );
                     }
                 }
-                Err(ForkFailure::ReauthenticationRequired) => {
+                Err(ForkFailure::ReauthenticationRequired) if broker.generation_is(generation) => {
                     broker
                         .reauthentication_required
                         .store(true, Ordering::SeqCst);
@@ -165,22 +265,71 @@ impl ForkBroker {
                          configured)"
                     );
                 }
+                // A previous session's missing account says nothing
+                // about the current one.
+                Err(ForkFailure::ReauthenticationRequired) => {}
                 Err(ForkFailure::Failed(reason)) => {
                     tracing::warn!(%reason, "the API session fork failed; the engine will ask again");
                 }
             }
-            broker.in_flight.store(false, Ordering::SeqCst);
+            let queued = {
+                let mut in_flight = broker.in_flight.lock().expect("fork flight lock");
+                *in_flight = None;
+                broker.queued.lock().expect("fork queue lock").take()
+            };
+            if let Some(queued) = queued {
+                queued();
+            }
         }))
+    }
+
+    /// Every fork, pre-connect or in-connection, runs here: one at a
+    /// time, and never sooner than the floor after the previous one
+    /// (a retrying connect cannot outpace the API-abuse floor).
+    fn paced_fork(
+        &self,
+        source: &dyn ForkSource,
+        generation: Option<u64>,
+    ) -> Result<EngineForkSelector, ForkFailure> {
+        let _serial = self.forking.lock().expect("fork serial lock");
+        self.wait_for_floor();
+        // The floor wait may outlast the session that asked.
+        if generation.is_some_and(|generation| !self.generation_is(generation)) {
+            return Err(ForkFailure::Failed(
+                "the account session changed".to_owned(),
+            ));
+        }
+        let outcome = source.fork();
+        *self.last_fork.lock().expect("fork floor lock") = Some(Instant::now());
+        outcome
     }
 
     fn wait_for_floor(&self) {
         let last = *self.last_fork.lock().expect("fork floor lock");
         if let Some(last) = last {
             let since = last.elapsed();
-            if since < FORK_MIN_INTERVAL {
-                std::thread::sleep(FORK_MIN_INTERVAL - since);
+            if since < self.floor {
+                std::thread::sleep(self.floor - since);
             }
         }
+    }
+}
+
+/// A connection's handle on the broker, bound to the account session
+/// it started under ([`ForkBroker::ticket`]).
+pub(crate) struct ForkTicket {
+    broker: Arc<ForkBroker>,
+    generation: u64,
+}
+
+impl ForkTicket {
+    /// Requests a fork for the connection in `slot` (see
+    /// [`ForkBroker::request_for`]); stale once the session changed.
+    pub(crate) fn request<C: AcceptsForkSelector>(
+        &self,
+        slot: &Arc<Mutex<Option<C>>>,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        self.broker.request_for(slot, self.generation)
     }
 }
 
@@ -306,11 +455,68 @@ mod tests {
     }
 
     #[test]
-    fn a_request_while_a_fork_runs_joins_it() {
+    fn a_request_from_the_same_connection_joins_the_running_fork() {
         let broker = broker(vec![Ok(selector())]);
-        broker.in_flight.store(true, Ordering::SeqCst);
         let slot: Arc<Mutex<Option<Live>>> = Arc::new(Mutex::new(None));
+        *broker.in_flight.lock().unwrap() = Some(Arc::as_ptr(&slot).cast::<()>() as usize);
         assert!(broker.request(&slot).is_none(), "no second worker");
+        assert!(broker.queued.lock().unwrap().is_none(), "nothing queued");
+    }
+
+    /// A fork source that blocks until released (the running fork).
+    struct Gated {
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        forks: Mutex<usize>,
+    }
+
+    impl ForkSource for Gated {
+        fn fork(&self) -> Result<EngineForkSelector, ForkFailure> {
+            let first = {
+                let mut forks = self.forks.lock().unwrap();
+                *forks += 1;
+                *forks == 1
+            };
+            if first {
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            Ok(selector())
+        }
+    }
+
+    #[test]
+    fn a_replacement_connection_gets_its_own_fork_after_the_running_one() {
+        let (release, gate) = std::sync::mpsc::channel();
+        let source = Arc::new(Gated {
+            release: Mutex::new(gate),
+            forks: Mutex::new(0),
+        });
+        let broker = Arc::new(ForkBroker {
+            floor: Duration::ZERO,
+            ..ForkBroker::default()
+        });
+        broker.install(Arc::clone(&source) as Arc<dyn ForkSource>);
+        // The first connection asks, then retires mid-fork.
+        let old = Arc::new(Mutex::new(Some(Live(Arc::new(Recorder::default())))));
+        let running = broker.request(&old).expect("a fork starts");
+        old.lock().unwrap().take();
+        // Its replacement asks while that fork still runs.
+        let recorder = Arc::new(Recorder::default());
+        let replacement = Arc::new(Mutex::new(Some(Live(Arc::clone(&recorder)))));
+        assert!(
+            broker.request(&replacement).is_none(),
+            "queued, not started"
+        );
+        release.send(()).unwrap();
+        running.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *recorder.provided.lock().unwrap() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the replacement never got a selector"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*source.forks.lock().unwrap(), 2);
     }
 
     #[test]
@@ -318,6 +524,71 @@ mod tests {
         let broker = Arc::new(ForkBroker::default());
         let slot: Arc<Mutex<Option<Live>>> = Arc::new(Mutex::new(None));
         assert!(broker.request(&slot).is_none());
+    }
+
+    /// The pre-connect path keeps the floor too, and shares it with the
+    /// in-connection worker.
+    #[test]
+    fn pre_connect_forks_keep_the_floor_shared_with_the_worker() {
+        let floor = Duration::from_millis(150);
+        let broker = Arc::new(ForkBroker {
+            floor,
+            ..ForkBroker::default()
+        });
+        broker.install(Arc::new(Scripted(Mutex::new(vec![
+            Ok(selector()),
+            Ok(selector()),
+            Ok(selector()),
+        ]))));
+        let started = Instant::now();
+        broker.fork_now().expect("first fork");
+        broker.fork_now().expect("second fork");
+        assert!(started.elapsed() >= floor, "a retry outpaced the floor");
+        let slot = Arc::new(Mutex::new(Some(Live(Arc::new(Recorder::default())))));
+        let before = Instant::now();
+        broker
+            .request(&slot)
+            .expect("a fork starts")
+            .join()
+            .unwrap();
+        assert!(
+            before.elapsed() >= floor / 2,
+            "the worker ignored the floor"
+        );
+    }
+
+    /// The Codex P2: a connection's fork requests are bound to the
+    /// account session it started under. After a session change, its
+    /// request forks nothing, and a fork still waiting out the floor is
+    /// never made or delivered.
+    #[test]
+    fn a_connection_of_a_previous_session_gets_no_fork() {
+        let broker = broker(vec![Ok(selector()), Ok(selector())]);
+        let recorder = Arc::new(Recorder::default());
+        let slot = Arc::new(Mutex::new(Some(Live(Arc::clone(&recorder)))));
+        let ticket = broker.ticket();
+        broker.session_changed();
+        assert!(
+            ticket.request(&slot).is_none(),
+            "a stale request forks nothing"
+        );
+
+        // A fork queued behind the floor when the session changes.
+        let paced = Arc::new(ForkBroker {
+            floor: Duration::from_millis(300),
+            ..ForkBroker::default()
+        });
+        paced.install(Arc::new(Scripted(Mutex::new(vec![
+            Ok(selector()),
+            Ok(selector()),
+        ]))));
+        paced.fork_now().expect("sets the floor");
+        let ticket = paced.ticket();
+        let waiting = ticket.request(&slot).expect("a fork starts");
+        paced.session_changed();
+        waiting.join().unwrap();
+        assert_eq!(*recorder.provided.lock().unwrap(), 0);
+        assert!(!paced.reauthentication_required());
     }
 
     #[test]

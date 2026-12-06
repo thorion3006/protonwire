@@ -691,6 +691,10 @@ impl DaemonServices {
                         .as_ref()
                         .is_some_and(|(account, _)| *account != key.0)
                     {
+                        // Fence the old account's certificate refresh
+                        // BEFORE the cache is cleared, so it cannot
+                        // write the old session back afterwards.
+                        self.certificates.invalidate();
                         self.forget_engine_api_session();
                     }
                     // The new session warms the LocalAgent certificate

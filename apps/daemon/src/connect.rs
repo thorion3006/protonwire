@@ -58,6 +58,11 @@ pub enum LaneRefusal {
     /// the lane frees when the join completes.
     #[error("a disconnect is in progress; retry")]
     Disconnecting,
+    /// The account session the connect was approved for (its
+    /// certificate) changed before the routes were installed (M6 S3);
+    /// retry.
+    #[error("the account session changed during the connect; retry")]
+    SessionChanged,
 }
 
 /// A failed connect: the typed refusal, the engine's own error, or
@@ -398,6 +403,11 @@ pub struct ConnectionLane {
     /// The engine's API-session forks (M6 S3): every connection's pump
     /// answers `ForkSelectorNeeded` through it.
     forks: Arc<ForkBroker>,
+    /// The account-session fence the engine's cache writes go through
+    /// (M6 S3: a logout or account switch is never undone by a live
+    /// connection's certificate or API-session write). `None`: an
+    /// unfenced cache (the agent-less and test lanes).
+    session_fence: Option<Arc<crate::certificate::CertificateWarmer>>,
 }
 
 impl ConnectionLane {
@@ -424,6 +434,7 @@ impl ConnectionLane {
             draining: AtomicBool::new(false),
             pf_record: None,
             forks: Arc::new(ForkBroker::default()),
+            session_fence: None,
         }
     }
 
@@ -435,10 +446,42 @@ impl ConnectionLane {
         self
     }
 
+    /// Fences the engine's cache writes to the current account session
+    /// of `certificates` (M6 S3).
+    #[must_use]
+    pub fn with_session_fence(
+        mut self,
+        certificates: Arc<crate::certificate::CertificateWarmer>,
+    ) -> Self {
+        self.session_fence = Some(certificates);
+        self
+    }
+
+    /// The cache the next connection gets: fenced to the current account
+    /// session when a fence is installed.
+    fn engine_cache(
+        &self,
+        approval: Option<&crate::certificate::Fence>,
+    ) -> Box<dyn protonwire_protocol::protun::api::connection::PersistentCache> {
+        match (approval, &self.session_fence) {
+            (Some(fence), _) => Box::new(crate::certificate::FencedCache::new(
+                Arc::clone(&self.facade),
+                fence.clone(),
+            )),
+            (None, Some(certificates)) => Box::new(crate::certificate::FencedCache::new(
+                Arc::clone(&self.facade),
+                certificates.fence(),
+            )),
+            (None, None) => Box::new(SharedFacadeCache(Arc::clone(&self.facade))),
+        }
+    }
+
     /// Drops the engine's cached API session and certificate (M6 S3):
     /// after a logout or an account change, the next connection must
     /// use the current account's, never the previous one's (the WireGuard
-    /// key stays: the next certificate binds it to the new account). A
+    /// key stays: the next certificate binds it to the new account). The
+    /// caller invalidates the session fence FIRST, so a live connection's
+    /// later writes cannot restore what this removes. A
     /// live connection keeps what it already opened.
     pub fn forget_api_session(&self) {
         use protonwire_protocol::protun::api::connection::{CacheKey, PersistentCache};
@@ -509,24 +552,31 @@ impl ConnectionLane {
     }
 
     /// Why the live connection's LocalAgent session is waiting, if it
-    /// is (M6 S3, FR-7M: the jail states status surfaces). Read from
-    /// the engine's latest state; `None` with no connection or no wait.
-    pub fn agent_wait_snapshot(&self) -> Option<protonwire_protocol::engine::EngineAgentWait> {
-        let slot: ConnectionSlot = {
+    /// is (M6 S3, FR-7M: the jail states status surfaces), WITH the
+    /// owner of that same connection: both are read under one lane
+    /// lock (the connection slot is per connection), so a jail is never
+    /// paired with another connection's owner. Read from the engine's
+    /// latest state; `None` with no connection or no wait.
+    pub fn agent_wait_snapshot(
+        &self,
+    ) -> Option<(Option<u32>, protonwire_protocol::engine::EngineAgentWait)> {
+        let (owner, slot): (Option<u32>, ConnectionSlot) = {
             let lane = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lane.active
+            let slot = lane
+                .active
                 .as_ref()
-                .map(|active| Arc::clone(&active.connection))?
+                .map(|active| Arc::clone(&active.connection))?;
+            (lane.owner, slot)
         };
         let state = slot
             .lock()
             .ok()
             .and_then(|guard| guard.as_ref().and_then(ActiveConnection::latest_state))?;
         match state.connection {
-            EngineConnectionState::ConnectingToAgent { wait, .. } => wait,
+            EngineConnectionState::ConnectingToAgent { wait, .. } => wait.map(|wait| (owner, wait)),
             _ => None,
         }
     }
@@ -557,6 +607,21 @@ impl ConnectionLane {
         uid: u32,
         params: &TunnelParams,
         agent_settings: protonwire_protocol::engine::EngineAgentSettings,
+    ) -> Result<(), LaneError> {
+        self.connect_approved(uid, params, agent_settings, None)
+    }
+
+    /// [`Self::connect_with_settings`] under a certificate APPROVAL (M6
+    /// S3): the fence of the account session whose certificate was
+    /// checked. The engine's cache is fenced to THAT session, and a
+    /// session change before the routes are installed refuses the
+    /// connect (the certificate it was approved for may be gone).
+    pub fn connect_approved(
+        &self,
+        uid: u32,
+        params: &TunnelParams,
+        agent_settings: protonwire_protocol::engine::EngineAgentSettings,
+        approval: Option<crate::certificate::Fence>,
     ) -> Result<(), LaneError> {
         // M6 3b: the port-forwarding owner resolves HERE, before any
         // lane lock (an NSS lookup may block) — only when the request
@@ -638,10 +703,17 @@ impl ConnectionLane {
         }
         lane.owner = None;
         drop(lane);
-        let connection = match self.engine.connect_with_agent_settings(
+        // The connection joins the daemon's certificate-refresh
+        // coordination (M6 S3): the outside refresh shares its cache.
+        let coordination = self
+            .session_fence
+            .as_ref()
+            .and_then(|certificates| certificates.coordination());
+        let connection = match self.engine.connect_coordinated(
             params,
-            Box::new(SharedFacadeCache(Arc::clone(&self.facade))),
+            self.engine_cache(approval.as_ref()),
             agent_settings,
+            coordination,
         ) {
             Ok(connection) => connection,
             Err(error) => {
@@ -667,6 +739,18 @@ impl ConnectionLane {
         // carried the bypass mark — FR-32B's gate), then the session
         // arms and routes. A composition failure tears the engine
         // connection down — nothing half-armed survives.
+        // A stale approval never reaches the routes: the account
+        // session it checked changed (a logout or switch cleared its
+        // certificate) while the engine started.
+        if approval.as_ref().is_some_and(|fence| !fence.current()) {
+            connection.disconnect();
+            self.core.set_vpn_state(VpnState::Disconnected);
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reconnecting = false;
+            return Err(LaneRefusal::SessionChanged.into());
+        }
         let composed = match self.compose_net_session(&connection) {
             Ok(session) => session,
             Err(error) => {
@@ -709,7 +793,9 @@ impl ConnectionLane {
             }) as Arc<dyn PfEnv>
         })));
         let pump_pf = Arc::clone(&pf);
-        let pump_forks = Arc::clone(&self.forks);
+        // Bound to the account session current as the connection
+        // starts: its fork requests die with that session.
+        let pump_forks = self.forks.ticket();
         let pump = std::thread::spawn(move || {
             pump_events(
                 &pump_slot,
@@ -1057,7 +1143,7 @@ fn pump_events<C: PumpConnection>(
     core: &CoreState,
     net: &NetContext,
     pf: &PfCell,
-    forks: &Arc<ForkBroker>,
+    forks: &crate::fork::ForkTicket,
 ) {
     let mut last: Option<VpnState> = None;
     let mut dropped_watermark: u64 = 0;
@@ -1320,7 +1406,7 @@ fn sync_port_forwarding<C: PumpConnection>(slot: &Slot<C>, pf: &PfCell) {
 fn reconcile_drops<C: PumpConnection>(
     slot: &Slot<C>,
     core: &CoreState,
-    forks: &Arc<ForkBroker>,
+    forks: &crate::fork::ForkTicket,
     last: &mut Option<VpnState>,
     watermark: &mut u64,
     backlog: &mut bool,
@@ -1368,10 +1454,6 @@ fn reconcile_drops<C: PumpConnection>(
             }
         }
     }
-    // The broker's worker locks the slot only after this guard drops.
-    if fork_requested {
-        forks.request(slot);
-    }
     // WATERMARK-GATED (the refactor pass's P3): read the counter
     // first; the latest_state clone (a lock + a String/Vec-carrying
     // struct) happens only when drops actually moved — the common
@@ -1390,15 +1472,20 @@ fn reconcile_drops<C: PumpConnection>(
         *watermark = dropped;
         *backlog = true;
     }
-    if !*backlog {
-        return false;
-    }
-    if let Some(state) = connection.latest_state() {
+    if *backlog && let Some(state) = connection.latest_state() {
         let mapped = map_vpn_state(&state);
         if last.as_ref() != Some(&mapped) {
             core.set_vpn_state(mapped);
             *last = Some(mapped);
         }
+    }
+    // The fork request goes out only AFTER the slot guard drops (the
+    // Codex P1): the broker takes its generation lock, and a delivery
+    // worker holding that lock waits for this slot — requesting under
+    // the guard deadlocks against a queued session change.
+    drop(guard);
+    if fork_requested {
+        forks.request(slot);
     }
     false
 }
@@ -2100,8 +2187,9 @@ mod tests {
                 forks,
                 ..
             } = &*rig;
+            let ticket = forks.ticket();
             std::thread::scope(|scope| {
-                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf, forks));
+                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf, &ticket));
                 env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
                 let _alive = trigger(sender, critical);
                 pump.join().expect("the pump exits");

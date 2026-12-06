@@ -15,16 +15,12 @@ use protonwire_ipc::{EventBus, RequestHandler, SessionContext};
 
 use std::path::{Path, PathBuf};
 
-/// M6 session lane S3: the LocalAgent certificate, fetched before a
-/// connection.
 pub mod certificate;
 pub mod connect;
 /// M6 slice 2: the LocalAgent feature posture — the `features`
 /// config section as the agent request, the per-connection modifier
 /// overlay, and T-18's incompatibility rules on the effective set.
 pub mod features;
-/// M6 session lane S3: the engine's API session — fork selectors for
-/// the LocalAgent and the reauthentication-required state.
 pub mod fork;
 /// M6 slice 1b: the daemon's net context — the startup-allocated
 /// bypass mark, the uplink survey, the kill-switch generation
@@ -139,9 +135,13 @@ impl RequestHandler for DaemonHandler {
                     state.features = lane
                         .reconciliation_snapshot()
                         .map(|ledger| features_state_to_wire(&ledger));
-                    state.agent_wait = lane
-                        .agent_wait_snapshot()
-                        .map(|wait| agent_wait_to_wire(&wait));
+                    // The jail carries its own connection's owner: it
+                    // is shown only when that owner is the one the
+                    // redaction below decides on (an ownership change
+                    // in between drops it).
+                    state.agent_wait = lane.agent_wait_snapshot().and_then(|snapshot| {
+                        agent_wait_for_owner(snapshot, state.active_owner_uid)
+                    });
                 }
                 redact_state_for_peer(&mut state, ctx.peer.uid);
                 Ok(RequestResult::State { state })
@@ -202,11 +202,15 @@ impl RequestHandler for DaemonHandler {
                 // that would have to fetch it through its own
                 // not-yet-usable tunnel strands the host (the S3 live
                 // test). A missing certificate refuses typed.
-                self.services
+                // The approval is bound to the account session it
+                // checked: the lane refuses it if that session changes
+                // before the routes go in.
+                let approval = self
+                    .services
                     .certificates
                     .ensure(certificate::CONNECT_CERTIFICATE_WAIT)
                     .map_err(certificate_failure_to_rpc)?;
-                lane.connect_with_settings(ctx.peer.uid, &params, settings)
+                lane.connect_approved(ctx.peer.uid, &params, settings, approval)
                     .map_err(lane_error_to_rpc)?;
                 Ok(RequestResult::Acknowledged)
             }
@@ -440,7 +444,9 @@ fn certificate_failure_to_rpc(failure: certificate::CertificateFailure) -> RpcEr
         CertificateFailure::NotLoggedIn | CertificateFailure::ReauthenticationRequired => {
             RpcErrorCode::NotAuthenticated
         }
-        CertificateFailure::Pending => RpcErrorCode::DaemonBusy,
+        CertificateFailure::Pending
+        | CertificateFailure::HeldByConnection
+        | CertificateFailure::SessionChanged => RpcErrorCode::DaemonBusy,
         CertificateFailure::Failed(_) => RpcErrorCode::TunnelFailed,
     };
     RpcError::new(code, failure.to_string())
@@ -463,7 +469,8 @@ fn lane_error_to_rpc(error: connect::LaneError) -> RpcError {
         connect::LaneError::Refused(
             refusal @ (connect::LaneRefusal::Draining
             | connect::LaneRefusal::Reconnecting
-            | connect::LaneRefusal::Disconnecting),
+            | connect::LaneRefusal::Disconnecting
+            | connect::LaneRefusal::SessionChanged),
         ) => RpcError::new(RpcErrorCode::NetworkUnavailable, refusal.to_string()),
         // The idempotent no-active-connection disconnect is an Ok at
         // the lane; reaching here with it is a logic error upstream.
@@ -535,12 +542,22 @@ fn features_state_to_wire(
     }
 }
 
+/// The jail a snapshot read, mapped for the wire ONLY when the
+/// connection it belongs to is owned by `owner` (the owner the
+/// state reports and the redaction decides on).
+fn agent_wait_for_owner(
+    (wait_owner, wait): (Option<u32>, protonwire_protocol::engine::EngineAgentWait),
+    owner: Option<u32>,
+) -> Option<protonwire_frontend_api::AgentWaitState> {
+    (wait_owner == owner).then(|| agent_wait_to_wire(&wait))
+}
+
 /// The longest server jail message status carries (characters).
 const JAIL_MESSAGE_MAX_CHARS: usize = 256;
 
 /// Maps the engine's LocalAgent wait onto the wire (M6 S3, FR-7M). The
 /// server's jail message is untrusted display text: control characters
-/// are dropped and it is bounded to [`JAIL_MESSAGE_MAX_CHARS`].
+/// are dropped and it is bounded to `JAIL_MESSAGE_MAX_CHARS` characters.
 pub fn agent_wait_to_wire(
     wait: &protonwire_protocol::engine::EngineAgentWait,
 ) -> protonwire_frontend_api::AgentWaitState {
@@ -1374,6 +1391,20 @@ mod tests {
                 "the jail state follows the same rule: owner {owner:?}, peer {peer}"
             );
         }
+    }
+
+    /// M6 S3 (the Codex P2): a jail is shown only with the owner of its
+    /// own connection; an ownership change between the reads drops it.
+    #[test]
+    fn a_jail_pairs_only_with_its_own_connection_owner() {
+        use protonwire_protocol::engine::EngineAgentWait;
+        assert!(
+            agent_wait_for_owner((Some(1000), EngineAgentWait::SoftJailed), Some(1000)).is_some()
+        );
+        assert!(
+            agent_wait_for_owner((Some(1001), EngineAgentWait::SoftJailed), Some(1000)).is_none()
+        );
+        assert!(agent_wait_for_owner((None, EngineAgentWait::SoftJailed), Some(1000)).is_none());
     }
 
     /// M6 S3 (FR-7M): a hard jail maps reason by reason, and the
