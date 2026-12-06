@@ -46,6 +46,9 @@ pub enum CertificateFailure {
     ReauthenticationRequired,
     /// The refresh is still running.
     Pending,
+    /// A live connection holds the certificate refresh and no current
+    /// certificate is cached: disconnect, then connect.
+    HeldByConnection,
     /// The refresh failed; a stable, never-secret reason.
     Failed(String),
 }
@@ -59,6 +62,10 @@ impl std::fmt::Display for CertificateFailure {
             Self::ReauthenticationRequired => {
                 formatter.write_str("the account session can no longer be used — log in again")
             }
+            Self::HeldByConnection => formatter.write_str(
+                "the running connection holds the VPN certificate refresh and no current \
+                 certificate is stored — disconnect, then connect",
+            ),
             Self::Pending => formatter
                 .write_str("the VPN certificate is still being fetched — retry in a few seconds"),
             Self::Failed(reason) => write!(formatter, "the VPN certificate fetch failed: {reason}"),
@@ -399,6 +406,19 @@ impl CertificateWarmer {
         Some(flight)
     }
 
+    /// A refresh that yielded to a live connection (it holds the user's
+    /// refresh coordination) stored nothing: it is a success only when a
+    /// current certificate is cached anyway. A logout + login with the
+    /// VPN still up clears the cache while the old connection holds the
+    /// lock: the next connect must not start on an empty cache.
+    fn deferred(store: &dyn CertificateStore, account: &str) -> Result<(), CertificateFailure> {
+        if store.due(account) {
+            Err(CertificateFailure::HeldByConnection)
+        } else {
+            Ok(())
+        }
+    }
+
     fn refresh(
         &self,
         store: &dyn CertificateStore,
@@ -409,7 +429,8 @@ impl CertificateWarmer {
             return Ok(());
         }
         match store.refresh_stored(account, fence) {
-            CertificateOutcome::Stored | CertificateOutcome::Deferred => return Ok(()),
+            CertificateOutcome::Stored => return Ok(()),
+            CertificateOutcome::Deferred => return Self::deferred(store, account),
             CertificateOutcome::SessionNeeded => {}
             // A stored session that failed for another reason may still
             // be fine; a fork would not help a transport failure.
@@ -420,7 +441,8 @@ impl CertificateWarmer {
             ForkFailure::Failed(reason) => CertificateFailure::Failed(reason),
         })?;
         match store.refresh_with(account, &selector, fence) {
-            CertificateOutcome::Stored | CertificateOutcome::Deferred => Ok(()),
+            CertificateOutcome::Stored => Ok(()),
+            CertificateOutcome::Deferred => Self::deferred(store, account),
             CertificateOutcome::SessionNeeded => Err(CertificateFailure::Failed(
                 "the API rejected the forked session".to_owned(),
             )),
@@ -557,6 +579,42 @@ mod tests {
         assert!(
             warmer.fence().current(),
             "a new connection gets the new session"
+        );
+    }
+
+    /// A store whose refresh always yields to a live connection.
+    struct Yielding;
+
+    impl CertificateStore for Yielding {
+        fn due(&self, _user: &str) -> bool {
+            true
+        }
+        fn refresh_stored(&self, _user: &str, _fence: &Fence) -> CertificateOutcome {
+            CertificateOutcome::Deferred
+        }
+        fn refresh_with(
+            &self,
+            _user: &str,
+            _selector: &EngineForkSelector,
+            _fence: &Fence,
+        ) -> CertificateOutcome {
+            CertificateOutcome::Deferred
+        }
+    }
+
+    /// The Codex P2: a refresh that yielded to a live connection with
+    /// no certificate cached (logout + login while connected) never
+    /// approves a connect.
+    #[test]
+    fn a_yielded_refresh_without_a_certificate_refuses_the_connect() {
+        let broker = Arc::new(ForkBroker::default());
+        broker.install(Arc::new(Forks(Ok(()))));
+        let warmer = Arc::new(CertificateWarmer::new(broker));
+        warmer.install(Arc::new(Yielding));
+        *warmer.account.lock().unwrap() = Some("alice".into());
+        assert_eq!(
+            warmer.ensure(WAIT),
+            Err(CertificateFailure::HeldByConnection)
         );
     }
 

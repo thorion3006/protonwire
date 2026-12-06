@@ -440,7 +440,9 @@ fn certificate_failure_to_rpc(failure: certificate::CertificateFailure) -> RpcEr
         CertificateFailure::NotLoggedIn | CertificateFailure::ReauthenticationRequired => {
             RpcErrorCode::NotAuthenticated
         }
-        CertificateFailure::Pending => RpcErrorCode::DaemonBusy,
+        CertificateFailure::Pending | CertificateFailure::HeldByConnection => {
+            RpcErrorCode::DaemonBusy
+        }
         CertificateFailure::Failed(_) => RpcErrorCode::TunnelFailed,
     };
     RpcError::new(code, failure.to_string())
