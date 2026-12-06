@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<title>Veilport</title>
+<defs>
+  <linearGradient id="mt" x1="0" y1="8" x2="0" y2="248" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#1E2A46"/><stop offset="1" stop-color="#0F1626"/>
+  </linearGradient>
+  <radialGradient id="mv" cx="128" cy="150" r="128" gradientUnits="userSpaceOnUse">
+    <stop offset="0.14" stop-color="#D8EFFF"/><stop offset="0.4" stop-color="#8AD0FF"/><stop offset="0.95" stop-color="#2F7FD9"/>
+  </radialGradient>
+  <linearGradient id="ms" x1="151.24" y1="183.09" x2="165.84" y2="172.77" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#123E8C" stop-opacity="0.45"/><stop offset="1" stop-color="#123E8C" stop-opacity="0"/>
+  </linearGradient>
+  <radialGradient id="mg" cx="128" cy="150" r="19" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FFE2B8"/><stop offset="0.5" stop-color="#FFBC70"/><stop offset="1" stop-color="#FF9F43"/>
+  </radialGradient>
+</defs>
+<rect x="8" y="8" width="240" height="240" rx="56" fill="url(#mt)"/>
+<rect x="9" y="9" width="238" height="238" rx="55" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2"/>
+<g fill="url(#mv)">
+<path d="M122.41 132.89 Q119.39 88.52 84.64 60.77 A80 80 0 0 1 162.3 55.73 Q163.9 100.78 131.77 132.4 A18 18 0 0 0 122.41 132.89 Z"/>
+<path d="M140.48 137.03 Q177.08 114.25 185.01 71.87 A80 80 0 0 1 169.68 196.29 Q147.62 186.35 140.04 163.38 A18 18 0 0 0 140.48 137.03 Z"/>
+<path d="M140.04 163.38 Q147.62 186.35 169.68 196.29 A80 80 0 0 1 64.22 79.71 Q102.14 98.06 114.23 138.41 A18 18 0 0 0 140.04 163.38 Z"/>
+</g>
+<path fill="#123E8C" fill-opacity="0.3" d="M140.48 137.03 Q177.08 114.25 185.01 71.87 A80 80 0 0 1 169.68 196.29 Q147.62 186.35 140.04 163.38 A18 18 0 0 0 140.48 137.03 Z"/>
+<path fill="url(#ms)" d="M140.04 163.38 Q147.62 186.35 169.68 196.29 A80 80 0 0 0 191.79 176.28 Q163.91 178.06 143.76 158.7 A18 18 0 0 1 140.04 163.38 Z"/>
+<circle cx="128" cy="150" r="19" fill="url(#mg)"/>
+</svg>
