@@ -108,6 +108,62 @@ pub struct DaemonState {
     /// additive-optional rule as `features`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forwarded_port: Option<ForwardedPortState>,
+    /// Why the LocalAgent session is holding the connection (FR-7M:
+    /// jail states — a low plan, a disabled user, a pending invoice, a
+    /// session over limit, VPN 2FA…). Present only while the server
+    /// reports one, and only to the connection owner and root — it is
+    /// a fact about their account (the same additive-optional rule).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_wait: Option<AgentWaitState>,
+}
+
+/// Why the LocalAgent session is waiting (FR-7M).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum AgentWaitState {
+    /// Soft-jailed: features are restricted until the cause resolves.
+    SoftJailed,
+    /// Hard-jailed: one entry per reason the server gave.
+    HardJailed {
+        /// The server's jail entries.
+        jails: Vec<AgentJail>,
+    },
+}
+
+/// One hard-jail entry the server reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentJail {
+    /// The jail category.
+    pub reason: AgentJailReason,
+    /// The server's numeric code.
+    pub code: u64,
+    /// The server's message: an untrusted display string, bounded and
+    /// stripped of control characters by the daemon.
+    pub message: String,
+}
+
+/// The jail category (FR-7M).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentJailReason {
+    /// Bad user behavior.
+    BadUserBehavior,
+    /// The user is disabled.
+    DisabledUser,
+    /// The plan tier is too low.
+    LowPlan,
+    /// VPN 2FA is required.
+    Need2fa,
+    /// An invoice is pending.
+    PendingInvoice,
+    /// Too many simultaneous sessions.
+    SessionOverLimit,
+    /// The server waits for a client-challenge reply.
+    WaitingClientChallengeReply,
+    /// An internal server-side jail.
+    Internal,
+    /// Any other jail reason.
+    Other,
 }
 
 /// The lease phase of a forwarded port (FR-92).
@@ -255,6 +311,7 @@ mod tests {
     fn state_serializes_prd_shapes() {
         let state = DaemonState {
             forwarded_port: None,
+            agent_wait: None,
             protocol_version: PROTOCOL_VERSION,
             daemon_version: "0.1.0".into(),
             vpn_state: VpnState::Disconnected,
@@ -309,6 +366,7 @@ mod tests {
             active_owner_uid: None,
             latest_event_seq: None,
             forwarded_port: None,
+            agent_wait: None,
             features: Some(FeaturesState {
                 requested: AgentFeatures::default(),
                 applied: None,

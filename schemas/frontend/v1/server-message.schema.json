@@ -96,6 +96,10 @@
             }
           ]
         },
+        "reauthentication_required": {
+          "description": "The connection engine needed an API session and the account\nsession could not provide one (M6 S3, FR-7M): the user must log\nin again. Cleared by the next login or logout; absent (false)\notherwise.",
+          "type": "boolean"
+        },
         "writable_store": {
           "description": "The configured WRITABLE store (the S5b/S5c half).",
           "$ref": "#/$defs/WritableStoreStatus"
@@ -158,6 +162,120 @@
           ]
         }
       }
+    },
+    "AgentJail": {
+      "description": "One hard-jail entry the server reported.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The server's numeric code.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "message": {
+          "description": "The server's message: an untrusted display string, bounded and\nstripped of control characters by the daemon.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "The jail category.",
+          "$ref": "#/$defs/AgentJailReason"
+        }
+      },
+      "required": [
+        "reason",
+        "code",
+        "message"
+      ]
+    },
+    "AgentJailReason": {
+      "description": "The jail category (FR-7M).",
+      "oneOf": [
+        {
+          "description": "Bad user behavior.",
+          "type": "string",
+          "const": "bad-user-behavior"
+        },
+        {
+          "description": "The user is disabled.",
+          "type": "string",
+          "const": "disabled-user"
+        },
+        {
+          "description": "The plan tier is too low.",
+          "type": "string",
+          "const": "low-plan"
+        },
+        {
+          "description": "VPN 2FA is required.",
+          "type": "string",
+          "const": "need2fa"
+        },
+        {
+          "description": "An invoice is pending.",
+          "type": "string",
+          "const": "pending-invoice"
+        },
+        {
+          "description": "Too many simultaneous sessions.",
+          "type": "string",
+          "const": "session-over-limit"
+        },
+        {
+          "description": "The server waits for a client-challenge reply.",
+          "type": "string",
+          "const": "waiting-client-challenge-reply"
+        },
+        {
+          "description": "An internal server-side jail.",
+          "type": "string",
+          "const": "internal"
+        },
+        {
+          "description": "Any other jail reason.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "AgentWaitState": {
+      "description": "Why the LocalAgent session is waiting (FR-7M).",
+      "oneOf": [
+        {
+          "description": "Soft-jailed: features are restricted until the cause resolves.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "soft-jailed"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Hard-jailed: one entry per reason the server gave.",
+          "type": "object",
+          "properties": {
+            "jails": {
+              "description": "The server's jail entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AgentJail"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "hard-jailed"
+            }
+          },
+          "required": [
+            "kind",
+            "jails"
+          ]
+        }
+      ]
     },
     "CatalogRefreshResult": {
       "description": "Outcome summary carried by [`Event::CatalogRefreshed`] (M2 S2):\nmirrors the S0 catalog seam's `fetch(etag) → Changed | NotModified`\nplus the stable refusal code on failure.",
@@ -328,6 +446,17 @@
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "agent_wait": {
+          "description": "Why the LocalAgent session is holding the connection (FR-7M:\njail states — a low plan, a disabled user, a pending invoice, a\nsession over limit, VPN 2FA…). Present only while the server\nreports one, and only to the connection owner and root — it is\na fact about their account (the same additive-optional rule).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentWaitState"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "daemon_version": {
           "description": "Daemon build version.",

@@ -110,6 +110,8 @@ impl DaemonCore {
             // cannot see the connection's reconciliation ledger).
             features: None,
             forwarded_port: inner.forwarded_port.clone(),
+            // The lane overlays this too (the connection's latest state).
+            agent_wait: None,
         }
     }
 

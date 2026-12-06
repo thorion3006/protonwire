@@ -595,6 +595,12 @@ pub struct AccountStatus {
     /// fabricated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persistence_health: Option<PersistenceHealth>,
+    /// The connection engine needed an API session and the account
+    /// session could not provide one (M6 S3, FR-7M): the user must log
+    /// in again. Cleared by the next login or logout; absent (false)
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reauthentication_required: bool,
 }
 
 /// The resolved credential input source (S5a's two arms).
@@ -1825,6 +1831,7 @@ mod tests {
                     priority: vec!["keyring".into(), "encrypted-local".into()],
                 },
                 persistence_health: None,
+                reauthentication_required: false,
             },
         })
         .unwrap();

@@ -719,6 +719,12 @@ fn account_command(socket: Option<&Path>, json: bool) -> RunResult {
             |h| serde_json::to_string(h).unwrap_or_else(|_| format!("{h:?}"))
         )
     );
+    if account.reauthentication_required {
+        println!(
+            "Reauthentication:   required (the connection engine could not get an API \
+             session; log in again)"
+        );
+    }
     Ok(())
 }
 
@@ -1133,6 +1139,11 @@ pub(crate) fn status_json(state: &DaemonState) -> String {
     if let Some(lease) = &state.forwarded_port {
         document["forwarded_port"] = serde_json::to_value(lease).expect("lease serializes");
     }
+    // M6 S3 (FR-7M): the LocalAgent jail state, additive and owner/root
+    // only, like the lease.
+    if let Some(wait) = &state.agent_wait {
+        document["agent_wait"] = serde_json::to_value(wait).expect("agent wait serializes");
+    }
     serde_json::to_string_pretty(&document).expect("status document serializes")
 }
 
@@ -1144,6 +1155,24 @@ fn print_status_human(state: &DaemonState) {
     );
     if let Some(owner) = state.active_owner_uid {
         println!("Connection owner UID: {owner}");
+    }
+    match &state.agent_wait {
+        Some(protonwire_frontend_api::AgentWaitState::SoftJailed) => {
+            println!("Account hold:         soft jail (features restricted)");
+        }
+        Some(protonwire_frontend_api::AgentWaitState::HardJailed { jails }) => {
+            for jail in jails {
+                let reason = serde_json::to_value(jail.reason)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| format!("{:?}", jail.reason));
+                println!(
+                    "Account hold:         {reason} (code {}): {}",
+                    jail.code, jail.message
+                );
+            }
+        }
+        None => {}
     }
     if let Some(features) = &state.features {
         println!(
@@ -1463,6 +1492,7 @@ mod tests {
     fn status_json_shape_matches_prd_118_subset() {
         let state = DaemonState {
             forwarded_port: None,
+            agent_wait: None,
             protocol_version: 1,
             daemon_version: "0.1.0".into(),
             vpn_state: protonwire_frontend_api::VpnState::Disconnected,
@@ -1496,6 +1526,7 @@ mod tests {
         };
         let state = DaemonState {
             forwarded_port: None,
+            agent_wait: None,
             protocol_version: 1,
             daemon_version: "0.1.0".into(),
             vpn_state: VpnState::Connected,

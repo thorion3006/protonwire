@@ -391,6 +391,15 @@ fn wire_session_engine(
         Box::new(move |store| session::connect_production(&app_version, store)),
     ) {
         Ok(engine) => {
+            // M6 S3: the engine's API session forks from this one, for
+            // the app the engine identifies as (the same identity).
+            let fork_auth = Arc::clone(&engine.auth);
+            services
+                .forks
+                .install(Arc::new(protonwire_daemon::fork::AuthForkSource::new(
+                    Arc::new(move || Some(Arc::clone(&fork_auth))),
+                    &config.account.api_app_version,
+                )));
             services.auth.install(engine.auth);
             services.session.install(engine.persistence);
             services.adapters.install_source(engine.adapters);
@@ -468,16 +477,38 @@ fn wire_production_lane(
     let pf_record =
         Arc::new(protonwire_daemon::port_forward::PfOwnerRecord::in_state_dir(&state_dir));
     pf_record.sweep();
+    // M6 S3: the LocalAgent's API session is a fork of the account
+    // session, so it identifies as the same app (Muon refuses an app
+    // version without a `name@version` shape, and the API refuses one
+    // it does not know — the S1 finding).
+    let facade = Arc::new(facade);
+    let user_agent = "ProtonWire".to_owned();
+    // M6 S3: the certificate is fetched before a connection, into the
+    // same cache, identifying exactly as the connection's LocalAgent.
+    services.certificates.install(Arc::new(
+        protonwire_daemon::certificate::EngineCertificateStore::new(
+            protonwire_protocol::EngineCertificates::new(
+                user_agent.clone(),
+                config.account.api_app_version.clone(),
+                protonwire_protocol::EngineMuonEnv::Prod,
+                &state_dir.join("certificate-locks"),
+            ),
+            Arc::clone(&facade),
+        ),
+    ));
     let lane = ConnectionLane::new(
         net,
-        "ProtonWire".to_owned(),
-        env!("CARGO_PKG_VERSION").to_owned(),
+        user_agent,
+        config.account.api_app_version.clone(),
         features,
-        Arc::new(facade),
+        facade,
         Arc::clone(core),
     )
-    .with_pf_owner_record(pf_record);
+    .with_pf_owner_record(pf_record)
+    .with_fork_broker(Arc::clone(&services.forks));
     services.lane.install(Arc::new(lane));
+    // A session restored before the store existed warms now.
+    services.certificates.warm();
     Ok(runtime)
 }
 

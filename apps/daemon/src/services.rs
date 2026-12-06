@@ -517,6 +517,11 @@ pub struct DaemonServices {
     /// The session data adapters (M6 S2): installed on login or
     /// restore, cleared on logout.
     pub adapters: SessionAdapterCell,
+    /// The engine's API-session forks and the reauthentication flag
+    /// (M6 S3): the lane requests forks; `account` reports the flag.
+    pub forks: Arc<crate::fork::ForkBroker>,
+    /// The LocalAgent certificate, fetched before a connection (M6 S3).
+    pub certificates: Arc<crate::certificate::CertificateWarmer>,
     /// The connection-lane cell (M6 1b: the Connect/Disconnect
     /// family's provider — installed at startup after the mark
     /// allocation).
@@ -617,12 +622,15 @@ impl DaemonServices {
             Arc::clone(&credentials),
         )?;
         let catalog_memo = Arc::new(CatalogMemo::default());
+        let forks = Arc::new(crate::fork::ForkBroker::default());
         Ok(Self {
             scheduler,
             catalog,
             auth: AuthProvider::default(),
             session: crate::session::SessionCell::default(),
             adapters: SessionAdapterCell::default(),
+            forks: Arc::clone(&forks),
+            certificates: Arc::new(crate::certificate::CertificateWarmer::new(forks)),
             lane: LaneProvider::default(),
             credentials,
             credential_input,
@@ -668,6 +676,20 @@ impl DaemonServices {
                 if installed.as_ref() != Some(&key) {
                     self.catalog.install(adapters.catalog);
                     self.selection.entitlement().install(adapters.entitlements);
+                    // M6 S3: a new session is a usable one again; a
+                    // DIFFERENT account must not inherit the engine's
+                    // cached API session (a restore at startup, with
+                    // nothing installed before, keeps it).
+                    self.forks.session_changed();
+                    if installed
+                        .as_ref()
+                        .is_some_and(|(account, _)| *account != key.0)
+                    {
+                        self.forget_engine_api_session();
+                    }
+                    // The new session warms the LocalAgent certificate
+                    // (after any cached engine session was dropped).
+                    self.certificates.session_changed(Some(key.0.clone()));
                     *installed = Some(key);
                     tracing::info!("session data adapters installed");
                 }
@@ -676,9 +698,21 @@ impl DaemonServices {
                 if installed.take().is_some() {
                     self.catalog.clear();
                     self.selection.entitlement().clear();
+                    self.forks.session_changed();
+                    self.certificates.session_changed(None);
+                    self.forget_engine_api_session();
                     tracing::info!("session data adapters cleared");
                 }
             }
+        }
+    }
+
+    /// Drops the engine's cached API session (M6 S3: logout or an
+    /// account change); a no-op before the lane is installed.
+    fn forget_engine_api_session(&self) {
+        if let Some(lane) = self.lane.current() {
+            lane.forget_api_session();
+            tracing::info!("the engine's cached API session was dropped");
         }
     }
 
@@ -755,6 +789,7 @@ impl DaemonServices {
                 .session
                 .persistence()
                 .map(|persistence| persistence.health().to_wire()),
+            reauthentication_required: self.forks.reauthentication_required(),
         })
     }
 }
@@ -1037,6 +1072,10 @@ mod tests {
         services.follow_session();
         assert_eq!(installed_catalog_tag(&services).as_deref(), Some("bob/3/3"));
 
+        // M6 S3: a failed engine fork marked reauthentication required;
+        // the logout (a session change) clears it.
+        services.forks.mark_reauthentication_required();
+        assert!(services.account_status().unwrap().reauthentication_required);
         // Logout: both cells empty.
         *session.lock().expect("script") = None;
         services.follow_session();
@@ -1044,6 +1083,7 @@ mod tests {
         assert!(!services.catalog.is_installed());
         assert!(services.selection.entitlement().current().is_none());
         assert_eq!(installed_catalog_tag(&services), None);
+        assert!(!services.account_status().unwrap().reauthentication_required);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

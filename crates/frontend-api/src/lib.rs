@@ -37,6 +37,7 @@ pub use proto::{
     WeightedBreakdownWire, WinnerSignals, WritableStoreStatus,
 };
 pub use state::{
-    AgentFeatures, DaemonState, FeatureSetting, FeaturesState, ForwardedPortPhase,
-    ForwardedPortState, NetshieldLevel, NetworkIntegration, VpnState,
+    AgentFeatures, AgentJail, AgentJailReason, AgentWaitState, DaemonState, FeatureSetting,
+    FeaturesState, ForwardedPortPhase, ForwardedPortState, NetshieldLevel, NetworkIntegration,
+    VpnState,
 };

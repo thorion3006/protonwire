@@ -15,11 +15,17 @@ use protonwire_ipc::{EventBus, RequestHandler, SessionContext};
 
 use std::path::{Path, PathBuf};
 
+/// M6 session lane S3: the LocalAgent certificate, fetched before a
+/// connection.
+pub mod certificate;
 pub mod connect;
 /// M6 slice 2: the LocalAgent feature posture — the `features`
 /// config section as the agent request, the per-connection modifier
 /// overlay, and T-18's incompatibility rules on the effective set.
 pub mod features;
+/// M6 session lane S3: the engine's API session — fork selectors for
+/// the LocalAgent and the reauthentication-required state.
+pub mod fork;
 /// M6 slice 1b: the daemon's net context — the startup-allocated
 /// bypass mark, the uplink survey, the kill-switch generation
 /// counter.
@@ -133,6 +139,9 @@ impl RequestHandler for DaemonHandler {
                     state.features = lane
                         .reconciliation_snapshot()
                         .map(|ledger| features_state_to_wire(&ledger));
+                    state.agent_wait = lane
+                        .agent_wait_snapshot()
+                        .map(|wait| agent_wait_to_wire(&wait));
                 }
                 redact_state_for_peer(&mut state, ctx.peer.uid);
                 Ok(RequestResult::State { state })
@@ -188,6 +197,15 @@ impl RequestHandler for DaemonHandler {
                     .selection
                     .resolve(&target, &connect_selection_modifiers(&settings))?;
                 let params = self.services.selection.tunnel_params(&winner.winner.id)?;
+                // M6 S3: the LocalAgent certificate is stored BEFORE the
+                // lane touches routes or the firewall — a connection
+                // that would have to fetch it through its own
+                // not-yet-usable tunnel strands the host (the S3 live
+                // test). A missing certificate refuses typed.
+                self.services
+                    .certificates
+                    .ensure(certificate::CONNECT_CERTIFICATE_WAIT)
+                    .map_err(certificate_failure_to_rpc)?;
                 lane.connect_with_settings(ctx.peer.uid, &params, settings)
                     .map_err(lane_error_to_rpc)?;
                 Ok(RequestResult::Acknowledged)
@@ -415,6 +433,19 @@ fn no_lane_installed() -> RpcError {
     )
 }
 
+/// Maps a missing LocalAgent certificate onto the wire (M6 S3).
+fn certificate_failure_to_rpc(failure: certificate::CertificateFailure) -> RpcError {
+    use certificate::CertificateFailure;
+    let code = match &failure {
+        CertificateFailure::NotLoggedIn | CertificateFailure::ReauthenticationRequired => {
+            RpcErrorCode::NotAuthenticated
+        }
+        CertificateFailure::Pending => RpcErrorCode::DaemonBusy,
+        CertificateFailure::Failed(_) => RpcErrorCode::TunnelFailed,
+    };
+    RpcError::new(code, failure.to_string())
+}
+
 /// Maps the lane's refusals and failures onto the wire's error
 /// vocabulary: the owner gate is PERMISSION, the teardown windows are
 /// TEMPORARY (the client retries), and the engine/session failures
@@ -504,6 +535,48 @@ fn features_state_to_wire(
     }
 }
 
+/// The longest server jail message status carries (characters).
+const JAIL_MESSAGE_MAX_CHARS: usize = 256;
+
+/// Maps the engine's LocalAgent wait onto the wire (M6 S3, FR-7M). The
+/// server's jail message is untrusted display text: control characters
+/// are dropped and it is bounded to [`JAIL_MESSAGE_MAX_CHARS`].
+pub fn agent_wait_to_wire(
+    wait: &protonwire_protocol::engine::EngineAgentWait,
+) -> protonwire_frontend_api::AgentWaitState {
+    use protonwire_frontend_api::{AgentJail, AgentJailReason, AgentWaitState};
+    use protonwire_protocol::engine::{EngineAgentWait, EngineJailReason};
+    match wait {
+        EngineAgentWait::SoftJailed => AgentWaitState::SoftJailed,
+        EngineAgentWait::HardJailed { jails } => AgentWaitState::HardJailed {
+            jails: jails
+                .iter()
+                .map(|jail| AgentJail {
+                    reason: match jail.reason {
+                        EngineJailReason::BadUserBehavior => AgentJailReason::BadUserBehavior,
+                        EngineJailReason::DisabledUser => AgentJailReason::DisabledUser,
+                        EngineJailReason::LowPlan => AgentJailReason::LowPlan,
+                        EngineJailReason::Need2FA => AgentJailReason::Need2fa,
+                        EngineJailReason::PendingInvoice => AgentJailReason::PendingInvoice,
+                        EngineJailReason::SessionOverLimit => AgentJailReason::SessionOverLimit,
+                        EngineJailReason::WaitingClientChallengeReply => {
+                            AgentJailReason::WaitingClientChallengeReply
+                        }
+                        EngineJailReason::Internal => AgentJailReason::Internal,
+                        EngineJailReason::Other => AgentJailReason::Other,
+                    },
+                    code: jail.code,
+                    message: jail
+                        .message
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(JAIL_MESSAGE_MAX_CHARS)
+                        .collect(),
+                })
+                .collect(),
+        },
+    }
+}
 /// S2's GetState redaction decision (PRD 6.3, the round-1 finding-9
 /// close-out): a peer that is neither the active connection owner nor
 /// root sees `active_owner_uid: null` — the owner's identity is not
@@ -519,6 +592,8 @@ pub fn redact_state_for_peer(state: &mut protonwire_frontend_api::DaemonState, p
     let owner_or_root = peer_uid == 0 || state.active_owner_uid == Some(peer_uid);
     if !owner_or_root {
         state.forwarded_port = None;
+        // M6 S3: the jail state is a fact about the owner's account.
+        state.agent_wait = None;
     }
     if let Some(owner) = state.active_owner_uid
         && peer_uid != owner
@@ -1219,6 +1294,7 @@ mod tests {
         fn state_with_owner(owner: Option<u32>) -> DaemonState {
             DaemonState {
                 forwarded_port: None,
+                agent_wait: None,
                 protocol_version: 1,
                 daemon_version: "t".into(),
                 vpn_state: VpnState::Disconnected,
@@ -1275,6 +1351,7 @@ mod tests {
                 active_owner_uid: owner,
                 latest_event_seq: Some(0),
                 features: None,
+                agent_wait: Some(protonwire_frontend_api::AgentWaitState::SoftJailed),
             }
         }
         for (owner, peer, visible) in [
@@ -1291,7 +1368,39 @@ mod tests {
                 visible,
                 "owner {owner:?}, peer {peer}"
             );
+            assert_eq!(
+                state.agent_wait.is_some(),
+                visible,
+                "the jail state follows the same rule: owner {owner:?}, peer {peer}"
+            );
         }
+    }
+
+    /// M6 S3 (FR-7M): a hard jail maps reason by reason, and the
+    /// server's message loses control characters and is bounded.
+    #[test]
+    fn a_hard_jail_maps_onto_the_wire_with_a_sanitized_message() {
+        use protonwire_frontend_api::{AgentJailReason, AgentWaitState};
+        use protonwire_protocol::engine::{EngineAgentJail, EngineAgentWait, EngineJailReason};
+        let wait = EngineAgentWait::HardJailed {
+            jails: vec![EngineAgentJail {
+                reason: EngineJailReason::PendingInvoice,
+                code: 86_151,
+                message: format!("pay\u{1b}[31m now\n{}", "x".repeat(1000)),
+            }],
+        };
+        let AgentWaitState::HardJailed { jails } = agent_wait_to_wire(&wait) else {
+            panic!("a hard jail stays hard");
+        };
+        assert_eq!(jails[0].reason, AgentJailReason::PendingInvoice);
+        assert_eq!(jails[0].code, 86_151);
+        assert!(jails[0].message.starts_with("pay[31m now"));
+        assert!(!jails[0].message.chars().any(char::is_control));
+        assert_eq!(jails[0].message.chars().count(), JAIL_MESSAGE_MAX_CHARS);
+        assert_eq!(
+            agent_wait_to_wire(&EngineAgentWait::SoftJailed),
+            AgentWaitState::SoftJailed
+        );
     }
 
     /// M6 3b (FR-87): a port-forwarding request REQUIRES a PF-capable
