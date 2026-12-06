@@ -463,7 +463,7 @@ mod tests {
             entered: Mutex::new(Some(entered_tx)),
             release: Mutex::new(release_rx),
         });
-        let broker = Arc::new(ForkBroker::default());
+        let broker = Arc::new(ForkBroker::without_floor());
         broker.install(Arc::new(Forks(Ok(()))));
         let warmer = Arc::new(CertificateWarmer::new(broker));
         warmer.install(Arc::clone(&store) as Arc<dyn CertificateStore>);
