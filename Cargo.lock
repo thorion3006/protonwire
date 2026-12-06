@@ -5304,6 +5304,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "muon",
+ "nix 0.32.0",
  "proton-srp",
  "protonwire-core",
  "protonwire-frontend-api",
@@ -5312,6 +5313,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "tracing-subscriber",
  "zeroize",
 ]

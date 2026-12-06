@@ -35,6 +35,11 @@ zeroize = { workspace = true }
 # SessionCredentials travel to the FR-7C envelope as a JSON value.
 # Already a workspace dependency and lockfile package.
 serde_json = { workspace = true }
+# The API dialer's SO_MARK (the bypass route for the daemon's own API
+# traffic): nix's safe setsockopt, already a workspace dependency.
+nix = { workspace = true }
+# The resolver's last-known-good fallback notice; workspace dependency.
+tracing = { workspace = true }
 
 [dev-dependencies]
 # Test-only, for the S6 wire seam: drives the real muon hyper transport

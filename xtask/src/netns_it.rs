@@ -43,6 +43,9 @@ const GATED_TARGETS: &[(&str, &str)] = &[
     ("protonwire-pf", "it_nat_pmp"),
     ("protonwire-pf", "it_publish"),
     ("protonwire-daemon", "it_port_forward"),
+    // M6 S3 follow-up: the daemon's API sockets take the bypass while
+    // the tunnel owns the default route (kill switch armed).
+    ("protonwire-daemon", "it_api_bypass"),
     // ("protonwire-daemon", "it_composition"), — M6 1b: WRITTEN but
     // PARKED (the mocked peer vs protun v3.0.5's connection probe:
     // ICMP echo implemented; the simultaneous-open retry exchange

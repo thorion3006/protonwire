@@ -1570,7 +1570,14 @@ fn durable_adapter(
     store: protonwire_api::persist::DurableSessionStore,
 ) -> MuonAuth<TokioBridge, protonwire_api::persist::DurableSessionStore> {
     let app = muon::App::new("linux-vpn@1.0.0").expect("app version");
-    MuonAuth::connect_durable(app, loopback_env(port), "protonwire", store).expect("adapter")
+    MuonAuth::connect_durable(
+        app,
+        loopback_env(port),
+        "protonwire",
+        store,
+        protonwire_api::runtime::TokioOs::default(),
+    )
+    .expect("adapter")
 }
 
 /// The saved credentials, or a panic naming what arrived instead.
