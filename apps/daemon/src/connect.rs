@@ -509,24 +509,31 @@ impl ConnectionLane {
     }
 
     /// Why the live connection's LocalAgent session is waiting, if it
-    /// is (M6 S3, FR-7M: the jail states status surfaces). Read from
-    /// the engine's latest state; `None` with no connection or no wait.
-    pub fn agent_wait_snapshot(&self) -> Option<protonwire_protocol::engine::EngineAgentWait> {
-        let slot: ConnectionSlot = {
+    /// is (M6 S3, FR-7M: the jail states status surfaces), WITH the
+    /// owner of that same connection: both are read under one lane
+    /// lock (the connection slot is per connection), so a jail is never
+    /// paired with another connection's owner. Read from the engine's
+    /// latest state; `None` with no connection or no wait.
+    pub fn agent_wait_snapshot(
+        &self,
+    ) -> Option<(Option<u32>, protonwire_protocol::engine::EngineAgentWait)> {
+        let (owner, slot): (Option<u32>, ConnectionSlot) = {
             let lane = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lane.active
+            let slot = lane
+                .active
                 .as_ref()
-                .map(|active| Arc::clone(&active.connection))?
+                .map(|active| Arc::clone(&active.connection))?;
+            (lane.owner, slot)
         };
         let state = slot
             .lock()
             .ok()
             .and_then(|guard| guard.as_ref().and_then(ActiveConnection::latest_state))?;
         match state.connection {
-            EngineConnectionState::ConnectingToAgent { wait, .. } => wait,
+            EngineConnectionState::ConnectingToAgent { wait, .. } => wait.map(|wait| (owner, wait)),
             _ => None,
         }
     }

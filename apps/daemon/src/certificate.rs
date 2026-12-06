@@ -232,11 +232,13 @@ impl CertificateWarmer {
     /// detaches the running flight. Call it BEFORE clearing the
     /// engine's cache on a logout or account switch.
     pub fn invalidate(&self) {
-        // The account first: a start() racing this sees either the
-        // old account with the old epoch (its flight is detached below
-        // and its writes are fenced) or no account.
-        *self.account.lock().expect("certificate account lock") = None;
+        // ONE critical section under the flight slot lock, shared with
+        // start(): the account clears and the epoch bumps together, so
+        // start() reads either (old account, old epoch) — a flight this
+        // detaches and fences — or (no account). An old account can
+        // never pair with the new epoch.
         let mut slot = self.flight.lock().expect("certificate flight slot lock");
+        *self.account.lock().expect("certificate account lock") = None;
         *self.epoch.write().expect("certificate epoch lock") += 1;
         *slot = None;
     }
@@ -294,14 +296,15 @@ impl CertificateWarmer {
     /// Starts a refresh, or joins the running one of the SAME session.
     fn start(self: &Arc<Self>) -> Option<Flight> {
         let store = self.store.read().expect("certificate store lock").clone()?;
+        let mut slot = self.flight.lock().expect("certificate flight slot lock");
+        // The account AND the epoch are read under the slot lock:
+        // invalidate() clears the one and bumps the other under it, so
+        // the pair always belongs to one session.
         let account = self
             .account
             .lock()
             .expect("certificate account lock")
             .clone()?;
-        let mut slot = self.flight.lock().expect("certificate flight slot lock");
-        // Read under the slot lock: invalidate() bumps the epoch and
-        // detaches the flight under it, so the two always agree.
         let epoch = *self.epoch.read().expect("certificate epoch lock");
         if let Some(flight) = slot.as_ref().filter(|flight| flight.epoch == epoch) {
             return Some(Arc::clone(flight));
