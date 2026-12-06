@@ -49,7 +49,7 @@ edition = "2024"
 # 1.89, 1.90, and 1.93 all failed (details in docs/spike-2026-08.md).
 rust-version = "1.97"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/thorion3006/protonwire"
+repository = "https://github.com/thorion3006/veilport"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
