@@ -1,0 +1,3 @@
+Servers:            3 (cached catalog)
+ETag:               "etag-1"
+Fetched (unix):     1000

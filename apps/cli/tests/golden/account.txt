@@ -1,0 +1,4 @@
+Login status:       logged-in
+Credential source:  Systemd { directory: "/run/credentials/veilport.service", startup_read: Read { schema_version: 1 } }
+Writable store:     declared auto, priority ["secret-service", "encrypted-file"]
+Persistence health: "healthy"

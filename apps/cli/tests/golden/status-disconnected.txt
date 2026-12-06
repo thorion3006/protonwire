@@ -1,0 +1,3 @@
+State:                disconnected
+Network integration:  auto
+Daemon:               0.1.0 (protocol 7)

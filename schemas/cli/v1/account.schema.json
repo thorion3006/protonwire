@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AccountStatus",
+  "description": "The account snapshot behind `account --json` (FR-7H): never a\nsecret, never a fabricated fact — absent fields mean unknown or\nnot-yet-wired, per the S6 discipline.",
+  "type": "object",
+  "properties": {
+    "credential_source": {
+      "description": "The resolved credential INPUT source (FR-7F).",
+      "$ref": "#/$defs/CredentialSourceStatus"
+    },
+    "login_status": {
+      "description": "The daemon account session's login status.",
+      "$ref": "#/$defs/SessionStatus"
+    },
+    "persistence_health": {
+      "description": "Persistence health, when the writable-store half reports one\n(ER-18). Absent until S5b/S5c wires the writable store — never\nfabricated.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PersistenceHealth"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reauthentication_required": {
+      "description": "The connection engine needed an API session and the account\nsession could not provide one (M6 S3, FR-7M): the user must log\nin again. Cleared by the next login or logout; absent (false)\notherwise.",
+      "type": "boolean"
+    },
+    "writable_store": {
+      "description": "The configured WRITABLE store (the S5b/S5c half).",
+      "$ref": "#/$defs/WritableStoreStatus"
+    }
+  },
+  "required": [
+    "login_status",
+    "credential_source",
+    "writable_store"
+  ],
+  "$defs": {
+    "CredentialSourceStatus": {
+      "description": "The resolved credential input source (S5a's two arms).",
+      "oneOf": [
+        {
+          "description": "Values arrive over the IPC surface (the S9 interactive\nprovider).",
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "const": "interactive"
+            }
+          },
+          "required": [
+            "source"
+          ]
+        },
+        {
+          "description": "Read-only import from the systemd credentials directory\n(FR-7F/FR-7J).",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "description": "The resolved `$CREDENTIALS_DIRECTORY`.",
+                  "type": "string"
+                },
+                "startup_read": {
+                  "description": "What the daemon's startup read of the preferred `session`\ncredential found (recorded once, never re-read mid-run).",
+                  "$ref": "#/$defs/CredentialStartupRead"
+                }
+              },
+              "required": [
+                "directory",
+                "startup_read"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "const": "systemd"
+            }
+          },
+          "required": [
+            "source",
+            "data"
+          ]
+        }
+      ]
+    },
+    "CredentialStartupRead": {
+      "description": "The recorded outcome of the daemon's startup read of the systemd\n`session` credential — facts only, never value bytes.",
+      "oneOf": [
+        {
+          "description": "A current, integral FR-7C envelope was readable (the\ntransactional import into the writable store is S5b's; this is\nthe input-half fact).",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "schema_version": {
+                  "description": "The envelope's schema version.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "schema_version"
+              ]
+            },
+            "read": {
+              "type": "string",
+              "const": "read"
+            }
+          },
+          "required": [
+            "read",
+            "data"
+          ]
+        },
+        {
+          "description": "The read refused; `reason` is the typed refusal's value-free\nsummary (the recorded skip reason).",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "description": "Value-free refusal summary.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            "read": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "required": [
+            "read",
+            "data"
+          ]
+        }
+      ]
+    },
+    "PersistenceHealth": {
+      "description": "Writable-store persistence health (ER-18). Carried only when the\nwritable-store half is wired and reporting.",
+      "oneOf": [
+        {
+          "description": "Restart persistence is intact.",
+          "type": "string",
+          "const": "healthy"
+        },
+        {
+          "description": "Restart persistence is at risk; operations requiring durable\nlogin must fail. The reason is value-free.",
+          "type": "object",
+          "properties": {
+            "unhealthy": {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "description": "Value-free failure summary.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unhealthy"
+          ]
+        }
+      ]
+    },
+    "SessionStatus": {
+      "description": "Login status of the daemon's account session (the wire mirror of\nthe adapter's status).",
+      "oneOf": [
+        {
+          "description": "No session exists.",
+          "type": "string",
+          "const": "logged-out"
+        },
+        {
+          "description": "A session exists and is usable.",
+          "type": "string",
+          "const": "logged-in"
+        },
+        {
+          "description": "A session exists but must be refreshed before use.",
+          "type": "string",
+          "const": "needs-refresh"
+        }
+      ]
+    },
+    "WritableStoreStatus": {
+      "description": "The configured writable-store facts (S5b/S5c own the resolution).",
+      "type": "object",
+      "properties": {
+        "declared": {
+          "description": "The declared `account.writable_session_store` vocabulary value.",
+          "type": "string"
+        },
+        "priority": {
+          "description": "The configured `account.writable_store_priority` order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "declared",
+        "priority"
+      ]
+    }
+  }
+}

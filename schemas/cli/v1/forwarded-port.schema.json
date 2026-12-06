@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ForwardedPortDocument",
+  "description": "`veilport port show` and each `port watch` item: the lease, or\n`{\"port\": null}` when port forwarding is not active.",
+  "anyOf": [
+    {
+      "description": "The current lease.",
+      "$ref": "#/$defs/ForwardedPortState"
+    },
+    {
+      "description": "No lease.",
+      "type": "object",
+      "properties": {
+        "port": {
+          "description": "Always `null`.",
+          "type": "null"
+        }
+      },
+      "required": [
+        "port"
+      ]
+    }
+  ],
+  "$defs": {
+    "ForwardedPortPhase": {
+      "description": "The lease phase of a forwarded port (FR-92).",
+      "oneOf": [
+        {
+          "description": "No port yet: the mapping request is in flight or backing off.",
+          "type": "string",
+          "const": "requesting"
+        },
+        {
+          "description": "A port is forwarded and its lease is current.",
+          "type": "string",
+          "const": "active"
+        },
+        {
+          "description": "A port is forwarded but renewals are failing; it is lost at\n`expires_at_unix` unless a renewal succeeds.",
+          "type": "string",
+          "const": "expiring"
+        }
+      ]
+    },
+    "ForwardedPortState": {
+      "description": "The forwarded-port lease as status shows it (FR-92).",
+      "type": "object",
+      "properties": {
+        "expires_at_unix": {
+          "description": "When the gateway drops the mapping unless renewed (Unix seconds).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "failures": {
+          "description": "Consecutive failures: requests while requesting, renewals while\nexpiring; 0 while active.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "phase": {
+          "description": "The lease phase.",
+          "$ref": "#/$defs/ForwardedPortPhase"
+        },
+        "port": {
+          "description": "The forwarded external port (UDP and TCP); absent while\nrequesting.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "renew_at_unix": {
+          "description": "When the next renewal is due (Unix seconds).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "phase",
+        "failures"
+      ]
+    }
+  }
+}

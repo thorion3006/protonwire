@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DaemonStatusDocument",
+  "description": "`veilport daemon status`.",
+  "type": "object",
+  "properties": {
+    "daemon_version": {
+      "description": "The daemon build version.",
+      "type": "string"
+    },
+    "protocol_version": {
+      "description": "The IPC protocol version the daemon speaks.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "state": {
+      "description": "The VPN state.",
+      "$ref": "#/$defs/VpnState"
+    }
+  },
+  "required": [
+    "daemon_version",
+    "protocol_version",
+    "state"
+  ],
+  "$defs": {
+    "VpnState": {
+      "description": "High-level VPN state machine states.",
+      "oneOf": [
+        {
+          "description": "No tunnel exists.",
+          "type": "string",
+          "const": "disconnected"
+        },
+        {
+          "description": "A connection attempt is in progress.",
+          "type": "string",
+          "const": "connecting"
+        },
+        {
+          "description": "A tunnel is up.",
+          "type": "string",
+          "const": "connected"
+        },
+        {
+          "description": "A teardown is in progress.",
+          "type": "string",
+          "const": "disconnecting"
+        }
+      ]
+    }
+  }
+}

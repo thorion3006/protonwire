@@ -1,0 +1,23 @@
+{
+  "login_status": "logged-in",
+  "credential_source": {
+    "source": "systemd",
+    "data": {
+      "directory": "/run/credentials/veilport.service",
+      "startup_read": {
+        "read": "read",
+        "data": {
+          "schema_version": 1
+        }
+      }
+    }
+  },
+  "writable_store": {
+    "declared": "auto",
+    "priority": [
+      "secret-service",
+      "encrypted-file"
+    ]
+  },
+  "persistence_health": "healthy"
+}

@@ -1,0 +1,7 @@
+{
+  "phase": "active",
+  "port": 41234,
+  "renew_at_unix": 1030,
+  "expires_at_unix": 1060,
+  "failures": 0
+}

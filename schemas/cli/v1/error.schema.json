@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CliErrorDocument",
+  "description": "The error document the CLI writes to stderr with `--output json|yaml`\n(FR-127P, PRD §12.3).",
+  "type": "object",
+  "properties": {
+    "error": {
+      "description": "The error.",
+      "$ref": "#/$defs/CliErrorBody"
+    }
+  },
+  "required": [
+    "error"
+  ],
+  "$defs": {
+    "CliErrorBody": {
+      "description": "The body of a [`CliErrorDocument`].",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The stable error code.",
+          "$ref": "#/$defs/CliErrorCode"
+        },
+        "details": {
+          "description": "Typed, redacted context (PRD §12.3 shows it for\n`NO_ELIGIBLE_SERVER`)."
+        },
+        "exit": {
+          "description": "The process exit code (PRD §9.8); always equal to the real exit\nstatus of the process that wrote the document.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "message": {
+          "description": "Human-readable text, already redacted.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "exit",
+        "message"
+      ]
+    },
+    "CliErrorCode": {
+      "description": "The stable error code of a CLI error document (FR-127P). The strings\nare SCREAMING_SNAKE_CASE, as in PRD §12.3, and never change meaning.",
+      "oneOf": [
+        {
+          "description": "See [`RpcErrorCode::NotImplemented`].",
+          "type": "string",
+          "const": "NOT_IMPLEMENTED"
+        },
+        {
+          "description": "See [`RpcErrorCode::InvalidParams`].",
+          "type": "string",
+          "const": "INVALID_PARAMS"
+        },
+        {
+          "description": "See [`RpcErrorCode::UnsupportedProtocol`].",
+          "type": "string",
+          "const": "UNSUPPORTED_PROTOCOL"
+        },
+        {
+          "description": "See [`RpcErrorCode::PermissionDenied`].",
+          "type": "string",
+          "const": "PERMISSION_DENIED"
+        },
+        {
+          "description": "See [`RpcErrorCode::NotAuthenticated`].",
+          "type": "string",
+          "const": "NOT_AUTHENTICATED"
+        },
+        {
+          "description": "See [`RpcErrorCode::EntitlementMissing`].",
+          "type": "string",
+          "const": "ENTITLEMENT_MISSING"
+        },
+        {
+          "description": "See [`RpcErrorCode::NoEligibleServer`].",
+          "type": "string",
+          "const": "NO_ELIGIBLE_SERVER"
+        },
+        {
+          "description": "See [`RpcErrorCode::NetworkUnavailable`].",
+          "type": "string",
+          "const": "NETWORK_UNAVAILABLE"
+        },
+        {
+          "description": "See [`RpcErrorCode::TunnelFailed`].",
+          "type": "string",
+          "const": "TUNNEL_FAILED"
+        },
+        {
+          "description": "See [`RpcErrorCode::KillSwitchFailed`].",
+          "type": "string",
+          "const": "KILL_SWITCH_FAILED"
+        },
+        {
+          "description": "See [`RpcErrorCode::DnsConfigFailed`].",
+          "type": "string",
+          "const": "DNS_CONFIG_FAILED"
+        },
+        {
+          "description": "See [`RpcErrorCode::FirewallFailed`].",
+          "type": "string",
+          "const": "FIREWALL_FAILED"
+        },
+        {
+          "description": "See [`RpcErrorCode::SplitTunnelFailed`].",
+          "type": "string",
+          "const": "SPLIT_TUNNEL_FAILED"
+        },
+        {
+          "description": "See [`RpcErrorCode::PortForwardingFailed`].",
+          "type": "string",
+          "const": "PORT_FORWARDING_FAILED"
+        },
+        {
+          "description": "See [`RpcErrorCode::DaemonBusy`].",
+          "type": "string",
+          "const": "DAEMON_BUSY"
+        },
+        {
+          "description": "See [`RpcErrorCode::ConfigInvalid`].",
+          "type": "string",
+          "const": "CONFIG_INVALID"
+        },
+        {
+          "description": "See [`RpcErrorCode::CredentialBackendUnavailable`].",
+          "type": "string",
+          "const": "CREDENTIAL_BACKEND_UNAVAILABLE"
+        },
+        {
+          "description": "See [`RpcErrorCode::SecureCoreUnavailable`].",
+          "type": "string",
+          "const": "SECURE_CORE_UNAVAILABLE"
+        },
+        {
+          "description": "See [`RpcErrorCode::ProtocolUnavailable`].",
+          "type": "string",
+          "const": "PROTOCOL_UNAVAILABLE"
+        },
+        {
+          "description": "See [`RpcErrorCode::UpstreamCapabilityBlocked`].",
+          "type": "string",
+          "const": "UPSTREAM_CAPABILITY_BLOCKED"
+        },
+        {
+          "description": "See [`RpcErrorCode::UnsupportedChallenge`].",
+          "type": "string",
+          "const": "UNSUPPORTED_CHALLENGE"
+        },
+        {
+          "description": "See [`RpcErrorCode::ConfirmationRequired`].",
+          "type": "string",
+          "const": "CONFIRMATION_REQUIRED"
+        },
+        {
+          "description": "See [`RpcErrorCode::RateLimited`].",
+          "type": "string",
+          "const": "RATE_LIMITED"
+        },
+        {
+          "description": "See [`RpcErrorCode::CredentialPersistenceUnhealthy`].",
+          "type": "string",
+          "const": "CREDENTIAL_PERSISTENCE_UNHEALTHY"
+        },
+        {
+          "description": "See [`RpcErrorCode::Internal`].",
+          "type": "string",
+          "const": "INTERNAL"
+        },
+        {
+          "description": "CLI only: the daemon socket could not be reached (exit 13).",
+          "type": "string",
+          "const": "DAEMON_UNAVAILABLE"
+        },
+        {
+          "description": "CLI only: the command line did not parse (exit 2).",
+          "type": "string",
+          "const": "USAGE"
+        },
+        {
+          "description": "CLI only: the command needed input or a confirmation, but prompting\nwas not allowed (`--no-input`, or stdin is not a TTY) (exit 2).",
+          "type": "string",
+          "const": "INPUT_REQUIRED"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,3 @@
+Groups:             2 built-in (registry reg-1, taxonomy tax-1)
+  proton:fastest-country                 proton       proton-score                 available
+  veilport:fastest-europe                veilport     proton-score                 unavailable (no-eligible-server)

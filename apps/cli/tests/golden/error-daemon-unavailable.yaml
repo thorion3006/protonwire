@@ -1,0 +1,4 @@
+error:
+  code: DAEMON_UNAVAILABLE
+  exit: 13
+  message: 'daemon unavailable at /nonexistent/veilport-golden.sock: No such file or directory (os error 2)'

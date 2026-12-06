@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use veilport_frontend_api::cli::CliErrorCode;
 use veilport_frontend_api::{
     ClientInfo, ClientSurface, ConnectModifiers, ConnectTarget, DaemonState, EVENT_SEQ_RESYNC_NOW,
     EventEnvelope, Request, RequestResult, RpcError, RpcErrorCode,
@@ -56,6 +57,18 @@ impl ClientError {
             ClientError::DaemonUnavailable(_) => 13,
             ClientError::Rpc(rpc) => rpc_exit_code(rpc.code),
             ClientError::Io(_) => 13,
+        }
+    }
+
+    /// The stable CLI error code for this error (PRD FR-127P). It sits
+    /// next to [`ClientError::exit_code`] so the code table and the exit
+    /// table are read and changed together.
+    pub fn error_code(&self) -> CliErrorCode {
+        match self {
+            ClientError::DaemonUnavailable(_) | ClientError::Io(_) => {
+                CliErrorCode::DaemonUnavailable
+            }
+            ClientError::Rpc(rpc) => CliErrorCode::from(rpc.code),
         }
     }
 }
@@ -2638,7 +2651,14 @@ mod tests {
                 expected,
                 "wrong exit code for {code:?}"
             );
+            // FR-127P: the error code travels with the exit code.
+            let error = ClientError::Rpc(RpcError::new(code, "x"));
+            assert_eq!(error.exit_code(), expected);
+            assert_eq!(error.error_code(), CliErrorCode::from(code));
         }
+        let io = ClientError::Io(std::io::Error::other("gone"));
+        assert_eq!(io.error_code(), CliErrorCode::DaemonUnavailable);
+        assert_eq!(io.exit_code(), 13);
     }
 
     /// M6 slice 2: the connect modifiers ride the request verbatim,

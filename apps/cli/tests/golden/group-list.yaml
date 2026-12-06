@@ -1,0 +1,24 @@
+catalog_revision: reg-1
+taxonomy_revision: tax-1
+groups:
+- id: proton:fastest-country
+  label: Label for proton:fastest-country
+  origin: proton
+  definition_source: veilport
+  entitlement: plan-dependent
+  ranking_policy: proton-score
+  allowed_ranking_overrides:
+  - latency
+  availability:
+    available: true
+- id: veilport:fastest-europe
+  label: Label for veilport:fastest-europe
+  origin: veilport
+  definition_source: veilport
+  entitlement: plan-dependent
+  ranking_policy: proton-score
+  allowed_ranking_overrides:
+  - latency
+  availability:
+    available: false
+    reason: no-eligible-server

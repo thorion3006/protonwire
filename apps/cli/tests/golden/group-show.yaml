@@ -1,0 +1,20 @@
+summary:
+  id: proton:anti-censorship
+  label: Label for proton:anti-censorship
+  origin: proton
+  definition_source: veilport
+  entitlement: plan-dependent
+  ranking_policy: proton-score
+  allowed_ranking_overrides:
+  - latency
+  availability:
+    available: true
+immutable: true
+connection_type: standard
+target: fastest
+protocol_override: stealth
+connection_overrides:
+- - netshield
+  - off
+sources:
+- proton-vpn-docs

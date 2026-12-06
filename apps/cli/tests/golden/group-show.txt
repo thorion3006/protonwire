@@ -1,0 +1,9 @@
+Group:              proton:anti-censorship
+Label:              Label for proton:anti-censorship
+Origin:             proton (defined by veilport)
+Policy:             proton-score (overrides: latency)
+Target:             fastest
+Protocol override:  stealth
+Override:           netshield = off (composed at connect time)
+Availability:       available
+Sources:            proton-vpn-docs

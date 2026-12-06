@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ServersRefreshReport",
+  "description": "The scheduler's report for one manual refresh (FR-11/FR-13I): what\nthe refresh did, whether this caller joined an in-flight refresh,\nand the pacing facts that follow.",
+  "type": "object",
+  "properties": {
+    "coalesced": {
+      "description": "`true` when this caller joined an already in-flight refresh\n(T-25 single-flight coalescing).",
+      "type": "boolean"
+    },
+    "next_eligible_unix": {
+      "description": "The next automatic eligibility the refresh set (Unix seconds).",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "outcome": {
+      "description": "What the refresh did.",
+      "$ref": "#/$defs/ServersRefreshOutcome"
+    },
+    "suppression_until_unix": {
+      "description": "The active suppression deadline after the refresh, if any\n(ER-16: no path may bypass it).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "outcome",
+    "coalesced",
+    "next_eligible_unix"
+  ],
+  "$defs": {
+    "ServersRefreshOutcome": {
+      "description": "What one catalog refresh did.",
+      "oneOf": [
+        {
+          "description": "A new catalog revision was fetched and committed.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "etag": {
+                  "description": "The new revision's `ETag`, when the API sent one.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "const": "changed"
+            }
+          },
+          "required": [
+            "outcome",
+            "data"
+          ]
+        },
+        {
+          "description": "The stored revision was still current (an ETag match).",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "not-modified"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "The upstream rate-limited the refresh; the suppression\ndeadline in the report governs the next attempt.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "retry_after_seconds": {
+                  "description": "The `Retry-After` delay the API supplied, if any\n(already clamped at the adapter's parse seam).",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "const": "rate-limited"
+            }
+          },
+          "required": [
+            "outcome",
+            "data"
+          ]
+        },
+        {
+          "description": "The refresh failed; `reason` is a stable, never-secret\ndescription.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "description": "Stable failure description.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            "outcome": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "outcome",
+            "data"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -4,7 +4,8 @@
 //! daemon ↔ client Unix-socket boundary. All three first-party clients
 //! (CLI, TUI, GUI) and the shared client SDK consume these types; the daemon
 //! produces them. JSON Schemas are generated from these types by
-//! `cargo xtask schema-gen` and committed under `schemas/frontend/`.
+//! `cargo xtask schema-gen` and committed under `schemas/frontend/`; the CLI
+//! output documents in [`cli`] are published under `schemas/cli/`.
 //!
 //! Wire compatibility rules:
 //!
@@ -16,6 +17,7 @@
 //!   must perform a full-state resynchronization via [`Request::GetState`].
 
 pub mod catalog;
+pub mod cli;
 pub mod event;
 pub mod proto;
 pub mod recents;

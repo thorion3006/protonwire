@@ -34,7 +34,7 @@ subcommands:
   m49-verify             verify resources/geo/un-m49.csv against docs/connection-groups.yaml
   groups-gen [--check]   regenerate (or check) crates/core/src/groups/registry.rs (FR-23I)
   dep-graph              enforce monorepo dependency rules (forbidden edges, lockfiles, wildcards)
-  schema-gen [--check]   regenerate (or check) JSON Schemas from veilport-frontend-api
+  schema-gen [--check]   regenerate (or check) the frontend and CLI JSON Schemas from veilport-frontend-api
   license-scan           license inventory: unlicensed-baseline drift + GPL-3 compatibility (NFR-35)
   release-guard          distribution gate: re-runs the live license scan, then requires the clearance marker
   sbom                   SBOM generation (stub; lands in Milestone 8)

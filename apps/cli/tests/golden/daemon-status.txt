@@ -1,0 +1,1 @@
+daemon 0.1.0 is alive (protocol 7, state connecting)

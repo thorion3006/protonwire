@@ -1,0 +1,7 @@
+Selected:           UK#42 (GB, tier 2)
+Policy:             official (proton-score)
+Signals:            score 1.25, load 37%
+Group:              proton:fastest-country (proton, proton-default)
+Physical country:   DE (explicit request)
+Considered:         20 candidates, 6 survivor(s); eliminated: 12 missing_feature, 2 offline
+Features:           [p2p]
