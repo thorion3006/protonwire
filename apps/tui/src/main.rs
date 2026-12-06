@@ -26,7 +26,7 @@ use ratatui::crossterm::event::{Event as TermEvent, KeyCode, KeyEventKind, KeyMo
 use ratatui::crossterm::{execute, terminal};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use protonwire_client::{ClientError, ProtonwireClient};
@@ -500,6 +500,37 @@ fn feature_change(key: char, requested: &AgentFeatures) -> Option<ConnectModifie
     Some(change)
 }
 
+/// Where a feature change stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChangePhase {
+    /// No change running: a feature key may send one.
+    Idle,
+    /// Sent; the daemon has not answered yet.
+    Sending(ConnectModifiers),
+    /// Acknowledged; waiting for a snapshot that shows it requested.
+    Confirming {
+        change: ConnectModifiers,
+        since: Instant,
+    },
+}
+
+/// How long an acknowledged change waits for a snapshot showing it
+/// before the keys unlock anyway (the refresh runs every [`REFRESH`]).
+const CONFIRM_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether `requested` carries every knob `change` set.
+fn reflects(change: &ConnectModifiers, requested: &AgentFeatures) -> bool {
+    change
+        .netshield
+        .is_none_or(|level| requested.netshield_level == Some(level))
+        && change
+            .vpn_accelerator
+            .is_none_or(|on| requested.split_tcp == Some(on))
+        && change
+            .nat
+            .is_none_or(|nat| requested.random_nat == Some(nat == NatMode::Moderate))
+}
+
 /// The footer's key help.
 const KEY_HELP: &str = "q quit · n NetShield · a accelerator · m NAT";
 
@@ -532,9 +563,10 @@ struct LoopState {
     /// The feature-change channel (M6 S4); `None` makes the feature keys
     /// report that changes are unavailable.
     changes: Option<(ChangeSender, Arc<OutcomeSlot>)>,
-    /// One change at a time: a second key while one is in flight would
-    /// compute its overlay from a request about to be replaced.
-    change_in_flight: bool,
+    /// One change at a time, until a snapshot shows it requested: a
+    /// second key computes its value from the snapshot, so it must not
+    /// read one that predates the first change (the Codex P2 on #49).
+    change: ChangePhase,
 }
 
 impl LoopState {
@@ -545,7 +577,7 @@ impl LoopState {
             started_at: Instant::now(),
             notice: String::new(),
             changes: None,
-            change_in_flight: false,
+            change: ChangePhase::Idle,
         }
     }
 
@@ -555,22 +587,41 @@ impl LoopState {
         self
     }
 
-    /// Takes a finished change's result into the notice.
-    fn drain_outcome(&mut self) {
-        let Some(outcome) = self.changes.as_ref().and_then(|(_, slot)| slot.take()) else {
-            return;
-        };
-        self.change_in_flight = false;
-        self.notice = match outcome {
-            Ok(()) => "features updated; Applied follows once the server confirms".into(),
-            Err(error) => format!("feature change refused: {error}"),
-        };
+    /// Takes a finished change's result into the notice, and ends the
+    /// confirmation wait once a snapshot shows the change requested (or
+    /// after [`CONFIRM_WAIT`]). Runs every frame, after the snapshots.
+    fn drain_outcome(&mut self, now: Instant) {
+        if let Some(outcome) = self.changes.as_ref().and_then(|(_, slot)| slot.take()) {
+            let sent = std::mem::replace(&mut self.change, ChangePhase::Idle);
+            match outcome {
+                Ok(()) => {
+                    if let ChangePhase::Sending(change) = sent {
+                        self.change = ChangePhase::Confirming { change, since: now };
+                    }
+                    self.notice =
+                        "features updated; Applied follows once the server confirms".into();
+                }
+                Err(error) => self.notice = format!("feature change refused: {error}"),
+            }
+        }
+        if let ChangePhase::Confirming { change, since } = &self.change {
+            let shown = match &self.snapshot {
+                Some(Ok(state)) => state
+                    .features
+                    .as_ref()
+                    .is_some_and(|features| reflects(change, &features.requested)),
+                _ => false,
+            };
+            if shown || now.saturating_duration_since(*since) >= CONFIRM_WAIT {
+                self.change = ChangePhase::Idle;
+            }
+        }
     }
 
     /// A feature key: compute the change from the connection's current
     /// request and hand it to the change channel.
     fn request_change(&mut self, key: char) {
-        if self.change_in_flight {
+        if !matches!(self.change, ChangePhase::Idle) {
             self.notice = "a feature change is still in progress".into();
             return;
         }
@@ -589,8 +640,8 @@ impl LoopState {
             self.notice = "feature changes are unavailable here".into();
             return;
         };
-        send(change);
-        self.change_in_flight = true;
+        send(change.clone());
+        self.change = ChangePhase::Sending(change);
         self.notice = "changing features…".into();
     }
 
@@ -698,7 +749,7 @@ fn drive(
         while let Some((fetched_at, snapshot)) = drain() {
             state.on_snapshot(snapshot, fetched_at);
         }
-        state.drain_outcome();
+        state.drain_outcome(Instant::now());
         if let Flow::Exit = termination_check(terminate, restore) {
             return Ok(());
         }
@@ -751,7 +802,9 @@ fn render(frame: &mut ratatui::Frame, view: &DashboardView<'_>) {
         KEY_HELP,
         Style::default().add_modifier(Modifier::DIM),
     )));
-    let paragraph = Paragraph::new(lines).block(
+    // Wrapped: a jail message or a long value must not be clipped at the
+    // border on an 80-column terminal.
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::default()
             .borders(Borders::ALL)
             .title(" ProtonWire — Dashboard "),
@@ -791,41 +844,49 @@ fn agent_wait_lines(wait: Option<&AgentWaitState>) -> Vec<Line<'static>> {
     }
 }
 
-/// One feature set as a summary: only the requested (`Some`) knobs.
-fn features_summary(features: &AgentFeatures) -> String {
-    let mut parts = Vec::new();
+/// One feature set, one knob per line under `heading` (only the
+/// requested, `Some`, knobs): a single summary line overflowed an
+/// 80-column terminal (the Codex P2 on #49).
+fn knob_lines(heading: &str, features: &AgentFeatures) -> Vec<Line<'static>> {
+    let on_off = |on: bool| if on { "on" } else { "off" };
+    let mut knobs: Vec<(&str, String)> = Vec::new();
     if let Some(level) = features.netshield_level {
-        parts.push(format!("netshield={level}"));
+        knobs.push(("NetShield", level.to_string()));
     }
     if let Some(split_tcp) = features.split_tcp {
-        parts.push(format!("accelerator={split_tcp}"));
+        knobs.push(("VPN Accelerator", on_off(split_tcp).to_owned()));
     }
     if let Some(random_nat) = features.random_nat {
-        parts.push(format!("moderate-nat={random_nat}"));
+        knobs.push((
+            "NAT",
+            if random_nat { "moderate" } else { "strict" }.to_owned(),
+        ));
     }
     if let Some(port_forwarding) = features.port_forwarding {
-        parts.push(format!("port-forwarding={port_forwarding}"));
+        knobs.push(("Port forwarding", on_off(port_forwarding).to_owned()));
     }
-    if parts.is_empty() {
-        "no preferences".to_owned()
-    } else {
-        parts.join(" ")
+    if knobs.is_empty() {
+        return vec![key_value(heading, "no preferences")];
     }
+    let mut lines = vec![key_value(heading, "")];
+    lines.extend(
+        knobs
+            .into_iter()
+            .map(|(knob, value)| key_value(&format!("  {knob}"), &value)),
+    );
+    lines
 }
 
 /// The T-39 block: requested, applied (or unconfirmed), refused.
 fn feature_lines(features: &FeaturesState) -> Vec<Line<'static>> {
-    let mut lines = vec![key_value(
-        "Features requested",
-        &features_summary(&features.requested),
-    )];
-    lines.push(match &features.applied {
-        Some(applied) => key_value("Features applied", &features_summary(applied)),
-        None => key_value("Features applied", "unconfirmed (waiting on the server)"),
-    });
+    let mut lines = knob_lines("Requested", &features.requested);
+    match &features.applied {
+        Some(applied) => lines.extend(knob_lines("Applied", applied)),
+        None => lines.push(key_value("Applied", "unconfirmed (waiting on the server)")),
+    }
     if !features.refused.is_empty() {
         let refused: Vec<String> = features.refused.iter().map(ToString::to_string).collect();
-        lines.push(key_value("Features refused", &refused.join(", ")));
+        lines.push(key_value("Refused", &refused.join(", ")));
     }
     lines
 }
@@ -1159,15 +1220,53 @@ mod tests {
             }]
         );
 
-        // The refusal reaches the notice and frees the channel.
+        // The refusal reaches the notice and frees the channel at once.
+        let now = Instant::now();
         outcomes.publish(Err("permission-denied: another user".into()));
-        state.drain_outcome();
+        state.drain_outcome(now);
         assert!(state.notice.contains("refused: permission-denied"));
-        assert!(!state.on_key(key('n')));
+        assert!(!state.on_key(key('a')));
         assert_eq!(sent.lock().unwrap().len(), 2);
+
+        // An acknowledged change keeps the keys gated until a snapshot
+        // shows it (the Codex P2 on #49): pressing `a` again before the
+        // refresh would toggle from the stale snapshot and resend `false`.
         outcomes.publish(Ok(()));
-        state.drain_outcome();
+        state.drain_outcome(now);
         assert!(state.notice.starts_with("features updated"));
+        assert!(!state.on_key(key('a')));
+        assert_eq!(state.notice, "a feature change is still in progress");
+        assert_eq!(sent.lock().unwrap().len(), 2);
+
+        // The post-change snapshot unlocks the keys, and the next toggle
+        // reads the new value.
+        let mut changed = test_state();
+        changed.features = Some(FeaturesState {
+            requested: AgentFeatures {
+                split_tcp: Some(false),
+                ..Default::default()
+            },
+            applied: None,
+            refused: Vec::new(),
+        });
+        state.on_snapshot(Ok(changed), now);
+        state.drain_outcome(now);
+        assert!(!state.on_key(key('a')));
+        assert_eq!(
+            sent.lock().unwrap().last(),
+            Some(&ConnectModifiers {
+                vpn_accelerator: Some(true),
+                ..Default::default()
+            })
+        );
+
+        // With no confirming snapshot, the keys unlock after CONFIRM_WAIT.
+        outcomes.publish(Ok(()));
+        state.drain_outcome(now);
+        state.drain_outcome(now + super::CONFIRM_WAIT / 2);
+        assert!(!matches!(state.change, super::ChangePhase::Idle));
+        state.drain_outcome(now + super::CONFIRM_WAIT);
+        assert_eq!(state.change, super::ChangePhase::Idle);
     }
 
     /// M6 S4 (FR-7M, T-39): the dashboard renders the account hold and
@@ -1214,9 +1313,30 @@ mod tests {
             refused: vec![FeatureSetting::Netshield],
         };
         let lines = text(super::feature_lines(&features));
-        assert!(lines[0].ends_with("netshield=malware accelerator=false"));
-        assert!(lines[1].ends_with("unconfirmed (waiting on the server)"));
-        assert!(lines[2].ends_with("netshield"));
+        assert_eq!(
+            lines,
+            vec![
+                format!("{:<20}", "Requested"),
+                format!("{:<20}malware", "  NetShield"),
+                format!("{:<20}off", "  VPN Accelerator"),
+                format!("{:<20}unconfirmed (waiting on the server)", "Applied"),
+                format!("{:<20}netshield", "Refused"),
+            ]
+        );
+        // Every knob fits an 80-column terminal on its own line (78 inside
+        // the border), the longest NetShield level included.
+        let widest = super::knob_lines(
+            "Applied",
+            &AgentFeatures {
+                netshield_level: Some(NetshieldLevel::AdultAdsTrackersMalware),
+                split_tcp: Some(true),
+                random_nat: Some(true),
+                port_forwarding: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(widest.len(), 5);
+        assert!(widest.iter().all(|line| line.width() <= 78));
     }
 
     /// pr-champion R7-3, re-pinned for R9-4: the delivery mechanism's
