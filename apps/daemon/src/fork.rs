@@ -74,6 +74,8 @@ pub struct ForkBroker {
     /// The latest queued request from another slot (taken under the
     /// `in_flight` lock, so a request is never lost between them).
     queued: Mutex<Option<QueuedFork>>,
+    /// Serializes every fork (both paths) across the floor wait.
+    forking: Mutex<()>,
     last_fork: Mutex<Option<Instant>>,
     floor: Duration,
     reauthentication_required: AtomicBool,
@@ -85,6 +87,7 @@ impl Default for ForkBroker {
             source: RwLock::new(None),
             in_flight: Mutex::new(None),
             queued: Mutex::new(None),
+            forking: Mutex::new(()),
             last_fork: Mutex::new(None),
             floor: FORK_MIN_INTERVAL,
             reauthentication_required: AtomicBool::new(false),
@@ -113,7 +116,8 @@ impl ForkBroker {
     /// Forks now, on the caller's thread (the pre-connect certificate
     /// path: no connection exists to hand the selector to). A fork the
     /// account cannot make marks reauthentication required, as the
-    /// in-connection path does.
+    /// in-connection path does. Paced and serialized with every other
+    /// fork (it may wait out the floor).
     ///
     /// # Errors
     /// [`ForkFailure`] when no selector could be made (no source is a
@@ -121,12 +125,21 @@ impl ForkBroker {
     pub fn fork_now(&self) -> Result<EngineForkSelector, ForkFailure> {
         let source = self.source.read().expect("fork source lock").clone();
         let outcome = source.map_or(Err(ForkFailure::ReauthenticationRequired), |source| {
-            source.fork()
+            self.paced_fork(source.as_ref())
         });
         if matches!(outcome, Err(ForkFailure::ReauthenticationRequired)) {
             self.reauthentication_required.store(true, Ordering::SeqCst);
         }
         outcome
+    }
+
+    /// A broker with no pacing floor (tests that are not about it).
+    #[cfg(test)]
+    pub(crate) fn without_floor() -> Self {
+        Self {
+            floor: Duration::ZERO,
+            ..Self::default()
+        }
     }
 
     /// Sets the reauthentication flag as a failed fork would (tests).
@@ -169,9 +182,7 @@ impl ForkBroker {
         let broker = Arc::clone(self);
         let slot = Arc::clone(slot);
         Some(std::thread::spawn(move || {
-            broker.wait_for_floor();
-            let outcome = source.fork();
-            *broker.last_fork.lock().expect("fork floor lock") = Some(Instant::now());
+            let outcome = broker.paced_fork(source.as_ref());
             match outcome {
                 Ok(selector) => {
                     let delivered = slot
@@ -215,6 +226,17 @@ impl ForkBroker {
                 queued();
             }
         }))
+    }
+
+    /// Every fork, pre-connect or in-connection, runs here: one at a
+    /// time, and never sooner than the floor after the previous one
+    /// (a retrying connect cannot outpace the API-abuse floor).
+    fn paced_fork(&self, source: &dyn ForkSource) -> Result<EngineForkSelector, ForkFailure> {
+        let _serial = self.forking.lock().expect("fork serial lock");
+        self.wait_for_floor();
+        let outcome = source.fork();
+        *self.last_fork.lock().expect("fork floor lock") = Some(Instant::now());
+        outcome
     }
 
     fn wait_for_floor(&self) {
@@ -419,6 +441,37 @@ mod tests {
         let broker = Arc::new(ForkBroker::default());
         let slot: Arc<Mutex<Option<Live>>> = Arc::new(Mutex::new(None));
         assert!(broker.request(&slot).is_none());
+    }
+
+    /// The pre-connect path keeps the floor too, and shares it with the
+    /// in-connection worker.
+    #[test]
+    fn pre_connect_forks_keep_the_floor_shared_with_the_worker() {
+        let floor = Duration::from_millis(150);
+        let broker = Arc::new(ForkBroker {
+            floor,
+            ..ForkBroker::default()
+        });
+        broker.install(Arc::new(Scripted(Mutex::new(vec![
+            Ok(selector()),
+            Ok(selector()),
+            Ok(selector()),
+        ]))));
+        let started = Instant::now();
+        broker.fork_now().expect("first fork");
+        broker.fork_now().expect("second fork");
+        assert!(started.elapsed() >= floor, "a retry outpaced the floor");
+        let slot = Arc::new(Mutex::new(Some(Live(Arc::new(Recorder::default())))));
+        let before = Instant::now();
+        broker
+            .request(&slot)
+            .expect("a fork starts")
+            .join()
+            .unwrap();
+        assert!(
+            before.elapsed() >= floor / 2,
+            "the worker ignored the floor"
+        );
     }
 
     #[test]
