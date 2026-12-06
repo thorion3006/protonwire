@@ -307,6 +307,7 @@ fn it32_the_lane_composes_engine_and_net_session() {
         Ipv6Desired::Blocked,
         veilport_net::session::KillSwitchPosture::On, // the IT tears down non-permanently
         None,                                         // the ownership record stays in memory
+        None, // no legacy pass: the netns shares the host's /etc
     )
     .expect("the net context starts (mark allocated)");
     assert_ne!(net.mark, 0);

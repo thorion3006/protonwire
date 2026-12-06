@@ -16,6 +16,8 @@ use veilport_frontend_api::{
 };
 use veilport_ipc::{ConnectError, IpcClient, RequestError, SecurityChecks};
 
+pub mod legacy;
+
 /// Re-export so clients never need a direct veilport-ipc dependency.
 pub use veilport_ipc::SecurityChecks as IpcSecurityChecks;
 
@@ -178,7 +180,9 @@ fn unexpected_result(what: &str, result: RequestResult) -> ClientError {
 
 impl VeilportClient {
     /// Connects with production defaults: the socket from
-    /// [`SOCKET_ENV`] or [`DEFAULT_SOCKET_PATH`], with strict trust checks.
+    /// [`resolve_socket_from_env`] (`VEILPORT_SOCKET`, the deprecated
+    /// [`legacy::LEGACY_SOCKET_ENV`], or [`DEFAULT_SOCKET_PATH`]), with strict trust
+    /// checks.
     ///
     /// [`DEV_UNSAFE_SOCKET_ENV`] relaxes the trust checks only in debug
     /// builds (`cfg!(debug_assertions)`); release builds always verify the
@@ -187,8 +191,7 @@ impl VeilportClient {
     /// [`IpcSecurityChecks::dev_unchecked()`] explicitly via
     /// [`VeilportClient::connect_to`].
     pub fn connect_default(surface: ClientSurface) -> Result<Self, ClientError> {
-        let path = resolve_socket_path(None, std::env::var(SOCKET_ENV).ok().as_deref());
-        Self::connect_to(&path, surface, security_checks_from_env())
+        connect_with_socket_override(None, surface)
     }
 
     /// Connects to an explicit socket with explicit checks (tests, tooling).
@@ -730,32 +733,164 @@ pub fn security_checks_from_env() -> IpcSecurityChecks {
     )
 }
 
-/// Resolves the daemon socket path (Codex PR review finding 6): an explicit
-/// `--socket` flag wins, then `VEILPORT_SOCKET`, then the documented
-/// default. Pure so the precedence is unit-testable — the env read stays in
-/// the callers because edition 2024 makes `set_var` unsafe and the workspace
-/// denies `unsafe_code` (same seam as [`checks_for`]).
-pub fn resolve_socket_path(socket: Option<&Path>, env_override: Option<&str>) -> PathBuf {
-    match socket {
-        Some(path) => path.to_owned(),
-        None => env_override
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_PATH)),
+/// Where a resolved daemon socket path came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketSource {
+    /// The explicit `--socket` flag.
+    Flag,
+    /// [`SOCKET_ENV`] (`VEILPORT_SOCKET`).
+    Env,
+    /// The deprecated [`legacy::LEGACY_SOCKET_ENV`] alias. Remove after
+    /// the first Veilport release.
+    LegacyEnv,
+    /// [`DEFAULT_SOCKET_PATH`].
+    Default,
+    /// The pre-rename [`legacy::LEGACY_DEFAULT_SOCKET_PATH`], used because
+    /// the new default did not exist. Remove after the first Veilport
+    /// release.
+    LegacyDefault,
+}
+
+/// A resolved daemon socket path plus its provenance (so a caller can
+/// surface the deprecation notice where its terminal allows).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSocket {
+    /// The socket to dial.
+    pub path: PathBuf,
+    /// Which input chose it.
+    pub source: SocketSource,
+}
+
+impl ResolvedSocket {
+    /// The one-line deprecation notice when a legacy spelling chose the
+    /// path, else `None`. Names env vars and paths only — never a value
+    /// that could be secret.
+    #[must_use]
+    pub fn deprecation_notice(&self) -> Option<String> {
+        match self.source {
+            SocketSource::LegacyEnv => Some(format!(
+                "{} is deprecated and will stop working after this release; set {} instead",
+                legacy::LEGACY_SOCKET_ENV,
+                SOCKET_ENV
+            )),
+            SocketSource::LegacyDefault => Some(format!(
+                "{DEFAULT_SOCKET_PATH} not found; using the pre-rename daemon socket {} (an \
+                 older daemon is still running — restart it to finish the upgrade)",
+                legacy::LEGACY_DEFAULT_SOCKET_PATH
+            )),
+            SocketSource::Flag | SocketSource::Env | SocketSource::Default => None,
+        }
     }
+
+    /// The one-release fallback for a partial upgrade: when the path came
+    /// from the default and the new default is absent (`probe` reports
+    /// `NotFound` — ENOENT, e.g. `/run/veilport` was never created) while
+    /// the pre-rename socket exists, dial the pre-rename socket so a new
+    /// client can still reach (and stop) an old daemon. Any other probe
+    /// error keeps the new default (the connect then reports it). An
+    /// explicit flag or env value is never second-guessed. The usual trust
+    /// checks still apply to whichever path is dialed.
+    ///
+    /// `probe` is `std::fs::symlink_metadata`-shaped so tests can fake
+    /// the filesystem.
+    #[must_use]
+    pub fn with_legacy_default_fallback<T>(
+        self,
+        probe: impl Fn(&Path) -> std::io::Result<T>,
+    ) -> Self {
+        if self.source != SocketSource::Default {
+            return self;
+        }
+        let new_missing =
+            matches!(probe(&self.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let legacy_path = Path::new(legacy::LEGACY_DEFAULT_SOCKET_PATH);
+        if new_missing && probe(legacy_path).is_ok() {
+            Self {
+                path: legacy_path.to_owned(),
+                source: SocketSource::LegacyDefault,
+            }
+        } else {
+            self
+        }
+    }
+}
+
+/// Resolves the daemon socket path and its provenance (Codex PR review
+/// finding 6, plus the rename alias): `--socket` > `VEILPORT_SOCKET` >
+/// [`legacy::LEGACY_SOCKET_ENV`] (deprecated) > [`DEFAULT_SOCKET_PATH`]. Pure so the
+/// precedence is unit-testable — the env read stays in
+/// [`resolve_socket_from_env`] because edition 2024 makes `set_var` unsafe
+/// and the workspace denies `unsafe_code` (same seam as [`checks_for`]).
+#[must_use]
+pub fn resolve_socket(
+    socket: Option<&Path>,
+    env: Option<&str>,
+    legacy_env: Option<&str>,
+) -> ResolvedSocket {
+    let (path, source) = match (socket, env, legacy_env) {
+        (Some(path), _, _) => (path.to_owned(), SocketSource::Flag),
+        (None, Some(env), _) => (PathBuf::from(env), SocketSource::Env),
+        (None, None, Some(legacy)) => (PathBuf::from(legacy), SocketSource::LegacyEnv),
+        (None, None, None) => (PathBuf::from(DEFAULT_SOCKET_PATH), SocketSource::Default),
+    };
+    ResolvedSocket { path, source }
+}
+
+/// Resolves the daemon socket path from the flag (CLI `--socket`, TUI
+/// `--socket`; GUI passes `None`) and the process environment, then applies
+/// the one-release legacy-default fallback against the real filesystem.
+/// Silent: surface [`ResolvedSocket::deprecation_notice`] yourself, or use
+/// [`announce_socket_deprecation`]. This is THE resolver CLI, TUI and GUI
+/// share.
+#[must_use]
+pub fn resolve_socket_from_env(socket: Option<&Path>) -> ResolvedSocket {
+    resolve_socket(
+        socket,
+        std::env::var(SOCKET_ENV).ok().as_deref(),
+        std::env::var(legacy::LEGACY_SOCKET_ENV).ok().as_deref(),
+    )
+    .with_legacy_default_fallback(|path: &Path| std::fs::symlink_metadata(path))
+}
+
+/// Resolves the daemon socket path ignoring the deprecated alias env var:
+/// `socket` > `env_override` > [`DEFAULT_SOCKET_PATH`]. Kept for callers
+/// that pass an already-chosen env value; new code uses
+/// [`resolve_socket_from_env`] (or [`resolve_socket`] in tests).
+#[must_use]
+pub fn resolve_socket_path(socket: Option<&Path>, env_override: Option<&str>) -> PathBuf {
+    resolve_socket(socket, env_override, None).path
+}
+
+static SOCKET_NOTICE: std::sync::Once = std::sync::Once::new();
+
+/// Prints `resolved`'s deprecation notice (if any) to stderr, at most
+/// once per process — every later call is a no-op, even with a different
+/// `resolved`. A full-screen client (the TUI) calls this BEFORE entering
+/// the alternate screen; that latches the notice so connects made while
+/// the terminal is in raw mode never write to stderr.
+pub fn announce_socket_deprecation(resolved: &ResolvedSocket) {
+    SOCKET_NOTICE.call_once(|| {
+        if let Some(notice) = resolved.deprecation_notice() {
+            eprintln!("warning: {notice}");
+        }
+    });
 }
 
 /// Connects with an optional socket override and the SDK check policy.
 ///
 /// This is the connection entry point apps should use: it resolves the
-/// `--socket` flag and `VEILPORT_SOCKET` (flag wins — see
-/// [`resolve_socket_path`]) plus the (debug-only) bypass in one place, so
-/// clients never assemble the policy themselves.
+/// socket through [`resolve_socket_from_env`] (flag > `VEILPORT_SOCKET` >
+/// deprecated [`legacy::LEGACY_SOCKET_ENV`] > default, with the one-release
+/// pre-rename default fallback), prints any deprecation notice once per
+/// process ([`announce_socket_deprecation`]), and applies the
+/// (debug-only) bypass, so clients never assemble the policy themselves.
 pub fn connect_with_socket_override(
     socket: Option<&Path>,
     surface: ClientSurface,
 ) -> Result<VeilportClient, ClientError> {
-    let path = resolve_socket_path(socket, std::env::var(SOCKET_ENV).ok().as_deref());
-    VeilportClient::connect_to(&path, surface, security_checks_from_env())
+    let resolved = resolve_socket_from_env(socket);
+    announce_socket_deprecation(&resolved);
+    VeilportClient::connect_to(&resolved.path, surface, security_checks_from_env())
 }
 
 #[cfg(test)]
@@ -2410,5 +2545,160 @@ mod socket_resolution_tests {
             resolve_socket_path(None, None),
             PathBuf::from(DEFAULT_SOCKET_PATH)
         );
+    }
+
+    /// The rename alias: --socket > VEILPORT_SOCKET > the deprecated
+    /// `legacy::LEGACY_SOCKET_ENV` > default, across the full presence
+    /// space.
+    #[test]
+    fn rename_alias_precedence_over_every_input_combination() {
+        let flag = Some(Path::new("/run/flag.sock"));
+        // (flag, VEILPORT_SOCKET, legacy env, expected path, expected source)
+        type Case<'a> = (
+            Option<&'a Path>,
+            Option<&'a str>,
+            Option<&'a str>,
+            &'a str,
+            SocketSource,
+        );
+        let cases: [Case<'_>; 8] = [
+            (
+                flag,
+                Some("/new"),
+                Some("/old"),
+                "/run/flag.sock",
+                SocketSource::Flag,
+            ),
+            (
+                flag,
+                None,
+                Some("/old"),
+                "/run/flag.sock",
+                SocketSource::Flag,
+            ),
+            (
+                flag,
+                Some("/new"),
+                None,
+                "/run/flag.sock",
+                SocketSource::Flag,
+            ),
+            (flag, None, None, "/run/flag.sock", SocketSource::Flag),
+            (None, Some("/new"), Some("/old"), "/new", SocketSource::Env),
+            (None, Some("/new"), None, "/new", SocketSource::Env),
+            (None, None, Some("/old"), "/old", SocketSource::LegacyEnv),
+            (None, None, None, DEFAULT_SOCKET_PATH, SocketSource::Default),
+        ];
+        for (flag, env, legacy_env, path, source) in cases {
+            let resolved = resolve_socket(flag, env, legacy_env);
+            assert_eq!(
+                resolved,
+                ResolvedSocket {
+                    path: PathBuf::from(path),
+                    source
+                },
+                "flag={flag:?} env={env:?} legacy={legacy_env:?}"
+            );
+        }
+        // The legacy-unaware wrapper never reads the alias.
+        assert_eq!(
+            resolve_socket_path(None, None),
+            PathBuf::from(DEFAULT_SOCKET_PATH)
+        );
+    }
+
+    #[test]
+    fn only_legacy_sources_carry_a_one_line_deprecation_notice() {
+        let notice = resolve_socket(None, None, Some("/old"))
+            .deprecation_notice()
+            .expect("the alias env warns");
+        assert!(notice.contains(legacy::LEGACY_SOCKET_ENV) && notice.contains(SOCKET_ENV));
+        assert!(
+            !notice.contains("/old"),
+            "the notice names the variable, not its value"
+        );
+        assert!(!notice.contains('\n'));
+        let fallback = ResolvedSocket {
+            path: PathBuf::from(legacy::LEGACY_DEFAULT_SOCKET_PATH),
+            source: SocketSource::LegacyDefault,
+        };
+        let notice = fallback.deprecation_notice().expect("the fallback warns");
+        assert!(notice.contains(legacy::LEGACY_DEFAULT_SOCKET_PATH) && !notice.contains('\n'));
+        for resolved in [
+            resolve_socket(Some(Path::new("/f")), None, Some("/old")),
+            resolve_socket(None, Some("/new"), Some("/old")),
+            resolve_socket(None, None, None),
+        ] {
+            assert_eq!(resolved.deprecation_notice(), None, "{resolved:?}");
+        }
+    }
+
+    fn fake_fs(present: &'static [&'static str]) -> impl Fn(&Path) -> std::io::Result<()> {
+        move |path| {
+            if present.iter().any(|p| Path::new(p) == path) {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::NotFound.into())
+            }
+        }
+    }
+
+    #[test]
+    fn missing_new_default_falls_back_to_an_existing_legacy_socket() {
+        let resolved = resolve_socket(None, None, None)
+            .with_legacy_default_fallback(fake_fs(&[legacy::LEGACY_DEFAULT_SOCKET_PATH]));
+        assert_eq!(
+            resolved,
+            ResolvedSocket {
+                path: PathBuf::from(legacy::LEGACY_DEFAULT_SOCKET_PATH),
+                source: SocketSource::LegacyDefault,
+            }
+        );
+    }
+
+    #[test]
+    fn present_new_default_wins_over_the_legacy_socket() {
+        let resolved = resolve_socket(None, None, None).with_legacy_default_fallback(fake_fs(&[
+            DEFAULT_SOCKET_PATH,
+            legacy::LEGACY_DEFAULT_SOCKET_PATH,
+        ]));
+        assert_eq!(resolved.source, SocketSource::Default);
+        assert_eq!(resolved.path, PathBuf::from(DEFAULT_SOCKET_PATH));
+    }
+
+    #[test]
+    fn neither_socket_present_keeps_the_new_default() {
+        let resolved = resolve_socket(None, None, None).with_legacy_default_fallback(fake_fs(&[]));
+        assert_eq!(resolved.source, SocketSource::Default);
+        assert_eq!(resolved.path, PathBuf::from(DEFAULT_SOCKET_PATH));
+    }
+
+    #[test]
+    fn a_non_enoent_probe_error_does_not_fall_back() {
+        // EACCES on the new default is not "absent": dial it and let the
+        // connect report the real error rather than silently using another
+        // daemon's socket.
+        let probe = |path: &Path| -> std::io::Result<()> {
+            if path == Path::new(DEFAULT_SOCKET_PATH) {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        };
+        let resolved = resolve_socket(None, None, None).with_legacy_default_fallback(probe);
+        assert_eq!(resolved.source, SocketSource::Default);
+    }
+
+    #[test]
+    fn explicit_choices_never_fall_back() {
+        let only_legacy = fake_fs(&[legacy::LEGACY_DEFAULT_SOCKET_PATH]);
+        for resolved in [
+            resolve_socket(Some(Path::new("/missing/flag.sock")), None, None),
+            resolve_socket(None, Some("/missing/env.sock"), None),
+            resolve_socket(None, None, Some("/missing/old-env.sock")),
+        ] {
+            let after = resolved.clone().with_legacy_default_fallback(&only_legacy);
+            assert_eq!(after, resolved);
+        }
     }
 }

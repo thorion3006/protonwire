@@ -154,6 +154,48 @@ daemon peer. The development bypass variable is honored **only in debug
 builds** and exists for per-user socket directories; release builds always
 run the full checks.
 
+## Upgrading from ProtonWire
+
+Veilport was called ProtonWire before. A host that ran the ProtonWire
+build upgrades in place: the daemon migrates its state on the first
+start, and the old spellings below still work **for one release** (each
+use logs a one-line deprecation warning). They are removed in the release
+after the first Veilport release, so switch to the new spelling now.
+
+**Stop the old daemon first.** The new daemon refuses to start (exit 1)
+while the old one still serves `/run/protonwire/protonwire.sock`, because
+both would own the same state and kill switch. A stale (non-listening),
+root-owned old socket is removed automatically.
+
+### What the first start does
+
+| Old | New | What happens |
+| --- | --- | --- |
+| `/var/lib/protonwire/` | `/var/lib/veilport/` | Moved once, before any store opens (one `rename`, or copy-then-remove across filesystems). The saved login, the kill-switch record, the routing-table ids, the forwarded-port owner and per-user overlays come along. An empty `/var/lib/veilport` (for example a systemd `StateDirectory=` mount) is filled from the old tree. If both hold data, the new one wins and the old one is left with a warning. An old tree that fails the ownership/permission check is **not** moved and the daemon **exits 15**: fix its ownership (root:root, no group/world write) or move it yourself. |
+| `/var/cache/protonwire/` | `/var/cache/veilport/` | Moved when the new one is absent, otherwise removed (it is regenerable). |
+| Secret Service entry `protonwire` / `session` | `veilport` / `session` | Copied on the first load, the old entry deleted after the copy. |
+| nftables `inet protonwire` | `inet veilport` | Removed when its `pw-gen-*` marker matches the migrated kill-switch record (or, with `kill_switch: permanent`, replaced atomically by the new table). Without that proof it is left in place and logged: if it is yours, run `nft delete table inet protonwire`. |
+| Link `protonwire0` | `veilport0` | Never deleted (the old build never left one behind, so a surviving link is someone else's). Logged; if nothing needs it, run `ip link del protonwire0`. |
+| `/etc/resolv.protonwire.tmp`, `protonwire-early-firewall.service` | — | Removed when provably the old build's. A `/etc/resolv.conf` still carrying the `# Managed by ProtonWire` header is only reported: restore it from your backup or network manager. |
+
+### Deprecated aliases (one release)
+
+| Old spelling | New spelling | Notes |
+| --- | --- | --- |
+| `/etc/protonwire/config.yaml` | `/etc/veilport/config.yaml` | Read (same strict checks) only when the new file is absent. When both exist the old one is **ignored** with a warning: merge what you need into the new file. Never moved. |
+| `PROTONWIRE_SOCKET` | `VEILPORT_SOCKET` | `VEILPORT_SOCKET` wins when both are set. |
+| `/run/protonwire/protonwire.sock` | `/run/veilport/veilport.sock` | Clients fall back to the old socket only while the new one does not exist (a half-upgraded host). |
+| systemd credentials `protonwire-session`, `protonwire-username`, `protonwire-password` | `veilport-session`, `veilport-username`, `veilport-password` | Only for the default names; a configured name is used as written. |
+| socket group `protonwire` | `veilport` | Used only when the `veilport` group is missing **and** the host provably ran ProtonWire (an old state tree, config or socket was found). Rename it: `groupmod -n veilport protonwire`. |
+| group ids `protonwire:fastest-*` | `veilport:fastest-*` | Exact ids only; responses report the new id. |
+| `group list --origin protonwire` | `--origin veilport` | Also matches an older daemon's catalog. |
+| `/etc/iproute2/rt_tables` names `protonwire-main`, `protonwire-bypass`, `protonwire-lan` | `veilport-main`, `veilport-bypass`, `veilport-lan` | Accepted as names for the same tables; rename the entries. |
+| `PROTONWIRE_GUI=1` (dev shell) | `VEILPORT_GUI=1` | `.envrc` only. |
+
+`PROTONWIRE_DEV_UNSAFE_SOCKET` has **no** alias: it is a debug-only trust
+bypass. Log filters (`RUST_LOG`, `daemon.log_level`) that name
+`protonwire_*` targets silently stop matching; use `veilport_*`.
+
 ## License
 
 GPL-3.0-or-later (see `LICENSE` and `COPYING.md`).

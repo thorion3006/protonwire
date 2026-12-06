@@ -896,6 +896,18 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The rename guard: own-crate tracing targets are module paths
+    /// rooted at the crate name, so a stale prefix would silently treat
+    /// every own crate as a dependency (capped at DEBUG in release).
+    #[test]
+    fn own_target_prefix_matches_this_crates_name() {
+        assert!(
+            env!("CARGO_CRATE_NAME").starts_with(OWN_TARGET_PREFIX),
+            "OWN_TARGET_PREFIX must prefix the crate name"
+        );
+        assert!(module_path!().starts_with(OWN_TARGET_PREFIX));
+    }
+
     #[derive(Clone, Default)]
     struct SharedBuffer {
         data: std::sync::Arc<Mutex<Vec<u8>>>,

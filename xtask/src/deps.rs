@@ -1022,8 +1022,8 @@ root-table-star = { version = "*" }
         let adjacency = resolve_adjacency(&metadata).unwrap();
         assert_eq!(
             adjacency["veilport-cli"],
-            ["veilport-client", "veilport-helper", "serde"],
-            "the adjacency must carry the resolved edges"
+            ["serde", "veilport-client", "veilport-helper"],
+            "the adjacency must carry the resolved edges (sorted)"
         );
 
         let violations = transitive_forbidden_edges(&adjacency);

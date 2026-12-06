@@ -63,6 +63,15 @@ impl TableKind {
             TableKind::Lan => "veilport-lan",
         }
     }
+
+    /// Whether an rt_tables `name` at this kind's id names THIS lane:
+    /// the canonical name, or — for one release — the previous build's
+    /// ([`crate::legacy::legacy_rt_table_name`]). Both corroborate and
+    /// neither contradicts; [`legacy_named_tables`] lists the old
+    /// spellings so the daemon can ask the admin to rename them.
+    pub fn accepts_name(self, name: &str) -> bool {
+        name == self.canonical_name() || name == crate::legacy::legacy_rt_table_name(self)
+    }
 }
 
 /// How a planned table id was chosen.
@@ -220,6 +229,22 @@ fn parse_rt_tables_id(text: &str) -> Result<u32, std::num::ParseIntError> {
     u32::from_str_radix(digits, radix)
 }
 
+/// rt_tables entries still spelled the previous build's way
+/// (`<id> <legacy-name>`), with the lane each names — the daemon warns
+/// once per entry so the administrator renames it before the alias is
+/// dropped. Pure; the planner already accepts these names.
+pub fn legacy_named_tables(named: &BTreeMap<u32, String>) -> Vec<(u32, TableKind)> {
+    named
+        .iter()
+        .filter_map(|(id, name)| {
+            TableKind::ALL
+                .into_iter()
+                .find(|kind| name == crate::legacy::legacy_rt_table_name(*kind))
+                .map(|kind| (*id, kind))
+        })
+        .collect()
+}
+
 /// Decide the plan: per kind — the persisted id unless contradicted
 /// by a foreign name, else the preferred id if free, else the first
 /// conflict-free id above it. Never mutates, never flushes; the
@@ -255,11 +280,11 @@ fn resolve(kind: TableKind, survey: &TableSurvey, claimed: &BTreeSet<u32>) -> Ta
             || survey
                 .named
                 .get(&id)
-                .is_some_and(|name| name == kind.canonical_name());
+                .is_some_and(|name| kind.accepts_name(name));
         let contradicted = survey
             .named
             .get(&id)
-            .is_some_and(|name| name != kind.canonical_name());
+            .is_some_and(|name| !kind.accepts_name(name));
         // A syntactically valid state file can still hold a CORRUPT
         // record: a kernel-reserved id (e.g. `main: 254`), an id the
         // record assigns to a SIBLING lane too (ambiguous — only the
@@ -491,6 +516,91 @@ not-an-entry
             plan.assignment(TableKind::Main).provenance,
             Provenance::Persisted
         );
+    }
+
+    /// The previous build's spelling of `kind`'s rt_tables name (through
+    /// the legacy module, so removing it breaks these tests at compile
+    /// time rather than leaving stale literals behind).
+    fn old(kind: TableKind) -> &'static str {
+        crate::legacy::legacy_rt_table_name(kind)
+    }
+
+    #[test]
+    fn legacy_rt_tables_names_corroborate_and_never_contradict() {
+        // An admin-added legacy `main` name (the previous build's
+        // spelling) at our persisted, occupied id: still name-proven,
+        // NOT a foreign squatter.
+        let persisted = PersistedTables {
+            main: 51820,
+            bypass: 51821,
+            lan: 51822,
+        };
+        let plan = plan_tables(&survey(
+            &[
+                (51820, old(TableKind::Main)),
+                (51821, old(TableKind::Bypass)),
+                (51822, old(TableKind::Lan)),
+            ],
+            &[51820, 51821, 51822],
+            Some(persisted),
+        ));
+        for kind in TableKind::ALL {
+            assert_eq!(
+                plan.assignment(kind),
+                TableAssignment {
+                    kind,
+                    id: kind.preferred_id(),
+                    provenance: Provenance::Persisted
+                },
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_legacy_name_on_the_wrong_lane_still_contradicts() {
+        // The legacy bypass name at the MAIN lane's id names a different
+        // lane: the alias is per kind, not a blanket brand match.
+        let persisted = PersistedTables {
+            main: 53000,
+            bypass: 53001,
+            lan: 53002,
+        };
+        let plan = plan_tables(&survey(
+            &[(53000, old(TableKind::Bypass))],
+            &[],
+            Some(persisted),
+        ));
+        assert!(!plan.owns(53000));
+        assert_eq!(
+            plan.assignment(TableKind::Main).provenance,
+            Provenance::Preferred
+        );
+    }
+
+    #[test]
+    fn a_legacy_name_alone_proves_nothing_without_the_record() {
+        let plan = plan_tables(&survey(&[(51820, old(TableKind::Main))], &[], None));
+        assert!(!plan.owns(51820));
+        assert_eq!(plan.assignment(TableKind::Main).id, 51823);
+    }
+
+    #[test]
+    fn legacy_named_tables_lists_only_old_spellings() {
+        // A bare legacy brand (no lane suffix) is no table name at all.
+        let brand = crate::legacy::LEGACY_NFT_TABLE;
+        let named = parse_rt_tables(&format!(
+            "51820 {}\n51821 veilport-bypass\n51822 {}\n9 {brand}\n",
+            old(TableKind::Main),
+            old(TableKind::Lan)
+        ));
+        assert_eq!(
+            legacy_named_tables(&named),
+            vec![(51820, TableKind::Main), (51822, TableKind::Lan)]
+        );
+        assert!(TableKind::Bypass.accepts_name(old(TableKind::Bypass)));
+        assert!(TableKind::Bypass.accepts_name("veilport-bypass"));
+        assert!(!TableKind::Bypass.accepts_name(old(TableKind::Main)));
     }
 
     #[test]

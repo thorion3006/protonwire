@@ -69,21 +69,29 @@ pub fn apply_early_firewall(generation: GenerationId) -> Result<(), KillSwitchEr
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos() | 1) // nonzero
         .unwrap_or(0x5A01); // fallback constant if clock fails
-    let policy = KillSwitchPolicy {
-        tun_ifindex: 0,      // No TUN at boot — the oif==0 permit matches nothing
-        allow_dhcp_v4: true, // DHCP must work for the uplink to configure
-        lan_permits: Vec::new(),
-        bypass_mark: nonce_mark,
-        // No TUN at boot: nothing reaches the local-service address
-        // until the daemon's connect re-arms with its own policy.
-        blocked_destinations: Vec::new(),
-    };
+    let policy = idle_policy(nonce_mark);
     // The enforcement probe: lo is the only always-present interface
     // at boot. The probe proves the switch is applied (the ruleset
     // + the behavioral drop); the lo-permit means the probe's own
     // packet dies at the terminal drop (NOT the lo accept) — proving
     // the default-drop is the active policy.
     kill_switch::apply("lo", "lo", &policy, generation, None)
+}
+
+/// The NO-SESSION permanent policy: drop-all except loopback, v4 DHCP
+/// (the uplink must keep its lease) and sockets carrying `bypass_mark`.
+/// No TUN, no LAN permits, no blocked destinations (nothing reaches the
+/// local-service address until a connect re-arms with its own policy).
+/// Shared by the early-boot unit and the legacy-table conversion
+/// ([`crate::legacy`]).
+pub fn idle_policy(bypass_mark: u32) -> KillSwitchPolicy {
+    KillSwitchPolicy {
+        tun_ifindex: 0, // resolved from the caller's TUN stand-in (`lo`)
+        allow_dhcp_v4: true,
+        lan_permits: Vec::new(),
+        bypass_mark,
+        blocked_destinations: Vec::new(),
+    }
 }
 
 /// Remove the early firewall — ONLY the explicit disable path

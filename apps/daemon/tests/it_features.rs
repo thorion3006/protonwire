@@ -81,6 +81,7 @@ fn it33_a_mid_session_feature_change_rides_the_reconcile_epoch() {
         Ipv6Desired::Blocked,
         veilport_net::session::KillSwitchPosture::On,
         None,
+        None, // no legacy pass: the netns shares the host's /etc
     )
     .expect("the net context starts (mark allocated)");
 

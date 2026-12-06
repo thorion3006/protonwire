@@ -119,6 +119,28 @@ pub enum NetStartupError {
     Netlink(String),
 }
 
+/// The host paths the startup legacy pass (the pre-rename build's
+/// leftovers, `veilport_net::legacy::cleanup_legacy`) inspects. `None`
+/// to [`NetContext::startup`] skips the pass (the netns ITs, which share
+/// the host's `/etc`).
+#[derive(Debug, Clone)]
+pub struct LegacyHost {
+    /// `/etc/resolv.conf`.
+    pub resolv_conf: std::path::PathBuf,
+    /// `/etc/systemd/system`.
+    pub systemd_unit_dir: std::path::PathBuf,
+}
+
+impl LegacyHost {
+    /// The production host paths.
+    pub fn system() -> Self {
+        Self {
+            resolv_conf: "/etc/resolv.conf".into(),
+            systemd_unit_dir: "/etc/systemd/system".into(),
+        }
+    }
+}
+
 /// The per-daemon net context (one, built at startup).
 pub struct NetContext {
     /// The allocated bypass mark — the engine's outer sockets carry
@@ -166,6 +188,13 @@ impl NetContext {
     /// the mark against the live world, survey the uplink, and load
     /// the kill-switch ownership record from `state` (the daemon's
     /// state file; `None` keeps the record in memory only).
+    ///
+    /// With `legacy`, the pre-rename build's leftovers (its kill-switch
+    /// table, resolv.conf temp, early-boot unit; a link still under its
+    /// TUN name is only reported) are handled once — AFTER the record
+    /// loads (the legacy table's ownership proof; the state directory
+    /// was migrated before this runs) and BEFORE the preserved switch is
+    /// released or anything connects (`settle_startup`).
     pub fn startup(
         runtime: tokio::runtime::Handle,
         tun_ifname: String,
@@ -173,7 +202,10 @@ impl NetContext {
         ipv6: Ipv6Desired,
         kill_switch_posture: KillSwitchPosture,
         state: Option<StateStore>,
+        legacy: Option<&LegacyHost>,
     ) -> Result<Self, NetStartupError> {
+        let kill_switch = KillSwitchRecord::load(state);
+        let recorded_generation = kill_switch.installed();
         // Everything netlink runs INSIDE one block_on: the
         // connection constructor itself needs an active reactor at
         // call time (calling it on a plain thread panics in
@@ -200,7 +232,6 @@ impl NetContext {
             Ok::<_, NetStartupError>((mark, uplink, handle))
         })?;
         let rt_tables = std::fs::read_to_string("/etc/iproute2/rt_tables").unwrap_or_default();
-        let kill_switch = KillSwitchRecord::load(state);
         let generation = AtomicU32::new(first_generation(kill_switch.installed()));
         let context = Self {
             mark,
@@ -215,8 +246,61 @@ impl NetContext {
             kill_switch,
             generation,
         };
-        context.release_preserved_switch(veilport_net::session::release_preserved);
+        context.settle_startup(
+            |context| {
+                if let Some(host) = legacy {
+                    context.run_legacy_pass(host, recorded_generation);
+                }
+            },
+            veilport_net::session::release_preserved,
+        );
         Ok(context)
+    }
+
+    /// THE STARTUP ORDER the upgrade path depends on: the legacy pass
+    /// first — while the record still names the generation that proves
+    /// the previous build's table — and only then the release of a
+    /// preserved switch (a release first would forget that proof and
+    /// strand the legacy drop table).
+    pub(crate) fn settle_startup(
+        &self,
+        legacy_pass: impl FnOnce(&Self),
+        release: impl FnOnce(
+            KillSwitchPosture,
+            Option<GenerationId>,
+        ) -> Result<Option<GenerationId>, KillSwitchError>,
+    ) {
+        legacy_pass(self);
+        self.release_preserved_switch(release);
+    }
+
+    /// The previous build's leftovers ([`veilport_net::legacy::cleanup_legacy`]),
+    /// logged one line per action. Runs its blocking nftables calls
+    /// inline on the startup thread (via `block_on`, never a worker).
+    fn run_legacy_pass(&self, host: &LegacyHost, recorded_generation: Option<GenerationId>) {
+        let report = self.runtime.block_on(veilport_net::legacy::cleanup_legacy(
+            &self.handle,
+            &veilport_net::legacy::LegacyCleanupInputs {
+                recorded_generation,
+                posture: self.kill_switch_posture,
+                bypass_mark: self.mark,
+                uplink_ifname: self.uplink_ifname.as_deref(),
+                configured_tun_ifname: &self.tun_ifname,
+                resolv_conf: &host.resolv_conf,
+                systemd_unit_dir: &host.systemd_unit_dir,
+            },
+        ));
+        // `Removed(g)` leaves the record naming g: the release that
+        // follows finds no table of ours and settles it. `Converted`
+        // keeps it (the new table carries the same generation).
+        crate::upgrade::emit(&crate::upgrade::legacy_cleanup_notes(
+            &report,
+            &host.resolv_conf,
+        ));
+        crate::upgrade::emit(&crate::upgrade::legacy_rt_tables_notes(&self.rt_tables));
+        if report.needs_daemon_reload() {
+            crate::upgrade::reload_systemd();
+        }
     }
 
     /// The startup release: a switch a former `permanent` posture
@@ -617,6 +701,34 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(store.path().parent().expect("dir"));
         }
+    }
+
+    /// The upgrade path's ordering: the legacy pass runs FIRST, while
+    /// the record still names the preserved generation (the previous
+    /// build's table's proof), and the release only after it.
+    #[test]
+    fn startup_runs_the_legacy_pass_before_the_release() {
+        let runtime = runtime();
+        let preserved = GenerationId(17);
+        let context = test_context(&runtime, KillSwitchPosture::Off, None);
+        context.kill_switch.record_installed(preserved);
+        let order = std::cell::RefCell::new(Vec::new());
+        context.settle_startup(
+            |context| {
+                assert_eq!(
+                    context.kill_switch.installed(),
+                    Some(preserved),
+                    "the legacy pass must still see the record"
+                );
+                order.borrow_mut().push("legacy");
+            },
+            |_, recorded| {
+                order.borrow_mut().push("release");
+                Ok(recorded)
+            },
+        );
+        assert_eq!(*order.borrow(), ["legacy", "release"]);
+        assert_eq!(context.kill_switch.installed(), None, "then released");
     }
 
     /// A refused release (a lookalike, a netfilter error) never fails

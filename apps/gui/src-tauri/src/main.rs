@@ -31,6 +31,20 @@ use veilport_frontend_api::{ClientSurface, ConnectModifiers};
 /// it cannot freeze the webview either.
 const DAEMON_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The production daemon target every GUI command connects to: the
+/// socket path and trust checks, resolved exactly as the CLI and TUI
+/// resolve them ([`veilport_client::resolve_socket_from_env`] — the
+/// shared resolver, including the one-release legacy socket env alias
+/// and the pre-rename default fallback for a partial upgrade). The one
+/// place the GUI reads the socket environment; the GUI never names an
+/// env var or a socket path of its own. A deprecation notice goes to
+/// stderr once per process.
+fn daemon_target() -> (PathBuf, IpcSecurityChecks) {
+    let resolved = veilport_client::resolve_socket_from_env(None);
+    veilport_client::announce_socket_deprecation(&resolved);
+    (resolved.path, veilport_client::security_checks_from_env())
+}
+
 /// The one Milestone 1 command: a full daemon state snapshot (R9-5).
 ///
 /// `async` per Tauri v2's command conventions: the macro's async arm hands
@@ -43,11 +57,7 @@ const DAEMON_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// on the blocking pool.
 #[tauri::command]
 async fn daemon_state() -> Result<serde_json::Value, String> {
-    let socket = veilport_client::resolve_socket_path(
-        None,
-        std::env::var(veilport_client::SOCKET_ENV).ok().as_deref(),
-    );
-    let checks = veilport_client::security_checks_from_env();
+    let (socket, checks) = daemon_target();
     daemon_query(socket, checks).await
 }
 
@@ -88,11 +98,7 @@ fn fetch_state(client: &mut VeilportClient) -> Result<serde_json::Value, String>
 /// [`daemon_state`]'s does.
 #[tauri::command]
 async fn update_features(modifiers: ConnectModifiers) -> Result<(), String> {
-    let socket = veilport_client::resolve_socket_path(
-        None,
-        std::env::var(veilport_client::SOCKET_ENV).ok().as_deref(),
-    );
-    let checks = veilport_client::security_checks_from_env();
+    let (socket, checks) = daemon_target();
     tauri::async_runtime::spawn_blocking(move || {
         let mut client = VeilportClient::connect_to(&socket, ClientSurface::Gui, checks)
             .map_err(|e| e.to_string())?;
@@ -414,5 +420,32 @@ mod tests {
             err.to_lowercase().contains("timed out") || err.to_lowercase().contains("unavailable"),
             "the error must name the unreachable daemon, got: {err}"
         );
+    }
+
+    /// The rename's user-visible identity (Veilport): the Tauri bundle
+    /// identifier (which also names the per-user webview data/config
+    /// dirs and the app id), productName and the window title, plus the
+    /// webview's own title. Pinned so a stray edit cannot regress the app
+    /// id the icons and packaging are named after.
+    #[test]
+    fn app_identity_is_veilport() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf parses");
+        assert_eq!(conf["identifier"], "io.github.thorion3006.Veilport");
+        assert_eq!(conf["productName"], "Veilport");
+        assert_eq!(conf["app"]["windows"][0]["title"], "Veilport");
+        let html = include_str!("../../ui/index.html");
+        assert!(html.contains("<title>Veilport</title>"));
+    }
+
+    /// Every GUI command connects to the client SDK's resolved socket:
+    /// the GUI adds no path or env var of its own, so whatever the SDK's
+    /// resolver decides is what the GUI dials.
+    #[test]
+    fn daemon_target_delegates_to_the_client_resolver() {
+        let (socket, _checks) = daemon_target();
+        // The SHARED resolver (alias + legacy-default fallback aware),
+        // not the legacy-unaware `resolve_socket_path` wrapper.
+        assert_eq!(socket, veilport_client::resolve_socket_from_env(None).path);
     }
 }

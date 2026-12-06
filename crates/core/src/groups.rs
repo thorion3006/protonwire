@@ -39,6 +39,7 @@ use crate::selection::{
 };
 use veilport_store::catalog::CatalogDocument;
 
+pub mod legacy;
 mod registry;
 
 /// The registry document's own provenance stamp — which catalog
@@ -284,8 +285,23 @@ pub fn all_groups() -> &'static [GroupEntry] {
 /// Looks one group up by stable namespaced ID. Unknown IDs are
 /// `None` — the typed never-fallback refusal for CONNECT paths lives
 /// at [`resolve_group`].
+///
+/// A deprecated pre-rename id (the exact
+/// [`legacy::LEGACY_GROUP_IDS`] table) resolves to its `veilport:*`
+/// entry with a once-per-process deprecation warning; the returned
+/// entry carries the NEW id. Remove the alias after the first Veilport
+/// release.
 pub fn group(id: &str) -> Option<&'static GroupEntry> {
-    registry::REGISTRY.iter().find(|entry| entry.id == id)
+    let canonical = match legacy::canonical_group_id(id) {
+        Some(canonical) => {
+            legacy::warn_legacy_group_id(id, canonical);
+            canonical
+        }
+        None => id,
+    };
+    registry::REGISTRY
+        .iter()
+        .find(|entry| entry.id == canonical)
 }
 
 /// The six primary regions of the taxonomy (generated).
@@ -353,7 +369,8 @@ pub enum GroupError {
     /// match, never another group's outcome.
     #[error(
         "unknown group `{id}`: not part of the canonical catalog — stable ids are the `proton:*` \
-         official sets and the `veilport:fastest-*` regional sets"
+         official sets and the `veilport:fastest-*` regional sets{hint}",
+        hint = legacy::UNKNOWN_GROUP_HINT
     )]
     UnknownGroup {
         /// The requested id.
@@ -914,6 +931,46 @@ mod tests {
                 err.to_string().contains(unknown),
                 "the refusal names the id: {err}"
             );
+        }
+    }
+
+    /// The rename alias (one release): every exact pre-rename id resolves
+    /// to the canonical entry, which carries — and therefore reports —
+    /// the NEW id; resolution through `resolve_group` matches the new
+    /// id's outcome exactly.
+    #[test]
+    fn legacy_group_ids_resolve_to_the_canonical_entry() {
+        for (legacy_id, canonical) in legacy::LEGACY_GROUP_IDS {
+            let entry = group(legacy_id).unwrap_or_else(|| panic!("`{legacy_id}` must resolve"));
+            assert_eq!(entry.id, canonical, "the entry reports the new id");
+            assert!(std::ptr::eq(entry, group(canonical).unwrap()));
+            assert_eq!(resolve(legacy_id).unwrap(), resolve(canonical).unwrap());
+        }
+    }
+
+    /// The alias is an exact table, not a namespace prefix rewrite: an
+    /// unknown id in the legacy namespace is the typed refusal naming the
+    /// id the user sent, and the refusal text points at the new namespace.
+    #[test]
+    fn unknown_legacy_namespace_ids_are_still_refused() {
+        let origin = legacy::LEGACY_GROUP_ORIGIN;
+        for unknown in [
+            format!("{origin}:fastest-antarctica"),
+            format!("{origin}:"),
+            origin.to_owned(),
+        ] {
+            let unknown = unknown.as_str();
+            assert!(group(unknown).is_none(), "`{unknown}` must not resolve");
+            let err = resolve(unknown).unwrap_err();
+            assert_eq!(
+                err,
+                GroupError::UnknownGroup {
+                    id: unknown.to_owned()
+                }
+            );
+            let text = err.to_string();
+            assert!(text.contains("`veilport:fastest-*`"), "{text}");
+            assert!(text.contains("deprecated"), "{text}");
         }
     }
 

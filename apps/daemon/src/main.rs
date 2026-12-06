@@ -47,6 +47,7 @@ fn main() {
         Some(Path::new("/")),
         None,
         true,
+        Some(&veilport_daemon::upgrade::UpgradeHost::system()),
     );
     if code != 0 {
         std::process::exit(code);
@@ -163,6 +164,7 @@ fn run(
     trust_root: Option<&Path>,
     cache_dir: Option<&Path>,
     install_lane: bool,
+    upgrade: Option<&veilport_daemon::upgrade::UpgradeHost>,
 ) -> i32 {
     // M2 S12: the terminating-signal handler goes in FIRST — a signal
     // arriving during config load or bind is recorded in the flag, and
@@ -193,9 +195,21 @@ fn run(
     // control the root daemon. A violation is a hard load error and takes
     // the exit-15 path below; the `--config` flag overrides WHERE the
     // document lives, never the trust rule applied to it.
+    //
+    // Upgrade path (remove after the first Veilport release): in
+    // production, an absent default document falls back to the previous
+    // build's path, through the SAME strict load; an explicit `--config`
+    // is never redirected. The deprecation line (or, when both exist,
+    // the ignored-legacy warning) is logged once tracing is up. `upgrade`
+    // is `None` in the harness runs, which never touch the system tree.
+    let config_choice = if upgrade.is_some() {
+        veilport_store::legacy::system_config_with_legacy_fallback(&paths.system_config)
+    } else {
+        veilport_store::legacy::SystemConfigChoice::verbatim(&paths.system_config)
+    };
     let loaded = match trust_root {
-        Some(trust_root) => SystemConfig::load_strict(&paths.system_config, trust_root),
-        None => SystemConfig::load(&paths.system_config),
+        Some(trust_root) => SystemConfig::load_strict(&config_choice.path, trust_root),
+        None => SystemConfig::load(&config_choice.path),
     };
     let loaded = match loaded {
         Ok(loaded) => loaded,
@@ -209,6 +223,29 @@ fn run(
         .clone()
         .unwrap_or_else(|| loaded.config.daemon.log_level.clone());
     init_tracing(&level);
+    if let Some(message) = config_choice.deprecation_message() {
+        warn!("{message}");
+    }
+    if let Some(message) = config_choice.ignored_legacy_message() {
+        warn!("{message}");
+    }
+    // Upgrade path, production only (the harness never touches the
+    // system tree): a still-running previous daemon refuses start-up
+    // (exit 1), a stale legacy socket goes, then the state and cache
+    // directories migrate once — BEFORE any store, cache, scheduler or
+    // session opens below. A refused state migration is fatal (exit 15,
+    // the fs-trust refusal class): starting anyway would replace the
+    // session and the kill-switch record with empty state.
+    let upgraded = match upgrade {
+        Some(host) => match veilport_daemon::upgrade::run_startup_gate(host, &paths) {
+            Ok(evidence) => evidence || config_choice.saw_legacy(),
+            Err(stop) => {
+                eprintln!("veilport-daemon: {stop}");
+                return stop.exit_code();
+            }
+        },
+        None => false,
+    };
     // pr-champion WO-9: SystemConfig::load warns about a missing file
     // before any subscriber exists, so that record is discarded — re-emit
     // it now that tracing is initialized, or operators would never learn
@@ -231,7 +268,20 @@ fn run(
     // group — and bind_with_group applies the hand-off only when running
     // as root, so dev launches without the group are unaffected.
     let config_socket_path = config.daemon.socket_path.clone();
-    let config_socket_group = config.daemon.socket_group.clone();
+    // Upgrade path: the default group falls back to the previous build's
+    // group for one release when only that one exists AND this host
+    // provably ran the previous build (production only; the store logs
+    // the deprecation). Without that evidence a same-named group is
+    // never trusted: the bind fails on the missing default.
+    let config_socket_group = if upgrade.is_some() {
+        veilport_store::legacy::resolve_socket_group_live(
+            config.daemon.socket_group.as_deref(),
+            upgraded,
+        )
+        .group
+    } else {
+        config.daemon.socket_group.clone()
+    };
     let bus = Arc::new(veilport_ipc::EventBus::new());
     // The S9 service construction below needs the validated policy too;
     // both holders share one Arc.
@@ -469,6 +519,9 @@ fn wire_production_lane(
         // permanent switch outlives the daemon process, and the next
         // process must prove the preserved table as its own.
         Some(veilport_store::StateStore::new(paths.state_file.clone())),
+        // The previous build's kernel and host leftovers are cleaned
+        // inside the startup survey, before the release below.
+        Some(&veilport_daemon::netctx::LegacyHost::system()),
     )
     .map_err(|e| format!("net context: {e}"))?;
     // The daemon's own API sockets carry the engine's bypass mark from
@@ -487,7 +540,7 @@ fn wire_production_lane(
     // version without a `name@version` shape, and the API refuses one
     // it does not know — the S1 finding).
     let facade = Arc::new(facade);
-    let user_agent = "Veilport".to_owned();
+    let user_agent = veilport_daemon::api_user_agent();
     // M6 S3: the certificate is fetched before a connection, into the
     // same cache, identifying exactly as the connection's LocalAgent.
     services.certificates.install(Arc::new(
@@ -843,7 +896,7 @@ mod tests {
             }
         };
 
-        let code = run(args, &init, None, Some(&cache_dir), false);
+        let code = run(args, &init, None, Some(&cache_dir), false, None);
         assert_eq!(code, 1, "the blocked socket directory must fail the bind");
 
         let entries = log.snapshot();
@@ -915,7 +968,14 @@ mod tests {
             // No subscriber install (the FU-A test owns the process's
             // single global install); trust_root None keeps the loader
             // on its plain semantics for the scratch-tree path.
-            let _ = exit_tx.send(run(args, &|_level: &str| {}, None, Some(&cache_dir), false));
+            let _ = exit_tx.send(run(
+                args,
+                &|_level: &str| {},
+                None,
+                Some(&cache_dir),
+                false,
+                None,
+            ));
         });
 
         // Wait for the socket, then handshake a live session through it.
@@ -1021,13 +1081,92 @@ mod tests {
             socket_dir: Some(blocker),
             log_level: None,
         };
-        let code = run(args, &|_level: &str| {}, None, Some(&cache_dir), false);
+        let code = run(
+            args,
+            &|_level: &str| {},
+            None,
+            Some(&cache_dir),
+            false,
+            None,
+        );
         assert_eq!(
             code, 15,
             "a corrupted deadlines document must refuse startup with the \
              config-class exit code, never serve (and never fall back to \
              default deadlines)"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The upgrade gate is wired into `run` BEFORE any store opens and
+    /// its stops keep their exit codes: a still-serving previous daemon
+    /// exits 1 (never contend for the state and the kill switch), and a
+    /// refused state migration exits 15 with the legacy tree intact. The
+    /// legacy layout and socket directory are seamed into a scratch tree
+    /// (production passes `UpgradeHost::system()`). Both arms would
+    /// otherwise reach the bind blocker (exit 1) or past it, so the
+    /// exit-15 arm also proves the gate runs before the stores.
+    #[test]
+    fn the_upgrade_gate_stops_run_with_its_exit_codes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use veilport_daemon::upgrade::UpgradeHost;
+        let dir =
+            std::env::temp_dir().join(format!("veilport-daemon-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_dir = dir.join("var/cache/veilport");
+        let blocker = dir.join("not-a-directory");
+        std::fs::write(&blocker, b"").unwrap();
+        let host = UpgradeHost {
+            socket_dir: dir.join("run-old"),
+            socket_name: "old.sock".to_owned(),
+            owner_uid: nix::unistd::geteuid().as_raw(),
+            layout: Some((
+                veilport_store::legacy::LegacyLayout {
+                    system_config: dir.join("old-config.yaml"),
+                    state_dir: dir.join("old-state"),
+                    cache_dir: dir.join("old-cache"),
+                },
+                dir.clone(),
+            )),
+        };
+        let args = || Args {
+            config: Some(dir.join("missing-config.yaml")),
+            socket_dir: Some(blocker.clone()),
+            log_level: None,
+        };
+
+        // 1. An old daemon still serving: exit 1, nothing migrated.
+        std::fs::create_dir(&host.socket_dir).unwrap();
+        let listener =
+            std::os::unix::net::UnixListener::bind(host.socket_dir.join(&host.socket_name))
+                .unwrap();
+        let code = run(
+            args(),
+            &|_level: &str| {},
+            None,
+            Some(&cache_dir),
+            false,
+            Some(&host),
+        );
+        assert_eq!(code, 1, "a live previous daemon must stop start-up");
+        drop(listener);
+
+        // 2. An untrusted legacy state tree: exit 15, left intact.
+        let legacy_state = dir.join("old-state");
+        std::fs::create_dir(&legacy_state).unwrap();
+        std::fs::write(legacy_state.join("state.json"), b"{}").unwrap();
+        std::fs::set_permissions(&legacy_state, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let code = run(
+            args(),
+            &|_level: &str| {},
+            None,
+            Some(&cache_dir),
+            false,
+            Some(&host),
+        );
+        assert_eq!(code, 15, "a refused state migration is fatal");
+        assert!(legacy_state.join("state.json").exists(), "nothing dropped");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1055,7 +1194,14 @@ mod tests {
             socket_dir: Some(blocker),
             log_level: None,
         };
-        let code = run(args, &|_level: &str| {}, None, Some(&cache_dir), false);
+        let code = run(
+            args,
+            &|_level: &str| {},
+            None,
+            Some(&cache_dir),
+            false,
+            None,
+        );
         assert_eq!(
             code, 1,
             "first boot with no persisted deadlines must reach the bind \
@@ -1100,6 +1246,7 @@ mod tests {
             None,
             Some(&dir.join("cache")),
             false,
+            None,
         );
         assert_eq!(
             code, 15,
@@ -1147,7 +1294,7 @@ mod tests {
         // single global install; this test pins only the exit code (the
         // defect naming is pinned by the store suite).
         let init = |_level: &str| {};
-        let code = run(args, &init, Some(Path::new("/")), None, false);
+        let code = run(args, &init, Some(Path::new("/")), None, false, None);
         assert_eq!(
             code, 15,
             "a group-writable system configuration must fail the strict load with \

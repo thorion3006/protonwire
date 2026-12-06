@@ -31,8 +31,12 @@ use veilport_client::{ClientError, VeilportClient};
     about = "Veilport — Proton VPN control plane for Linux"
 )]
 pub(crate) struct Cli {
-    /// Daemon socket path (default: $VEILPORT_SOCKET or
-    /// /run/veilport/veilport.sock).
+    // The deprecated spellings in this help text go with the client
+    // SDK's `legacy` module after the first Veilport release.
+    /// Daemon socket path (default: $VEILPORT_SOCKET, else the deprecated
+    /// $PROTONWIRE_SOCKET, else /run/veilport/veilport.sock, falling back to
+    /// the pre-rename /run/protonwire/protonwire.sock while only that one
+    /// exists).
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
 

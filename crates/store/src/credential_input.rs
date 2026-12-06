@@ -343,6 +343,43 @@ impl<S> SystemdCredentialDirectory<S> {
     }
 }
 
+impl<S> SystemdCredentialDirectory<S> {
+    /// The pinned open with the one-release credential-name alias: when
+    /// `name` is absent and is a built-in default name
+    /// ([`crate::legacy::legacy_credential_name`]), the pre-rename name
+    /// is tried in the same directory; if it is present (or fails for
+    /// any reason other than absence), it replaces `name`/`path` and a
+    /// deprecation warning naming both (never the value) is logged. If
+    /// the alias is absent too, the NEW name's absence is reported.
+    fn open_with_legacy_alias<'a>(
+        &self,
+        name: &'a str,
+        path: PathBuf,
+    ) -> (&'a str, PathBuf, io::Result<std::fs::File>) {
+        let opened = open_pinned(&path);
+        if let Err(error) = &opened
+            && error.kind() == io::ErrorKind::NotFound
+            && let Some(legacy) = crate::legacy::legacy_credential_name(name)
+        {
+            let legacy_path = self.directory.join(legacy);
+            match open_pinned(&legacy_path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                legacy_opened => {
+                    tracing::warn!(
+                        credential = legacy,
+                        replacement = name,
+                        "read a systemd credential under its deprecated name; rename it \
+                         (LoadCredential=/SetCredentialEncrypted=) — the old name is read \
+                         for one release only"
+                    );
+                    return (legacy, legacy_path, legacy_opened);
+                }
+            }
+        }
+        (name, path, opened)
+    }
+}
+
 impl<S: SecretBoundary> SystemdCredentialDirectory<S> {
     /// Reads one credential by its configured short name and returns it
     /// through the peer-secret ingress. Fully fail-closed — see the
@@ -364,8 +401,11 @@ impl<S: SecretBoundary> SystemdCredentialDirectory<S> {
         // 1. Open once, pinned: `O_NOFOLLOW` refuses a symlinked leaf AT
         //    OPEN (ELOOP → the typed symlink refusal — the link is the
         //    defect, its target never consulted); absent is the typed
-        //    Missing; anything else is Unreadable.
-        let file = match open_pinned(&path) {
+        //    Missing; anything else is Unreadable. An absent DEFAULT
+        //    name falls back to its pre-rename alias (one release);
+        //    every gate below then runs on the alias's file.
+        let (name, path, opened) = self.open_with_legacy_alias(name, path);
+        let file = match opened {
             Ok(file) => file,
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
                 return Err(CredentialInputError::Missing {
@@ -884,6 +924,11 @@ mod systemd_read_tests {
         SystemdCredentialDirectory::new(&dir, names)
     }
 
+    /// The pre-rename alias of the default session credential name.
+    fn legacy_session() -> &'static str {
+        crate::legacy::legacy_credential_name("veilport-session").expect("the default aliases")
+    }
+
     /// The walker's ownership pass demands root:root; only a runner
     /// whose artifacts read as root-owned can construct the accept tree
     /// (the `strict_load_accepts_clean_root_owned_tree` pattern).
@@ -935,6 +980,65 @@ mod systemd_read_tests {
             matches!(err, CredentialInputError::Missing { ref name, ref path }
                 if name == "veilport-session" && path.ends_with("veilport-session")),
             "must be Missing naming the file: {err}"
+        );
+    }
+
+    /// Deprecated alias (one release): an absent DEFAULT name falls back
+    /// to its pre-rename name, and every gate runs on the alias's file
+    /// (the Empty refusal names it — provable unprivileged; root runners
+    /// also see the full read).
+    #[test]
+    fn an_absent_default_name_reads_its_legacy_alias() {
+        let root = tempfile::tempdir().unwrap();
+        let source = credentials_tree(root.path(), &[(legacy_session(), "")]);
+        let err = assert_no_ingress(|| source.read("session")).unwrap_err();
+        assert!(
+            matches!(err, CredentialInputError::Empty { ref name, ref path }
+                if name == legacy_session() && path.ends_with(legacy_session())),
+            "the alias must be the file read: {err}"
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let source = credentials_tree(root.path(), &[(legacy_session(), "tok-legacy")]);
+        if tree_is_root_owned(&source) {
+            assert_eq!(source.read("session").unwrap().expose(), "tok-legacy");
+        }
+    }
+
+    /// The new name wins when both exist; the alias is never consulted.
+    #[test]
+    fn the_new_default_name_wins_over_its_alias() {
+        let root = tempfile::tempdir().unwrap();
+        let source = credentials_tree(
+            root.path(),
+            &[("veilport-session", ""), (legacy_session(), "tok-legacy")],
+        );
+        let err = assert_no_ingress(|| source.read("session")).unwrap_err();
+        assert!(
+            matches!(err, CredentialInputError::Empty { ref name, .. } if name == "veilport-session"),
+            "{err}"
+        );
+    }
+
+    /// An explicitly configured (non-default) name never aliases, and a
+    /// default name whose alias is absent too reports the NEW name.
+    #[test]
+    fn explicit_names_never_alias() {
+        let root = tempfile::tempdir().unwrap();
+        let tree = credentials_tree(root.path(), &[(legacy_session(), "tok-legacy")]);
+        let mut names = BTreeMap::new();
+        names.insert("session".to_owned(), "site-session".to_owned());
+        let source: SystemdCredentialDirectory<TestSecret> =
+            SystemdCredentialDirectory::new(tree.directory(), names);
+        let err = assert_no_ingress(|| source.read("session")).unwrap_err();
+        assert!(
+            matches!(err, CredentialInputError::Missing { ref name, .. } if name == "site-session"),
+            "{err}"
+        );
+        let err = assert_no_ingress(|| tree.read("username")).unwrap_err();
+        assert!(
+            matches!(err, CredentialInputError::Missing { ref name, .. } if name == "veilport-username"),
+            "{err}"
         );
     }
 

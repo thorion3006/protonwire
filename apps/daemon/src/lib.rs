@@ -32,8 +32,29 @@ pub mod services;
 // M6 session lane S1: the account session engine and its persistence
 // worker (FR-7A..7JC).
 pub mod session;
+pub mod upgrade;
 
 pub use services::DaemonServices;
+
+/// The Proton-facing User-Agent of the LocalAgent session and the
+/// certificate fetch (the owner decision: `Veilport/<version>`). A
+/// permanent production value — NOT part of the removable upgrade path.
+#[must_use]
+pub fn api_user_agent() -> String {
+    format!("Veilport/{}", env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(test)]
+mod user_agent_tests {
+    #[test]
+    fn the_user_agent_is_veilport_with_the_crate_version() {
+        assert_eq!(
+            super::api_user_agent(),
+            format!("Veilport/{}", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(!super::api_user_agent().contains(' '));
+    }
+}
 
 /// The U6 selection engine (M3 PR-4): the `Select`/`GroupsList`/
 /// `GroupShow` composition surface.

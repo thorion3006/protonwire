@@ -247,7 +247,8 @@ fn it_kill_switch() {
     for chain in rustables::list_chains_for_table(&table).expect("chains") {
         if let Some(name) = chain.get_name() {
             assert!(
-                GenerationId::from_chain_name(name).is_none() && name != "pw-output",
+                GenerationId::from_chain_name(name).is_none()
+                    && name != veilport_net::kill_switch::OUTPUT_CHAIN,
                 "the foreign table carries none of our chains ({name})"
             );
         }

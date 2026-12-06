@@ -38,6 +38,9 @@ const GATED_TARGETS: &[(&str, &str)] = &[
     ("veilport-net", "it_session"),
     ("veilport-net", "it_session_off"),
     ("veilport-net", "it_mark"),
+    // The rename's upgrade path: the previous build's kill-switch table
+    // and TUN link are cleaned only with ownership proof.
+    ("veilport-net", "it_legacy"),
     // M6 3c (IT-34): the NAT-PMP exchange over the TUN-pinned socket and
     // the FR-94A publisher's production walk (a private tmpfs `/run`).
     ("veilport-pf", "it_nat_pmp"),

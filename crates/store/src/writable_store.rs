@@ -119,6 +119,7 @@ use crate::credential_input::read_bounded;
 use crate::fs_trust::FsTrustError;
 use crate::fs_trust::MissingLeaf;
 use crate::fs_trust::verify_trusted_path;
+use crate::legacy::LEGACY_KEYRING_SERVICE;
 use crate::session::MAX_SESSION_BYTES;
 use crate::session::SESSION_SCHEMA_VERSION;
 use crate::session::SessionEnvelope;
@@ -626,6 +627,9 @@ struct BoundSecretService {
     #[allow(dead_code)] // kept alive deliberately; see the field comment
     store: Arc<CredentialStore>,
     entry: Arc<keyring_core::Entry>,
+    /// The pre-rename entry (same user, legacy service), read only to
+    /// migrate it once and deleted on migration and on logout.
+    legacy_entry: Arc<keyring_core::Entry>,
 }
 
 /// Where [`KeyringSessionStore`]'s entry comes from.
@@ -766,9 +770,13 @@ impl KeyringSessionStore {
         let entry = store
             .build(KEYRING_SERVICE, KEYRING_USER, None)
             .map_err(|error| classify_failure(&error))?;
+        let legacy_entry = store
+            .build(LEGACY_KEYRING_SERVICE, KEYRING_USER, None)
+            .map_err(|error| classify_failure(&error))?;
         Ok(BoundSecretService {
             store,
             entry: Arc::new(entry),
+            legacy_entry: Arc::new(legacy_entry),
         })
     }
 
@@ -778,9 +786,10 @@ impl KeyringSessionStore {
     /// crate can size-check it — the cap is post-allocation here,
     /// unlike the file store's stat-first gate; the service's own item
     /// limits bound the exposure. Recorded in the S5c spike.)
-    fn read_bytes(&self) -> Result<Option<Zeroizing<Vec<u8>>>, WritableStoreError> {
-        let bound = self.bound()?;
-        let bytes = match bound.entry.get_secret() {
+    fn read_bytes(
+        entry: &keyring_core::Entry,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, WritableStoreError> {
+        let bytes = match entry.get_secret() {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(error @ KeyringError::NoEntry) => {
                 drop(error);
@@ -808,10 +817,51 @@ impl KeyringSessionStore {
     /// # Errors
     /// See [`WritableStoreError`].
     pub fn load(&self) -> Result<Option<SessionEnvelope>, WritableStoreError> {
-        match self.read_bytes()? {
-            None => Ok(None),
+        let bound = self.bound()?;
+        match Self::read_bytes(&bound.entry)? {
+            None => Self::migrate_legacy_entry(&bound),
             Some(bytes) => parse_strict(&bytes).map(Some),
         }
+    }
+
+    /// Migrate-once of the pre-rename entry (remove after the first
+    /// Veilport release): with no current entry, a legacy entry is read
+    /// through the SAME strict parse, written under the current
+    /// service, and deleted only after that write succeeded — so a
+    /// failure at any step leaves the login where it was. A legacy
+    /// entry that fails the strict parse refuses exactly as a current
+    /// one would (never silently dropped). A failed legacy delete only
+    /// warns: the current entry now shadows it, and logout deletes it.
+    fn migrate_legacy_entry(
+        bound: &BoundSecretService,
+    ) -> Result<Option<SessionEnvelope>, WritableStoreError> {
+        Self::migrate_legacy_entry_with(&bound.legacy_entry, |bytes| bound.entry.set_secret(bytes))
+    }
+
+    /// [`Self::migrate_legacy_entry`] with the current-entry write
+    /// injected (the mock store's one-shot error would be consumed by
+    /// the preceding read, so the failing-write arm is pinned here).
+    fn migrate_legacy_entry_with(
+        legacy_entry: &keyring_core::Entry,
+        write_current: impl FnOnce(&[u8]) -> Result<(), KeyringError>,
+    ) -> Result<Option<SessionEnvelope>, WritableStoreError> {
+        let Some(bytes) = Self::read_bytes(legacy_entry)? else {
+            return Ok(None);
+        };
+        let envelope = parse_strict(&bytes)?;
+        write_current(&bytes).map_err(|error| WritableStoreError::SecretService {
+            operation: SecretServiceOperation::Save,
+            failure: classify_failure(&error),
+        })?;
+        match legacy_entry.delete_credential() {
+            Ok(()) | Err(KeyringError::NoEntry) => {}
+            Err(error) => tracing::warn!(
+                failure = %classify_failure(&error),
+                "the pre-rename session entry was migrated but could not be deleted"
+            ),
+        }
+        tracing::info!("migrated the session entry from the pre-rename Secret Service name");
+        Ok(Some(envelope))
     }
 
     /// Writes the envelope, with the file store's
@@ -859,13 +909,20 @@ impl KeyringSessionStore {
     /// See [`WritableStoreError::SecretService`].
     pub fn clear(&self) -> Result<(), WritableStoreError> {
         let bound = self.bound()?;
-        match bound.entry.delete_credential() {
-            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
-            Err(error) => Err(WritableStoreError::SecretService {
-                operation: SecretServiceOperation::Delete,
-                failure: classify_failure(&error),
-            }),
+        // The pre-rename entry too: a logout must not be undone by the
+        // next load migrating a leftover legacy login back in.
+        for entry in [&bound.entry, &bound.legacy_entry] {
+            match entry.delete_credential() {
+                Ok(()) | Err(KeyringError::NoEntry) => {}
+                Err(error) => {
+                    return Err(WritableStoreError::SecretService {
+                        operation: SecretServiceOperation::Delete,
+                        failure: classify_failure(&error),
+                    });
+                }
+            }
         }
+        Ok(())
     }
 
     /// The guarded credential handoff for the Secret Service envelope.
@@ -1905,6 +1962,138 @@ mod keyring_store_tests {
         let rewritten = envelope.regenerate(creds("acc-kr-2")).unwrap();
         store.save(&rewritten).unwrap();
         assert_eq!(store.load().unwrap().as_ref(), Some(&rewritten));
+    }
+
+    /// Stages RAW bytes under the pre-rename service name.
+    fn stage_legacy_raw(store: &Arc<CredentialStore>, bytes: &[u8]) {
+        let entry = store
+            .build(LEGACY_KEYRING_SERVICE, KEYRING_USER, None)
+            .expect("the mock store builds the legacy entry");
+        entry.set_secret(bytes).expect("the mock store takes bytes");
+    }
+
+    fn raw(store: &Arc<CredentialStore>, service: &str) -> Option<Vec<u8>> {
+        let entry = store.build(service, KEYRING_USER, None).unwrap();
+        match entry.get_secret() {
+            Ok(bytes) => Some(bytes),
+            Err(KeyringError::NoEntry) => None,
+            Err(other) => panic!(
+                "unexpected mock failure kind: {:?}",
+                classify_failure(&other)
+            ),
+        }
+    }
+
+    /// Migrate-once: with no current entry, the pre-rename entry is
+    /// loaded, re-stored under the current service, and deleted.
+    #[test]
+    fn a_legacy_entry_is_migrated_once_on_load() {
+        let (mock, store) = mock_store();
+        let envelope = SessionEnvelope::new(creds("acc-legacy")).unwrap();
+        let bytes = serde_json::to_vec(&envelope).unwrap();
+        stage_legacy_raw(&mock, &bytes);
+        assert_eq!(store.load().unwrap().as_ref(), Some(&envelope));
+        assert_eq!(raw(&mock, KEYRING_SERVICE).as_deref(), Some(&bytes[..]));
+        assert_eq!(
+            raw(&mock, LEGACY_KEYRING_SERVICE),
+            None,
+            "deleted after the write"
+        );
+        assert_eq!(
+            store.load().unwrap().as_ref(),
+            Some(&envelope),
+            "steady state"
+        );
+    }
+
+    /// Both present: the current entry wins and the legacy one is not
+    /// touched by a load.
+    #[test]
+    fn the_current_entry_wins_over_a_legacy_one() {
+        let (mock, store) = mock_store();
+        let current = SessionEnvelope::new(creds("acc-current")).unwrap();
+        let legacy = serde_json::to_vec(&SessionEnvelope::new(creds("acc-old")).unwrap()).unwrap();
+        store.save(&current).unwrap();
+        stage_legacy_raw(&mock, &legacy);
+        assert_eq!(store.load().unwrap().as_ref(), Some(&current));
+        assert_eq!(
+            raw(&mock, LEGACY_KEYRING_SERVICE).as_deref(),
+            Some(&legacy[..])
+        );
+    }
+
+    /// A legacy entry failing the strict parse refuses like a current
+    /// one would, and is left in place (never silently dropped).
+    #[test]
+    fn a_corrupt_legacy_entry_refuses_and_is_left_in_place() {
+        let (mock, store) = mock_store();
+        stage_legacy_raw(&mock, b"not an envelope");
+        assert!(matches!(
+            store.load(),
+            Err(WritableStoreError::Envelope(SessionEnvelopeError::Parse(_)))
+        ));
+        assert_eq!(raw(&mock, KEYRING_SERVICE), None, "nothing written");
+        assert!(
+            raw(&mock, LEGACY_KEYRING_SERVICE).is_some(),
+            "nothing dropped"
+        );
+    }
+
+    /// The current-entry write failing mid-migration: the typed Save
+    /// refusal surfaces and the legacy entry SURVIVES (deleted only
+    /// after a successful write), so the next load retries.
+    #[test]
+    fn a_failed_migration_write_keeps_the_legacy_entry() {
+        let (mock, store) = mock_store();
+        let envelope = SessionEnvelope::new(creds("acc-legacy-kept")).unwrap();
+        let bytes = serde_json::to_vec(&envelope).unwrap();
+        stage_legacy_raw(&mock, &bytes);
+        let legacy_entry = mock
+            .build(LEGACY_KEYRING_SERVICE, KEYRING_USER, None)
+            .unwrap();
+        let result = KeyringSessionStore::migrate_legacy_entry_with(&legacy_entry, |_| {
+            Err(KeyringError::Invalid(
+                "probe".into(),
+                "write refused".into(),
+            ))
+        });
+        assert!(
+            matches!(
+                result,
+                Err(WritableStoreError::SecretService {
+                    operation: SecretServiceOperation::Save,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(
+            raw(&mock, LEGACY_KEYRING_SERVICE).as_deref(),
+            Some(&bytes[..]),
+            "the legacy login survives a failed write"
+        );
+        assert_eq!(raw(&mock, KEYRING_SERVICE), None, "nothing half-written");
+        // The next (healthy) load completes the migration.
+        assert_eq!(store.load().unwrap().as_ref(), Some(&envelope));
+        assert_eq!(raw(&mock, LEGACY_KEYRING_SERVICE), None);
+    }
+
+    /// Logout deletes the legacy entry too, so the next load cannot
+    /// migrate a stale login back in.
+    #[test]
+    fn clear_deletes_a_leftover_legacy_entry() {
+        let (mock, store) = mock_store();
+        store
+            .save(&SessionEnvelope::new(creds("acc-now")).unwrap())
+            .unwrap();
+        stage_legacy_raw(
+            &mock,
+            &serde_json::to_vec(&SessionEnvelope::new(creds("acc-old")).unwrap()).unwrap(),
+        );
+        store.clear().unwrap();
+        assert_eq!(raw(&mock, KEYRING_SERVICE), None);
+        assert_eq!(raw(&mock, LEGACY_KEYRING_SERVICE), None);
+        assert_eq!(store.load().unwrap(), None, "the logout sticks");
     }
 
     /// Logout through the keyring arm: the entry is deleted, a second

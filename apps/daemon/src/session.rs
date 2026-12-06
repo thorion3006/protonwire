@@ -53,6 +53,12 @@ use veilport_store::writable_store::SecretServiceStatus;
 
 /// The daemon's one Muon session key (single-account daemon: the same
 /// identity the envelope stores give their one record).
+///
+/// Upgrade note (the rename): the key lives only in Muon's in-process
+/// auth map. The persisted envelope carries the credentials alone and
+/// is preloaded under whatever key this build passes, so renaming the
+/// key needs no migration and logs nobody out — pinned by
+/// `the_persisted_session_does_not_depend_on_the_session_key`.
 pub const SESSION_KEY: &str = "veilport";
 
 /// How long shutdown waits for a queued write before giving up on it
@@ -1076,6 +1082,45 @@ mod tests {
         assert!(!file.exists(), "logout must remove the envelope");
         assert_eq!(engine.persistence.health(), Health::NoSession);
         engine.persistence.shutdown(WAIT);
+    }
+
+    /// The rename's upgrade guarantee: a session persisted by a build
+    /// that used ANOTHER key restores under [`SESSION_KEY`] (the key is
+    /// never written into the envelope).
+    #[test]
+    fn the_persisted_session_does_not_depend_on_the_session_key() {
+        use veilport_api::muon::auth::{Auth, Tokens};
+        use veilport_api::muon::store::Store as _;
+        use veilport_api::persist::PersistOp;
+
+        let saved = Arc::new(Mutex::new(None));
+        let sink_slot = Arc::clone(&saved);
+        let mut earlier = DurableSessionStore::new(
+            "an-earlier-build-key",
+            Arc::new(move |op| {
+                if let PersistOp::Save(value) = op {
+                    *sink_slot.lock().unwrap() = Some(value);
+                }
+            }),
+        );
+        earlier.set_auth(
+            "an-earlier-build-key".to_owned(),
+            Auth::internal(
+                "user-1",
+                "uid-1",
+                Tokens::access("acc-old", "ref-old", vec!["full".to_owned()]),
+            ),
+        );
+        let value = saved.lock().unwrap().take().expect("the session was saved");
+        let restored = DurableSessionStore::preloaded(SESSION_KEY, value, Arc::new(|_| {}))
+            .expect("an envelope written under another key restores");
+        assert_eq!(
+            restored
+                .get_all_auth()
+                .get(SESSION_KEY)
+                .and_then(|a| a.acc_tok()),
+            Some("acc-old")
+        );
     }
 
     #[test]

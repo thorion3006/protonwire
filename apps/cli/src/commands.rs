@@ -982,20 +982,21 @@ fn group_command(socket: Option<&Path>, sub: &Option<GroupSub>) -> RunResult {
                 Some(GroupSub::List { origin, json }) => (origin.clone(), *json),
                 _ => (None, false),
             };
+            // The pre-rename `--origin` token still filters for one
+            // release, with a one-line warning (stderr, so `--json`
+            // stays clean).
+            if let Some(notice) = origin
+                .as_deref()
+                .and_then(veilport_client::legacy::legacy_group_origin_notice)
+            {
+                eprintln!("warning: {notice}");
+            }
             let catalog = client.groups_list()?;
-            let groups: Vec<_> = catalog
-                .groups
-                .iter()
-                .filter(|group| origin.as_ref().is_none_or(|wanted| &group.origin == wanted))
-                .collect();
+            let filtered = filtered_groups_catalog(&catalog, origin.as_deref());
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&filtered_groups_catalog(
-                        &catalog,
-                        origin.as_deref()
-                    ))
-                    .expect("the typed catalog serializes")
+                    serde_json::to_string_pretty(&filtered).expect("the typed catalog serializes")
                 );
                 return Ok(());
             }
@@ -1005,10 +1006,13 @@ fn group_command(socket: Option<&Path>, sub: &Option<GroupSub>) -> RunResult {
                 catalog.catalog_revision,
                 catalog.taxonomy_revision
             );
-            if let Some(wanted) = origin {
-                println!("Origin filter:      {wanted}");
+            if let Some(wanted) = origin.as_deref() {
+                println!(
+                    "Origin filter:      {}",
+                    veilport_client::legacy::canonical_group_origin(wanted)
+                );
             }
-            for group in groups {
+            for group in &filtered.groups {
                 println!(
                     "  {:<38} {:<12} {:<28} {}",
                     group.id,
@@ -1080,8 +1084,11 @@ fn availability_line(availability: &veilport_frontend_api::GroupAvailability) ->
     }
 }
 
-/// The `group list --origin X --json` document: the typed catalog with
+/// The `group list --origin X [--json]` document: the typed catalog with
 /// the origin filter APPLIED to its groups, revision stamps retained.
+/// The filter is alias-aware on both sides: the deprecated pre-rename
+/// origin ([`veilport_client::legacy::LEGACY_GROUP_ORIGIN`]) reads as `veilport`, for a user's old filter and for an older
+/// daemon's catalog alike (one release).
 /// The pure seam behind the JSON arm (the round-1 `resolve_bind_location`
 /// precedent — frontends cannot bind the IPC test server, so the
 /// document construction is what the suite pins; the one-line wiring is
@@ -1096,7 +1103,11 @@ fn filtered_groups_catalog(
         groups: catalog
             .groups
             .iter()
-            .filter(|group| origin.is_none_or(|wanted| group.origin == wanted))
+            .filter(|group| {
+                origin.is_none_or(|wanted| {
+                    veilport_client::legacy::group_origin_matches(&group.origin, wanted)
+                })
+            })
             .cloned()
             .collect(),
     }
@@ -1590,6 +1601,43 @@ mod tests {
             filtered_groups_catalog(&catalog, None).groups.len(),
             2,
             "a bare `group list --json` keeps every group"
+        );
+
+        // The rename alias (one release): the old `--origin` token still
+        // selects the veilport groups, and a new filter still matches an
+        // older daemon that reports the old token.
+        let old = veilport_client::legacy::LEGACY_GROUP_ORIGIN;
+        let by_legacy_filter = filtered_groups_catalog(&catalog, Some(old));
+        assert_eq!(
+            by_legacy_filter
+                .groups
+                .iter()
+                .map(|g| g.id.as_str())
+                .collect::<Vec<_>>(),
+            ["veilport:fastest-europe"]
+        );
+        let old_daemon = GroupsCatalog {
+            groups: vec![
+                summary("proton:fastest-country", "proton"),
+                summary(&format!("{old}:fastest-europe"), old),
+            ],
+            ..catalog.clone()
+        };
+        for wanted in ["veilport", old] {
+            let filtered = filtered_groups_catalog(&old_daemon, Some(wanted));
+            assert_eq!(
+                filtered.groups.len(),
+                1,
+                "--origin {wanted} on an old daemon"
+            );
+            assert_eq!(filtered.groups[0].origin, old, "reported verbatim");
+        }
+        assert!(
+            filtered_groups_catalog(&catalog, Some("proton"))
+                .groups
+                .iter()
+                .all(|g| g.origin == "proton"),
+            "`proton` never matches the alias"
         );
     }
 

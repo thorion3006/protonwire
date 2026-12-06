@@ -94,6 +94,11 @@ pub mod nft_dump;
 /// `cargo xtask netns-it`.
 pub mod netns;
 
+/// The upgrade path from the previous (pre-rename) build: every legacy name this crate knows, and the startup
+/// [`legacy::cleanup_legacy`] pass. Remove after the first Veilport
+/// release.
+pub mod legacy;
+
 #[cfg(test)]
 mod tests {
     use super::*;

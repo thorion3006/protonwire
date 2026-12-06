@@ -14,7 +14,7 @@ Reviewed at `e51ba21`: `crates/ipc`, `crates/client`, `crates/core/redact.rs`,
 | # | Severity | Finding | Fix |
 | --- | --- | --- | --- |
 | 1 | HIGH | Client verified socket *metadata* but never the connected peer; stat-then-connect TOCTOU allowed daemon impersonation on writable socket dirs | `IpcClient::connect_with_timeout` now checks `SO_PEERCRED` of the connected stream and requires a root daemon peer; stat checks kept as defense in depth |
-| 2 | MEDIUM | `VEILPORT_DEV_UNSAFE_SOCKET=1` disabled client trust checks in release builds | Bypass honored only under `cfg!(debug_assertions)` in SDK, CLI, and TUI; release builds always verify |
+| 2 | MEDIUM | `PROTONWIRE_DEV_UNSAFE_SOCKET=1` disabled client trust checks in release builds | Bypass honored only under `cfg!(debug_assertions)` in SDK, CLI, and TUI; release builds always verify |
 | 3 | MEDIUM | Slow-reader sessions pinned writer threads forever (no write timeout), pre-hello idlers held threads indefinitely, unbounded session count | 10 s write timeout, 5 s hello deadline, 64-session cap with backlog drain, unsubscribe drop-guard |
 | 4 | MEDIUM | `Connect` recorded `active_owner_uid` then returned `NotImplemented` → unprivileged UID squatting of the host-global owner slot | No state committed on failing paths; owner recording deferred to the M4 engine transition (cross-UID refusal keys off the real owner) |
 | 5 | MEDIUM | No committed root `Cargo.lock` (FR-127A; supply-chain authority for the lockless ProTUN tag) | **Correction 2026-08-14:** the first attempt did NOT commit it — a developer-global gitignore silently excluded the file (commit `a3d4acd`'s message was wrong). Found independently by the compliance and doc reviews. Fixed properly: repo `.gitignore` gains `!Cargo.lock`, the file is force-added, and `cargo xtask dep-graph` now fails whenever the lockfile is untracked (red-green verified). CI enforces `--locked` |
@@ -89,7 +89,7 @@ verified by the full suite + `cargo xtask all`)
    `cfg!(debug_assertions) && env == "1"` trust-bypass policy is written
    three times (SDK `connect_default`, `apps/cli`, `apps/tui`) and is
    security-relevant — drift risk. One pure `checks_for(flag, debug)` seam
-   in `veilport-client` with four-case unit tests (the pure seam exists
+   in `protonwire-client` with four-case unit tests (the pure seam exists
    because edition 2024 makes `set_var` `unsafe` and the workspace denies
    `unsafe_code`); apps stop naming `IpcSecurityChecks` entirely.
 2. **Handshake characterization tests** (~1 h): pin the four
@@ -98,7 +98,7 @@ verified by the full suite + `cargo xtask all`)
    protocol-negotiation work edits that function; QA asked for the same
    tests. Hello-timeout stays unpinned (5 s wall-clock test not worth it).
 3. **Shared in-process test fixture** (~1-1.5 h): feature-gated
-   `veilport-ipc::test_util` (`test-util` feature, never in releases, no
+   `protonwire-ipc::test_util` (`test-util` feature, never in releases, no
    new dependencies — PRD 6.1 fixes the member list, so no fixture crate);
    replaces the copy-pasted `spawn_server` fixtures in `ipc` and `client`
    test modules before M2's conformance harness copies them a third time.
@@ -252,7 +252,7 @@ reviewer's summary of solid ground is recorded in the commit discussion.
 - **Step 3**: single trust-check policy seam (`checks_for(flag, debug)`
   pure fn, full input space pinned by test written first; CLI and TUI no
   longer assemble the policy).
-- **Step 1**: feature-gated `veilport-ipc::test_util::TestServer`
+- **Step 1**: feature-gated `protonwire-ipc::test_util::TestServer`
   (bind/serve/stop-on-drop) replaces both copy-pasted fixtures; the
   never-stopped serve-thread bookkeeping died with them.
 - **Step 2**: `serve_messages` pinned by six characterization tests
@@ -295,8 +295,8 @@ Build and runtime tools now come exclusively from the repo-scoped
 devshell (`shell.nix`, nixpkgs pinned to the revision carrying the
 verified toolchain): rustc 1.97.1/cargo 1.97.0, rustfmt, clippy, gcc,
 cargo-audit, git; `nix-shell --arg gui true` (or
-`VEILPORT_GUI=1 direnv allow`, via the committed `.envrc`) adds the
-webkit2gtk stack so `veilport-gui` compiles locally too — with it, the
+`PROTONWIRE_GUI=1 direnv allow`, via the committed `.envrc`) adds the
+webkit2gtk stack so `protonwire-gui` compiles locally too — with it, the
 Tauri shell's missing webview runtime feature (`wry`) was found and
 fixed locally instead of through a 16-minute CI round-trip. No
 system-wide Rust installation is used — the machine's rustup was removed
@@ -360,7 +360,7 @@ remote evidence. Red/green evidence lives in the commit messages.
 | 5 | P2 | Reject statuses outside the fixed manifest vocabulary (`xtask/src/manifest.rs:159`) | Fixed @ 54f20c3 | `status_definitions` must equal `REQUIRED_STATUSES` exactly — missing AND unknown keys are violations; red: `status_definitions_must_match_the_frozen_vocabulary_exactly` (a `waived` definition, with and without a capability using it, passed) |
 | 6 | P2 | Compare recorded package checksums to the pinned values (`xtask/src/manifest.rs:215`) | Fixed @ c454af6 | manifest-validate parses the committed Cargo.lock (toml) and requires the muon 2.6.1 / pvpnclient 3.0.3 digests to EQUAL the lockfile checksums; missing lock entries fail rather than pass vacuously; red: `upstream_checksums_must_match_the_lockfile` (a well-formed but wrong digest passed) |
 | 7 | P2 | Bound request writes by the request deadline (`crates/ipc/src/client.rs:231`) | Fixed @ 1670afe | connect/set_timeout set the write ceiling alongside the read ceiling; `request()` applies the remaining deadline to the write (zero-remainder guarded) and poisons on expiry; red: `request_write_is_bounded_by_the_deadline` (request() never returned within 2 s against a non-reading peer) |
-| 8 | P2 | Prevent frontends from depending directly on IPC (`xtask/src/deps.rs:24`) | Fixed @ 068ac3a | separate `FRONTEND_APPS` class forbids the cli/tui/gui → veilport-ipc edge while `veilport-client` keeps its exemption (why the edge could not live in `DEEP_DEPS`); red: `frontends_cannot_depend_on_ipc_directly` (the edge passed unseen) |
+| 8 | P2 | Prevent frontends from depending directly on IPC (`xtask/src/deps.rs:24`) | Fixed @ 068ac3a | separate `FRONTEND_APPS` class forbids the cli/tui/gui → protonwire-ipc edge while `protonwire-client` keeps its exemption (why the edge could not live in `DEEP_DEPS`); red: `frontends_cannot_depend_on_ipc_directly` (the edge passed unseen) |
 
 One finding rejected with evidence (#3): every other item was a
 demonstrable defect — four wire/lifecycle correctness bugs (1, 2, 4, 7)
@@ -908,7 +908,7 @@ review.
 
 | Finding | Verdict | Commit |
 |---------|---------|--------|
-| Set a usable default socket group (P1, `config.rs`) — defaults left the socket root:root against PRD 433 | Fixed @ ab8f464 (+3c4b951) | default Some("veilport") in defaults AND the PRD example; hand-off gated on is_root (non-root dev keeps no-chown); root+unresolvable stays fail-loud; M8 packaging owns the group. sec PASS: gate un-invertible, no privilege path, PRD pairing executed |
+| Set a usable default socket group (P1, `config.rs`) — defaults left the socket root:root against PRD 433 | Fixed @ ab8f464 (+3c4b951) | default Some("protonwire") in defaults AND the PRD example; hand-off gated on is_root (non-root dev keeps no-chown); root+unresolvable stays fail-loud; M8 packaging owns the group. sec PASS: gate un-invertible, no privilege path, PRD pairing executed |
 | Bound the response queue by bytes (P1, `server.rs`) — ~230 MiB/session parked before backpressure | Fixed @ d22ef82 | request-credit window (16 unwritten → stop READING): flow control, not termination; ~18 MiB worst case; events count-but-never-wait; no wedge from ack or X4 marker. sec PASS: arithmetic verified, watchdog interplay traced |
 | Re-run the license scan in the release guard (P2) | Fixed @ 3670bfe | release-guard composes the live license-scan before the marker check |
 | Replace the queued snapshot with the newest one (P2, TUI) | Fixed @ c96029d | single-slot newest-wins cell replaces the depth-1 try_send channel |
@@ -1192,7 +1192,7 @@ store 257); full gates green (fmt, clippy -D warnings, 697 tests / 29
 targets, xtask all).
 
 **Incident (the bea8f4d class, again):** 750a7a1 verified fmt with
-`-p veilport-daemon` — a concurrent-lane habit with no concurrent
+`-p protonwire-daemon` — a concurrent-lane habit with no concurrent
 lanes active — and the two api files landed unformatted; caught by the
 next workspace-wide `--check`, fixed in 1399d09. The rule: the fmt gate
 must cover the paths your commit touches, not your crate only.
@@ -1297,7 +1297,7 @@ Rejected, with reasons (the negative results are the deliverable):
   a different discipline (parse-contract testing, not synthetic
   catalogs), and PR-2's in-flight tests reuse THIS module's builder
   in place, so test-locality held. A feature-gated `test_util`
-  (the M1 `veilport-ipc::test_util` precedent — PRD 6.1 fixes the
+  (the M1 `protonwire-ipc::test_util` precedent — PRD 6.1 fixes the
   member list, so no crate) is the recorded shape if a second crate
   ever needs synthetic catalogs.
 - **Extracting the benchmark LCG/splitmix mixer as a test-util**:
@@ -1440,7 +1440,7 @@ if/else and be97c68's match restructuring against the resolver's
 added Random arm — was hand-repaired, and the repair left the Random
 arm stranded OUTSIDE the policy match: on the pushed branch,
 **46b4f79, 663ebae, and 7bea298 are individually red**
-(`cargo check --locked -p veilport-core` at 7bea298 in a detached
+(`cargo check --locked -p protonwire-core` at 7bea298 in a detached
 worktree: E0308, raw exit 101, "consider using a semicolon here" at
 the stranded arm). The riders commit 33024b6 moved the arm back
 inside the match, but its message names only gate 1b, check_taxonomy,
@@ -1724,7 +1724,7 @@ Rejected, with reasons (the negative results are the deliverable):
   through the strict-read seam, because the composition wall under
   test is the byte-level parse + seam walk, not the in-memory model.
   Sharing would require a feature-gated `test_util` (the M1
-  `veilport-ipc::test_util` precedent shape) and collapsing three
+  `protonwire-ipc::test_util` precedent shape) and collapsing three
   disciplines to save one ~45-line fixed fixture. Updated trigger:
   the in-crate hoist fires on a genuinely NEW in-core consumer; the
   cross-crate `test_util` fires when a SECOND cross-crate composition
@@ -1970,7 +1970,7 @@ red-first at 4fb01e8:
   (both shapes selected under free pre-fix — red analytic per the
   gate review's construction; the shape is identical).
 - **P1b — FR-23G's backend authority.** "For a free plan,
-  Veilport must request... backend-authorized random server
+  ProtonWire must request... backend-authorized random server
   changes" — the registry's `proton-backend-when-required`
   annotation whose core resolver test says the daemon boundary must
   honor it was never examined: free/uncomposed random requests drew
@@ -2771,7 +2771,7 @@ surface): SEVEN findings, all genuine, fixed at b6c6513.
   commit); the swap pin carries it.
 
 Process note, honestly recorded: the round was built in the
-DEDICATED worktree ../veilport-cache after the parallel lane
+DEDICATED worktree ../protonwire-cache after the parallel lane
 checked the MAIN checkout out to m4/params-translation mid-round —
 the memory's shared-worktree protocol held (no branch switches
 under the lane, no amends, pathspec commits, full disclosure in
@@ -2974,7 +2974,7 @@ What landed (FR-24/25/26/27/31, FR-32B, NFR-31, IT-1):
   proves live in M5). MarkHealth.healthy() = all_marked &&
   reported>0 — the fail-closed gate with the vacuous case closed.
 - **THE NETNS HARNESS** (the deliverable every later IT rides) —
-  netns::gate() in veilport-net (skip-with-disclosure outside the
+  netns::gate() in protonwire-net (skip-with-disclosure outside the
   runner; even sudo skips — the flag is the only lane) +
   `cargo xtask netns-it` (unshare --user --map-root-user --net; root
   of an empty netns, no host mutation; probe discloses + exits 0
@@ -2985,7 +2985,7 @@ What landed (FR-24/25/26/27/31, FR-32B, NFR-31, IT-1):
   at the gate — a leaked flag under sudo -E does not arm; verified).
   Observation rule pinned: netlink or /proc/net, never
   /sys/class/net (sysfs shows the host mount).
-- **IT-1 green inside the namespace (4/4)**: create veilport0 →
+- **IT-1 green inside the namespace (4/4)**: create protonwire0 →
   TunStreamInfo::TunFd hand-off → the exact File::from_raw_fd move →
   device dies with the single owner; close idempotent; second attach
   EBUSY (contractual via IFF_TUN_EXCL — the live run CORRECTED the
@@ -3934,7 +3934,7 @@ Gates green at every tip (netns-it 5/5 targets, 6 PASS lines).
 
 3. **IT-25 INTERFACE-LOOKALIKE DESCOPE**: TUN interfaces are
    fd-owned (kernel-managed lifecycle; the holder closes the fd, the
-   interface vanishes). Veilport has no interface-cleanup pass to
+   interface vanishes). ProtonWire has no interface-cleanup pass to
    enforce ownership on. If a future slice adds interface naming
    beyond the TUN fd, the lookalike check returns. Cgroups stay M7.
    Routes + nftables lookalike refusal are live and IT-pinned.
@@ -4264,7 +4264,7 @@ Adapter changes (crates/protocol):
   INFO/WARN (FR-121), pinned by a redact unit test.
 - WireGuard queuing is now disabled upstream (`disable-queuing`):
   slightly more first-packet loss around reconnects is expected; not
-  a Veilport regression.
+  a ProtonWire regression.
 
 Kill switch (crates/net, owner decision in this session): defence in
 depth on top of the always-deny. `KillSwitchPolicy` gains
@@ -4275,7 +4275,7 @@ address, 10.2.0.3 and 2a07:b944::2:3 (`tun_contract`'s new
 `IPV4_LOCAL_SERVICE`/`IPV6_LOCAL_SERVICE`). The whole address is
 dropped, not just :80/:1080 — pvpnclient reserves the entire address
 for its local services (its `local-services.md`), and nothing in
-Veilport uses it. The early boot firewall has no TUN, so its policy
+ProtonWire uses it. The early boot firewall has no TUN, so its policy
 blocks nothing extra. Pinned by the count/render units and a new
 `it_kill_switch` behavioural block: UDP to 10.2.0.3:1080 and :80 gets
 EPERM (also from a bypass-marked socket) while 10.2.0.4 passes.
@@ -4452,12 +4452,12 @@ Gate reviews and CI results are recorded by the PR.
 - **Drift diagnosis without spending refreshes:**
   - The drift error now names every unknown field at every modelled position, with its JSON type and object count, never a value. The known field lists come from the model itself, by probing each position with one unknown key. The first version re-parsed through `serde_json::Value`, which sorts keys, and missed a field because a type error came first.
   - A rejected body is kept at `servers.json.rejected` beside the cache (0600, replaced by the next rejection, never loaded). The drift was mapped offline against the captured body.
-  - An ignored test, `a_captured_production_body_parses`, parses and caches a captured body named by `VEILPORT_CATALOG_SAMPLE`. No production body is committed.
+  - An ignored test, `a_captured_production_body_parses`, parses and caches a captured body named by `PROTONWIRE_CATALOG_SAMPLE`. No production body is committed.
 - **Production entitlement drift.** The live `/vpn` added envelope keys `Currency` and `Warnings`, and `VPN` keys `BasePlan`, `BrowserExtension`, `BrowserExtensionPlan`, `BusinessEvents`, `Groups`, `NeedConnectionAllocation`, `OnboardingCompletionTime` and `Password`.
   - All are accepted and type-checked, not consumed.
   - `Password` is the VPN-protocol credential. It is type-checked in place and never copied, retained or logged. Test: `the_production_key_set_parses_and_never_keeps_the_password`.
   - The parser also now names every unknown key at every level in one refusal, type only, never a value.
-- **`ServersList` paged (the 1 MiB frame cap).** The 13.6 MB body could never fit one IPC frame, so `veilport servers` could not work against production.
+- **`ServersList` paged (the 1 MiB frame cap).** The 13.6 MB body could never fit one IPC frame, so `protonwire servers` could not work against production.
   - `ServersList { offset }` returns at most `SERVERS_LIST_CHUNK_BYTES` (384 KiB) of the body, cut on a UTF-8 boundary, plus `body_len`. Escaping at most doubles a JSON body, so a page stays under the frame cap.
   - The client SDK reassembles the pages and restarts if the revision changes mid-read (at most 3 times).
   - The frame cap is unchanged.
@@ -4470,10 +4470,10 @@ Gate reviews and CI results are recorded by the PR.
 
 ## 2026-12-05 — `kill_switch: off` armed the switch anyway
 
-- **Found by:** the S3 live test. With `features.kill_switch: "off"`, a connection stuck in `connecting` blocked all host traffic until the owner ran `nft delete table inet veilport` by hand.
+- **Found by:** the S3 live test. With `features.kill_switch: "off"`, a connection stuck in `connecting` blocked all host traffic until the owner ran `nft delete table inet protonwire` by hand.
 - **Root cause (pre-existing, M6 slice 1b):** `wire_production_lane` passed only `kill_switch == Permanent` into `NetContext::startup`. `Off` collapsed into `On`, and `session::connect` armed the switch on every connect whatever the config said.
 - **Fix:** the full mode is carried through.
-  - New `veilport_net::session::KillSwitchPosture { Off, On, Permanent }`. `main.rs::kill_switch_posture` maps the config's `KillSwitchMode` onto it, and `NetContext` holds it in place of the `permanent_kill_switch` flag.
+  - New `protonwire_net::session::KillSwitchPosture { Off, On, Permanent }`. `main.rs::kill_switch_posture` maps the config's `KillSwitchMode` onto it, and `NetContext` holds it in place of the `permanent_kill_switch` flag.
   - `ConnectInputs.kill_switch` carries it into the session. A pure `session::connect_plan` decides the posture-dependent steps, and `connect` follows it: under `Off` phase 2 never runs, and the route plan is the unarmed shape (a blocked IPv6 posture uses the routing-level v6 blackhole, since there is no nftables drop). Routes and DNS still apply.
   - `SessionState.kill_switch_armed` records whether the session armed a switch. `disconnect` removes the switch only when its session armed one and the posture is `On`. The route-failure rollback and the DNS-phase cleanup remove nothing when nothing was armed.
   - The daemon's ownership record is untouched under `Off`: `settle_compose` records nothing and never probes the live table, and `settle_revert` drops the record only under `On`. A record a former `permanent` posture left stays as it was.
@@ -4489,7 +4489,7 @@ Gate reviews and CI results are recorded by the PR.
   - daemon connect: `an_off_posture_never_arms_or_records_a_switch`, `on_and_permanent_contexts_arm_the_session`.
   - net session: `release_preserved_touches_nothing_without_a_record_or_under_permanent`.
   - daemon netctx: `startup_releases_a_preserved_switch_once_the_posture_leaves_permanent` (for `off` and `on`, the record cleared and persisted), `a_refused_or_permanent_release_keeps_the_record`.
-  - netns IT: new binary `it_session_off` (registered in `cargo xtask netns-it`). On a real kernel it first runs a `permanent` session whose teardown keeps the switch, then releases it under `off`; a second release finds no table and still succeeds. It then connects and disconnects with `off`: routes commit and revert, and no `veilport` table exists throughout. A separate binary, so `it_session`'s armed table cannot share its namespace.
+  - netns IT: new binary `it_session_off` (registered in `cargo xtask netns-it`). On a real kernel it first runs a `permanent` session whose teardown keeps the switch, then releases it under `off`; a second release finds no table and still succeeds. It then connects and disconnects with `off`: routes commit and revert, and no `protonwire` table exists throughout. A separate binary, so `it_session`'s armed table cannot share its namespace.
 
 ## 2026-12-06 — M6 session lane S3: the engine's API session
 
@@ -4506,7 +4506,7 @@ Gate reviews and CI results are recorded by the PR.
 - **Pre-existing bugs found by the live test (separate commits):**
   - **The TUN descriptor was blocking.** `TunHandle::create` opened `/dev/net/tun` without `O_NONBLOCK`. ProTUN's mio loop reads until `WouldBlock`, so it parked in `read()` once the queue drained: handshake replies and timers waited for the next host packet (the "too many packets without response" stall), and a disconnect after the routes reverted never returned (thread dump: `disconnect_and_wait` joined a thread blocked in `tun_unix.rs` `read`). Fix: open it `O_NONBLOCK | O_CLOEXEC`, as ProTUN's sample does. Test: `the_device_opens_nonblocking_and_cloexec`.
   - **The v6 blackhole rule was never matched.** The kernel reports the tableless blackhole as `lookup main blackhole`; `rule_matches` compared table 254 with the spec's 0. The find-before-add missed it (EEXIST on the next connect) and the teardown's delete missed it, so a `kill_switch: off` session left IPv6 blackholed. Fix: a blackhole spec matches by priority, action, mark and family, not table. Test: `a_blackhole_rule_matches_whatever_table_the_kernel_reports`.
-- **Live result (2026-12-06, production, `kill_switch: off`):** the certificate was stored at login; `connect fastest` reached `Connected` with the LocalAgent connected and every requested feature applied in under 1 s; the disconnect removed the routes, the v6 blackhole rule and `veilport0`.
+- **Live result (2026-12-06, production, `kill_switch: off`):** the certificate was stored at login; `connect fastest` reached `Connected` with the LocalAgent connected and every requested feature applied in under 1 s; the disconnect removed the routes, the v6 blackhole rule and `protonwire0`.
 - **Not exercised live:** a mid-connection fork (the stored certificate covered the session), the reauthentication path and a jail. All are covered by unit tests.
 - **Follow-ups:** the daemon's own API traffic during a connection still uses the host routes (a mid-connection fork goes through the tunnel); TUI and GUI do not render `agent_wait` yet, so `account.entitlements-and-jails` stays `required`.
 - **Tests:** fork broker (7), certificate warmer (6), protocol certificates (2), pump arms for both fork triggers (`a_delivered_fork_request_hands_the_connection_a_selector`, `a_retained_credential_invalid_error_hands_the_connection_a_selector`), the reauthentication flag cleared on logout, the jail mapping and the `agent_wait` redaction matrix.
@@ -4514,7 +4514,7 @@ Gate reviews and CI results are recorded by the PR.
 ## 2026-12-06 — M6 session lane S4: the lane closes
 
 - **Scope (`docs/m6-plan.md` S4):** IT-33, the parity records, the port-forwarding reachability caveat, and this entry for the lane (S1–S4).
-- **The live feature-change entry point (IT-33's missing surface).** Slice 2 re-slotted IT-33 because nothing could change a running connection's features. New request `UpdateFeatures { modifiers }` (`update-features`, additive under protocol version 1; SDK `Client::update_features`; CLI `veilport features set [--netshield] [--nat] [--vpn-accelerator]`, at least one flag, outside the PRD 9.1 top-level list because `config set` there means the persistent default):
+- **The live feature-change entry point (IT-33's missing surface).** Slice 2 re-slotted IT-33 because nothing could change a running connection's features. New request `UpdateFeatures { modifiers }` (`update-features`, additive under protocol version 1; SDK `Client::update_features`; CLI `protonwire features set [--netshield] [--nat] [--vpn-accelerator]`, at least one flag, outside the PRD 9.1 top-level list because `config set` there means the persistent default):
   - The knobs overlay the connection's LIVE request, not the configured posture: an unset knob keeps what the connection runs with.
   - T-18 re-validates the effective set with the connect path's rules (`features::resolve`). Port forwarding is not a knob (it binds a port owner at connect); while it is on, the entitlement is composed afresh and fails closed, as at connect.
   - Owner-only, through the disconnect admission (teardown windows refuse and retry, another UID is `PermissionDenied`, nothing connected is `InvalidParams`).
@@ -4544,3 +4544,14 @@ Gate reviews and CI results are recorded by the PR.
 - **`AgentJailReason` displays as its wire name**; the CLI uses it too (test: Display equals the serialized name for every reason).
 - **Local-run note:** the GUI tests bind Unix sockets under `std::env::temp_dir()`; inside `nix-shell` `TMPDIR` is long enough to exceed the 108-byte socket path limit, so run them with `TMPDIR=/tmp` (CI runs only the GUI's clippy).
 - **Open:** the pre-connect certificate fetch still does not carry the bypass mark (protun builds its own client). `account.entitlements-and-jails` stays `required`: its jail half now renders everywhere, but the parity flip belongs with a live jail observation.
+
+## 2026-12-06 — The rename to Veilport and the upgrade path
+
+- **The rename (`3e00ff2`).** ProtonWire → Veilport, mechanically: packages and crate paths (`protonwire-*` → `veilport-*`, `protonwire_*::` → `veilport_*::`), binaries, the socket (`/run/protonwire/protonwire.sock` → `/run/veilport/veilport.sock`), the config (`/etc/protonwire/config.yaml` → `/etc/veilport/config.yaml`), state and cache (`/var/lib/protonwire`, `/var/cache/protonwire` → `/var/lib/veilport`, `/var/cache/veilport`), env vars (`PROTONWIRE_*` → `VEILPORT_*`), the socket group, the nft table (`inet protonwire` → `inet veilport`, marker chains `pw-gen-*` → `vp-*`), the TUN name (`protonwire0` → `veilport0`), rt_tables names, group ids (`protonwire:fastest-*` → `veilport:fastest-*`) and origin token, systemd credential names, the Secret Service service, the PRD file (`docs/PRD-proton-wire.md` → `docs/PRD-veilport.md`). The Proton API identity is now SDK id `veilport@<version>` and User-Agent `Veilport/<version>` (owner decision); `x-pm-appversion` stays `linux-vpn-gui@6.2.0`. Frozen: the `PWCACHE` magic, schema versions, the policy-rule priority band and the fwmark range. The GitHub repository URL is unchanged. The rename commit also rewrote 26 historical lines of this log; they are restored to their original wording (this log is append-only).
+- **The upgrade path** (PRD 14.4, README "Upgrading from ProtonWire"). Every legacy spelling lives in `veilport_store::legacy`, `veilport_net::legacy`, `veilport_client::legacy`, `veilport_core::groups::legacy` and the daemon's `upgrade` module, each marked "remove after the first Veilport release".
+  - Start-up gate (`upgrade::run_startup_gate`, before any store opens): an old daemon still serving the legacy socket → exit 1; a stale root-owned legacy socket is removed; the state directory moves once (rename, cross-device copy-then-swap, or a resumable merge into an empty pre-mounted target such as a systemd `StateDirectory=` mount); both present → the new tree wins and the old one is left with a warning; an untrusted or failed state move → exit 15, legacy tree intact.
+  - Kernel pass (`NetContext::settle_startup`: legacy pass first, then the preserved-switch release): the legacy table is deleted or converted only with a `pw-gen-*` marker equal to the migrated record; a `protonwire0` link is never deleted (the old build never set `TUNSETPERSIST`, so a survivor is foreign) and is reported.
+  - One-release aliases with a one-line warning: the legacy config path (ignored with a warning when both exist), `PROTONWIRE_SOCKET`, the client fallback to the legacy socket while the new one is absent (CLI, TUI and GUI share `resolve_socket_from_env`), the default systemd credential names, the Secret Service entry (migrate-once), `protonwire:fastest-*` ids, `--origin protonwire`, rt_tables names, `PROTONWIRE_GUI` in `.envrc`. The legacy socket group is used only with upgrade evidence (a found legacy state tree, config or socket, or the `upgraded-from-previous-build` marker written into the migrated state directory), so an unrelated same-named group never gets the root daemon's socket. `PROTONWIRE_DEV_UNSAFE_SOCKET` has no alias.
+- **Manual remediations an upgrading admin may need:** `systemctl stop` the old daemon before starting the new one; `nft delete table inet protonwire` when the legacy table is reported as unproven; `ip link del protonwire0` for a reported link; `groupmod -n veilport protonwire`; rename `/etc/iproute2/rt_tables` entries; move `/etc/protonwire/config.yaml` to `/etc/veilport/config.yaml`; rewrite `RUST_LOG`/`daemon.log_level` directives naming `protonwire_*` targets (they silently stop matching).
+- **Review fixes before landing:** an empty mount-point target no longer yields `KeptNew` over an empty tree (merge instead); the ignored legacy config is warned about; the socket-group alias requires upgrade evidence; the GUI resolves the socket through the shared resolver; the legacy link pass no longer deletes anything; the store's migration no longer logs what the daemon logs again; `api_user_agent` moved out of the removable `upgrade` module; tests reference the legacy constants instead of literals; the stray tracked `crates/protocol/certificate.bin` (a leaked `PWCACHE` test write) is removed and ignored; the xtask adjacency fixture is sorted.
+- **Not run here:** `cargo xtask netns-it` (root; includes `it_legacy`). The GUI crate's clippy and tests pass in the webkit shell.

@@ -2890,6 +2890,63 @@ Then it reads credentials from systemd credentials
 And auto-connects using the configured default profile
 ```
 
+### 14.4 Upgrade from the Pre-Rename Build {#144-upgrade-from-the-pre-rename-build}
+
+The product was called ProtonWire before. A host running that build must
+upgrade in place without losing the login, the kill-switch posture or the
+kill-switch ownership record, and without leaving a stale legacy kill
+switch, route or link behind. The user-facing reference is README
+"Upgrading from ProtonWire".
+
+Start-up order (the daemon, before anything else touches state):
+
+1. Config: `/etc/veilport/config.yaml` is loaded; the legacy
+   `/etc/protonwire/config.yaml` is read through the same strict load only
+   when the new file is absent, and ignored with a warning when both
+   exist. An explicit `--config` is never redirected.
+2. Legacy socket: an old daemon still listening on
+   `/run/protonwire/protonwire.sock` refuses start-up (exit 1); a stale,
+   root-owned legacy socket and its directory are removed. Only the new
+   socket is ever bound.
+3. State and cache: `/var/lib/protonwire` moves to `/var/lib/veilport`
+   once, before any store opens — one `rename(2)`, a copy-then-swap across
+   filesystems, or a resumable merge into an empty pre-mounted target. If
+   both trees hold data the new one wins and the old one is kept with a
+   warning (never merged). An untrusted legacy tree (fs-trust walk) or a
+   failed move refuses start-up with exit 15 and leaves the legacy tree
+   intact (fail closed: never a silent fresh start). The cache moves when
+   the new one is absent, otherwise it is removed; a cache failure never
+   blocks.
+4. Kernel objects and host files, after the kill-switch record loads and
+   before a preserved switch is released or anything connects: the legacy
+   `inet protonwire` table is removed (posture `off`/`on`) or converted in
+   one batch to `inet veilport` at the same generation (posture
+   `permanent`) only when exactly one table carries exactly one
+   `pw-gen-<16 hex>` marker equal to the record; otherwise it is left and
+   logged with the manual command. A link named `protonwire0` is never
+   deleted (the old build's tun died with its descriptor, so a survivor is
+   foreign) and is reported. The legacy resolv.conf temp and early-boot
+   unit are removed only with proof.
+
+Rules:
+
+- Only new names are created. A legacy object is deleted only with
+  ownership proof; a foreign one is never deleted.
+- User-facing identifiers (the config path, `PROTONWIRE_SOCKET`, the
+  legacy default socket path for clients, the default systemd credential
+  names, the default socket group, `protonwire:fastest-*` group ids, the
+  `protonwire` group origin, rt_tables names) are deprecated aliases for
+  one release with a one-line warning; the new spelling wins when both
+  are present. The legacy socket group is used only with positive
+  evidence the host ran the old build (a found legacy state tree, config
+  or socket, or the marker recorded when the state tree was migrated).
+  `PROTONWIRE_DEV_UNSAFE_SOCKET` has no alias.
+- Frozen: the `PWCACHE` magic, every schema version, the policy-rule
+  priority band and the fwmark range, and the inner state file names.
+- Every legacy spelling lives in the `legacy` modules (store, net, client,
+  core groups) and the daemon's `upgrade` module, each marked for removal
+  after the first Veilport release.
+
 ---
 
 ## 15. Metrics and Success Criteria {#15-metrics-and-success-criteria}

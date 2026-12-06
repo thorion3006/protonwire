@@ -124,6 +124,13 @@ fn main() {
     if let Err(e) = install_terminate_handler() {
         eprintln!("veilport-tui: cannot install SIGTERM/SIGHUP/SIGINT/SIGQUIT handlers: {e}");
     }
+    // Any socket deprecation notice (the rename's alias env var or the
+    // pre-rename default fallback) prints HERE, before the alternate
+    // screen: this latches the SDK's once-per-process notice, so the
+    // refresh thread's connects never write to stderr in raw mode.
+    veilport_client::announce_socket_deprecation(&veilport_client::resolve_socket_from_env(
+        options.socket.as_deref(),
+    ));
     let mut terminal = match setup_terminal() {
         Ok(t) => t,
         Err(e) => {
