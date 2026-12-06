@@ -4466,3 +4466,26 @@ Gate reviews and CI results are recorded by the PR.
   - The selection engine now reads through the same memoized strict load as `ServersList`, sharing one memo, so an unchanged revision is not re-read.
   - The engine also keeps the parsed document per revision, keyed by the shared revision `Arc`. A select re-parses only after the scheduler stores a new revision.
   - Tests: `the_memoized_load_reuses_an_unchanged_revision_and_reloads_a_new_one` (store) and `a_cache_revision_is_parsed_once_across_selections` (daemon).
+
+## 2026-12-05 — `kill_switch: off` armed the switch anyway
+
+- **Found by:** the S3 live test. With `features.kill_switch: "off"`, a connection stuck in `connecting` blocked all host traffic until the owner ran `nft delete table inet protonwire` by hand.
+- **Root cause (pre-existing, M6 slice 1b):** `wire_production_lane` passed only `kill_switch == Permanent` into `NetContext::startup`. `Off` collapsed into `On`, and `session::connect` armed the switch on every connect whatever the config said.
+- **Fix:** the full mode is carried through.
+  - New `protonwire_net::session::KillSwitchPosture { Off, On, Permanent }`. `main.rs::kill_switch_posture` maps the config's `KillSwitchMode` onto it, and `NetContext` holds it in place of the `permanent_kill_switch` flag.
+  - `ConnectInputs.kill_switch` carries it into the session. A pure `session::connect_plan` decides the posture-dependent steps, and `connect` follows it: under `Off` phase 2 never runs, and the route plan is the unarmed shape (a blocked IPv6 posture uses the routing-level v6 blackhole, since there is no nftables drop). Routes and DNS still apply.
+  - `SessionState.kill_switch_armed` records whether the session armed a switch. `disconnect` removes the switch only when its session armed one and the posture is `On`. The route-failure rollback and the DNS-phase cleanup remove nothing when nothing was armed.
+  - The daemon's ownership record is untouched under `Off`: `settle_compose` records nothing and never probes the live table, and `settle_revert` drops the record only under `On`. A record a former `permanent` posture left stays as it was.
+  - `on` and `permanent` behave as before.
+- **Permanent → off/on (owner request, same PR):** a switch a former `permanent` posture preserved is released at daemon startup once the config no longer says `permanent`.
+  - Changing the system config is the explicit authorized disable FR-63 waits for. Before, an `off` daemon kept blocking the host with the preserved table, and an `on` daemon kept it until the first connect replaced it.
+  - `session::release_preserved(posture, recorded)` removes only the table whose marker the ownership record names. A lookalike refuses (fail closed), and a missing table counts as success.
+  - `NetContext::startup` calls it through `release_preserved_switch`. On success the record is cleared and persisted, so a later restart does not try again. A refusal is logged and never fails startup; the record is kept, so the next apply still proves the table.
+  - The posture is read at startup, so the change takes effect on the daemon restart that loads the new config.
+- **Tests:**
+  - daemon main: `kill_switch_posture_maps_every_mode`.
+  - net session: `the_posture_decides_arming_and_teardown`, `an_off_posture_plans_no_kill_switch_step` (no kill-switch step, the v6 blackhole, otherwise the same routes as `on`/`permanent`), `an_off_teardown_reverts_routes_and_skips_the_switch` (unprivileged, so a remove attempt would fail).
+  - daemon connect: `an_off_posture_never_arms_or_records_a_switch`, `on_and_permanent_contexts_arm_the_session`.
+  - net session: `release_preserved_touches_nothing_without_a_record_or_under_permanent`.
+  - daemon netctx: `startup_releases_a_preserved_switch_once_the_posture_leaves_permanent` (for `off` and `on`, the record cleared and persisted), `a_refused_or_permanent_release_keeps_the_record`.
+  - netns IT: new binary `it_session_off` (registered in `cargo xtask netns-it`). On a real kernel it first runs a `permanent` session whose teardown keeps the switch, then releases it under `off`; a second release finds no table and still succeeds. It then connects and disconnects with `off`: routes commit and revert, and no `protonwire` table exists throughout. A separate binary, so `it_session`'s armed table cannot share its namespace.

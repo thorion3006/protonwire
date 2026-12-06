@@ -14,10 +14,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use protonwire_net::dns::DnsConfig;
-use protonwire_net::kill_switch::GenerationId;
+use protonwire_net::kill_switch::{GenerationId, KillSwitchError};
 use protonwire_net::mark::MarkError;
 use protonwire_net::route_drift::Ipv6Desired;
 use protonwire_net::route_txn::RtnetlinkExecutor;
+use protonwire_net::session::KillSwitchPosture;
 use protonwire_store::StateStore;
 
 /// The kill-switch OWNERSHIP RECORD: the generation of the table the
@@ -146,12 +147,13 @@ pub struct NetContext {
     /// `None` (no default route at boot) REFUSES connects typed
     /// until a default route exists; the lane re-detects per connect.
     pub uplink_ifname: Option<String>,
-    /// The administrator's permanent-mode policy (FR-63): when set,
-    /// every teardown KEEPS the kill switch (session::disconnect's
-    /// permanent_kill_switch) — the switch survives disconnect,
-    /// reconnect teardown, engine-fatal cleanup, and daemon drain
-    /// until an explicit authorized disable (the bot round's P1).
-    pub permanent_kill_switch: bool,
+    /// The administrator's kill-switch posture (the config's
+    /// `features.kill_switch`): `Off` never arms the switch (routes and
+    /// DNS still apply); `On` arms it per session and removes it on
+    /// teardown; `Permanent` (FR-63) KEEPS it through every teardown —
+    /// disconnect, reconnect teardown, engine-fatal cleanup, and daemon
+    /// drain — until an explicit authorized disable (the bot round's P1).
+    pub kill_switch_posture: KillSwitchPosture,
     /// The kill-switch ownership record (the persisted prior every
     /// apply proves the live table against) — held per DAEMON, not
     /// per session: a permanent switch outlives its session.
@@ -169,7 +171,7 @@ impl NetContext {
         tun_ifname: String,
         dns: DnsConfig,
         ipv6: Ipv6Desired,
-        permanent_kill_switch: bool,
+        kill_switch_posture: KillSwitchPosture,
         state: Option<StateStore>,
     ) -> Result<Self, NetStartupError> {
         // Everything netlink runs INSIDE one block_on: the
@@ -200,7 +202,7 @@ impl NetContext {
         let rt_tables = std::fs::read_to_string("/etc/iproute2/rt_tables").unwrap_or_default();
         let kill_switch = KillSwitchRecord::load(state);
         let generation = AtomicU32::new(first_generation(kill_switch.installed()));
-        Ok(Self {
+        let context = Self {
             mark,
             handle,
             runtime,
@@ -209,10 +211,46 @@ impl NetContext {
             dns,
             ipv6,
             uplink_ifname,
-            permanent_kill_switch,
+            kill_switch_posture,
             kill_switch,
             generation,
-        })
+        };
+        context.release_preserved_switch(protonwire_net::session::release_preserved);
+        Ok(context)
+    }
+
+    /// The startup release: a switch a former `permanent` posture
+    /// preserved comes down once the config no longer says
+    /// `permanent`, so an `off` (or `on`) daemon does not keep blocking
+    /// the host until a connect. Never fails startup: a refused
+    /// removal (a lookalike, a netfilter error) is logged and the
+    /// record kept, so the next apply still proves the table.
+    /// `release` is [`protonwire_net::session::release_preserved`] in
+    /// production.
+    pub fn release_preserved_switch(
+        &self,
+        release: impl FnOnce(
+            KillSwitchPosture,
+            Option<GenerationId>,
+        ) -> Result<Option<GenerationId>, KillSwitchError>,
+    ) {
+        let recorded = self.kill_switch.installed();
+        match release(self.kill_switch_posture, recorded) {
+            Ok(Some(generation)) => {
+                self.kill_switch.record_removed(generation);
+                tracing::info!(
+                    generation = generation.0,
+                    posture = ?self.kill_switch_posture,
+                    "released the kill switch a former permanent posture preserved"
+                );
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                %error,
+                posture = ?self.kill_switch_posture,
+                "the preserved kill switch could not be released; it stays armed and on record"
+            ),
+        }
     }
 
     /// The next kill-switch generation: 1, 2, 3, … per daemon
@@ -413,7 +451,7 @@ pub async fn detect_uplink(handle: &rtnetlink::Handle) -> Option<String> {
 #[cfg(test)]
 pub(crate) fn test_context(
     runtime: &tokio::runtime::Runtime,
-    permanent_kill_switch: bool,
+    kill_switch_posture: KillSwitchPosture,
     state: Option<StateStore>,
 ) -> NetContext {
     // The rtnetlink handle needs a reactor even to CONSTRUCT — the
@@ -435,7 +473,7 @@ pub(crate) fn test_context(
         },
         ipv6: Ipv6Desired::Blocked,
         uplink_ifname: None,
-        permanent_kill_switch,
+        kill_switch_posture,
         kill_switch,
         generation,
     }
@@ -464,7 +502,7 @@ mod tests {
     #[test]
     fn generations_advance_from_one() {
         let runtime = runtime();
-        let context = test_context(&runtime, false, None);
+        let context = test_context(&runtime, KillSwitchPosture::On, None);
         assert_eq!(context.next_generation(), GenerationId(1));
         assert_eq!(context.next_generation(), GenerationId(2));
         assert_eq!(context.next_generation(), GenerationId(3));
@@ -478,13 +516,13 @@ mod tests {
     fn the_kill_switch_record_survives_a_restart() {
         let store = test_state_store("restart");
         let runtime = runtime();
-        let first = test_context(&runtime, true, Some(store.clone()));
+        let first = test_context(&runtime, KillSwitchPosture::Permanent, Some(store.clone()));
         assert_eq!(first.kill_switch.installed(), None);
         let generation = first.next_generation();
         first.kill_switch.record_installed(generation);
         drop(first);
 
-        let restarted = test_context(&runtime, true, Some(store.clone()));
+        let restarted = test_context(&runtime, KillSwitchPosture::Permanent, Some(store.clone()));
         assert_eq!(restarted.kill_switch.installed(), Some(generation));
         assert_eq!(
             protonwire_net::kill_switch::decide_live(
@@ -550,4 +588,52 @@ mod tests {
 
     // detect_uplink is netlink-live: proven by IT-32 in the netns
     // harness (a dummy uplink + default route → its name).
+
+    /// The permanent → off/on change: startup releases the switch a
+    /// former `permanent` posture preserved and clears the record —
+    /// persisted, so a later restart does not try again. `permanent`
+    /// keeps it untouched.
+    #[test]
+    fn startup_releases_a_preserved_switch_once_the_posture_leaves_permanent() {
+        let runtime = runtime();
+        for posture in [KillSwitchPosture::Off, KillSwitchPosture::On] {
+            let store = test_state_store(&format!("release-{posture:?}"));
+            let preserved = GenerationId(41);
+            test_context(&runtime, KillSwitchPosture::Permanent, Some(store.clone()))
+                .kill_switch
+                .record_installed(preserved);
+            let restarted = test_context(&runtime, posture, Some(store.clone()));
+            let mut asked = None;
+            restarted.release_preserved_switch(|seen, recorded| {
+                asked = Some((seen, recorded));
+                Ok(recorded) // the live remove succeeded
+            });
+            assert_eq!(asked, Some((posture, Some(preserved))));
+            assert_eq!(restarted.kill_switch.installed(), None, "{posture:?}");
+            assert_eq!(
+                store.load().expect("state").kill_switch_generation,
+                None,
+                "the release is persisted"
+            );
+            let _ = std::fs::remove_dir_all(store.path().parent().expect("dir"));
+        }
+    }
+
+    /// A refused release (a lookalike, a netfilter error) never fails
+    /// startup and keeps the record, so the next apply still proves
+    /// the table; under `permanent` nothing is released.
+    #[test]
+    fn a_refused_or_permanent_release_keeps_the_record() {
+        let runtime = runtime();
+        let preserved = GenerationId(9);
+        let off = test_context(&runtime, KillSwitchPosture::Off, None);
+        off.kill_switch.record_installed(preserved);
+        off.release_preserved_switch(|_, _| Err(KillSwitchError::Lookalike));
+        assert_eq!(off.kill_switch.installed(), Some(preserved));
+
+        let permanent = test_context(&runtime, KillSwitchPosture::Permanent, None);
+        permanent.kill_switch.record_installed(preserved);
+        permanent.release_preserved_switch(protonwire_net::session::release_preserved);
+        assert_eq!(permanent.kill_switch.installed(), Some(preserved));
+    }
 }
