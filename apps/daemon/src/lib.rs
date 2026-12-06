@@ -15,16 +15,12 @@ use protonwire_ipc::{EventBus, RequestHandler, SessionContext};
 
 use std::path::{Path, PathBuf};
 
-/// M6 session lane S3: the LocalAgent certificate, fetched before a
-/// connection.
 pub mod certificate;
 pub mod connect;
 /// M6 slice 2: the LocalAgent feature posture — the `features`
 /// config section as the agent request, the per-connection modifier
 /// overlay, and T-18's incompatibility rules on the effective set.
 pub mod features;
-/// M6 session lane S3: the engine's API session — fork selectors for
-/// the LocalAgent and the reauthentication-required state.
 pub mod fork;
 /// M6 slice 1b: the daemon's net context — the startup-allocated
 /// bypass mark, the uplink survey, the kill-switch generation
@@ -540,7 +536,7 @@ const JAIL_MESSAGE_MAX_CHARS: usize = 256;
 
 /// Maps the engine's LocalAgent wait onto the wire (M6 S3, FR-7M). The
 /// server's jail message is untrusted display text: control characters
-/// are dropped and it is bounded to [`JAIL_MESSAGE_MAX_CHARS`].
+/// are dropped and it is bounded to `JAIL_MESSAGE_MAX_CHARS` characters.
 pub fn agent_wait_to_wire(
     wait: &protonwire_protocol::engine::EngineAgentWait,
 ) -> protonwire_frontend_api::AgentWaitState {
