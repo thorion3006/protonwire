@@ -233,21 +233,19 @@ impl ForkBroker {
             };
             match outcome {
                 Ok(selector) => {
-                    let delivered = {
-                        // Held across the check and the hand-off (see
+                    let delivered = slot.lock().ok().is_some_and(|guard| {
+                        // Lock order: the slot, THEN the generation
+                        // (the pump never takes the generation under
+                        // the slot). The generation read lock is held
+                        // across the check and the hand-off (see
                         // session_changed).
                         let current = broker.generation.read().expect("fork generation lock");
                         *current == generation
-                            && slot
-                                .lock()
-                                .ok()
-                                .and_then(|guard| {
-                                    guard.as_ref().map(|connection| {
-                                        connection.provide_fork_selector(&selector);
-                                    })
-                                })
-                                .is_some()
-                    };
+                            && guard.as_ref().is_some_and(|connection| {
+                                connection.provide_fork_selector(&selector);
+                                true
+                            })
+                    });
                     if delivered {
                         tracing::info!("handed the engine a fresh API session fork");
                     } else {

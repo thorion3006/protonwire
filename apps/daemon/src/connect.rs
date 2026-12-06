@@ -1417,10 +1417,6 @@ fn reconcile_drops<C: PumpConnection>(
             }
         }
     }
-    // The broker's worker locks the slot only after this guard drops.
-    if fork_requested {
-        forks.request(slot);
-    }
     // WATERMARK-GATED (the refactor pass's P3): read the counter
     // first; the latest_state clone (a lock + a String/Vec-carrying
     // struct) happens only when drops actually moved — the common
@@ -1439,15 +1435,20 @@ fn reconcile_drops<C: PumpConnection>(
         *watermark = dropped;
         *backlog = true;
     }
-    if !*backlog {
-        return false;
-    }
-    if let Some(state) = connection.latest_state() {
+    if *backlog && let Some(state) = connection.latest_state() {
         let mapped = map_vpn_state(&state);
         if last.as_ref() != Some(&mapped) {
             core.set_vpn_state(mapped);
             *last = Some(mapped);
         }
+    }
+    // The fork request goes out only AFTER the slot guard drops (the
+    // Codex P1): the broker takes its generation lock, and a delivery
+    // worker holding that lock waits for this slot — requesting under
+    // the guard deadlocks against a queued session change.
+    drop(guard);
+    if fork_requested {
+        forks.request(slot);
     }
     false
 }
