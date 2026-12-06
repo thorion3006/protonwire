@@ -1,10 +1,10 @@
 //! `protonwire-gui` — the Tauri shell (PRD 9.10, FR-127G).
 //!
 //! The shell owns the shared client SDK connection and maps an explicit,
-//! minimal allowlist of typed GUI commands onto SDK calls. Milestone 1
-//! exposes exactly one command (`daemon_state`); connection lifecycle,
-//! selection, profiles, and settings commands join with their SDK
-//! counterparts in later milestones. The webview loads bundled local assets
+//! minimal allowlist of typed GUI commands onto SDK calls: `daemon_state`
+//! (Milestone 1) and `update_features` (M6 S4, the live feature change);
+//! connection lifecycle, selection, profiles, and settings commands join
+//! with their SDK counterparts in later milestones. The webview loads bundled local assets
 //! only, under a restrictive CSP (inline styles permitted for the bundled
 //! shell's own markup), with no generic shell, filesystem, process, or
 //! network bridge.
@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use protonwire_client::{ClientError, IpcSecurityChecks, ProtonwireClient};
-use protonwire_frontend_api::ClientSurface;
+use protonwire_frontend_api::{ClientSurface, ConnectModifiers};
 
 /// How long the GUI path waits on any single daemon exchange (R9-5):
 /// short enough that a stalled daemon renders the webview's explicit
@@ -81,6 +81,35 @@ fn fetch_state(client: &mut ProtonwireClient) -> Result<serde_json::Value, Strin
     serde_json::to_value(state).map_err(|e| e.to_string())
 }
 
+/// M6 S4: change the ACTIVE connection's features mid-session. Each set
+/// knob overrides the connection's live value; the daemon re-validates
+/// the whole set (T-18), refuses typed, and only the connection's owner
+/// may change it. The blocking SDK call runs on the blocking pool, as
+/// [`daemon_state`]'s does.
+#[tauri::command]
+async fn update_features(modifiers: ConnectModifiers) -> Result<(), String> {
+    let socket = protonwire_client::resolve_socket_path(
+        None,
+        std::env::var(protonwire_client::SOCKET_ENV).ok().as_deref(),
+    );
+    let checks = protonwire_client::security_checks_from_env();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut client = ProtonwireClient::connect_to(&socket, ClientSurface::Gui, checks)
+            .map_err(|e| e.to_string())?;
+        apply_change(&mut client, modifiers)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The change core of [`update_features`] over an established session.
+/// No GUI-short deadline: with port forwarding on, the daemon composes
+/// the entitlement within its own fetch budget before answering, so the
+/// SDK's default deadline applies.
+fn apply_change(client: &mut ProtonwireClient, modifiers: ConnectModifiers) -> Result<(), String> {
+    client.update_features(modifiers).map_err(|e| e.to_string())
+}
+
 /// Exit-code mapping kept for the future tray/notification surface.
 #[allow(dead_code)]
 fn daemon_exit_code(e: &ClientError) -> u8 {
@@ -89,7 +118,7 @@ fn daemon_exit_code(e: &ClientError) -> u8 {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![daemon_state])
+        .invoke_handler(tauri::generate_handler![daemon_state, update_features])
         .run(tauri::generate_context!())
         .expect("protonwire-gui shell failed to start");
 }
@@ -198,6 +227,22 @@ mod tests {
                     state: test_state(),
                 },
                 Request::Ping { nonce } => RequestResult::Pong { nonce },
+                // The S4 pin: refuse (an owner-gate refusal), echoing the
+                // received change so the test sees both the wire shape
+                // and the refusal reaching the webview.
+                Request::UpdateFeatures { modifiers } => {
+                    write_frame(
+                        &mut peer,
+                        &ServerMessage::Response(protonwire_frontend_api::Response::Error {
+                            id,
+                            error: RpcError::new(
+                                RpcErrorCode::PermissionDenied,
+                                format!("received {modifiers:?}"),
+                            ),
+                        }),
+                    )?;
+                    continue;
+                }
                 other => {
                     let error = RpcError::new(RpcErrorCode::NotImplemented, format!("{other:?}"));
                     write_frame(
@@ -274,6 +319,27 @@ mod tests {
         let value = fetch_state(&mut client).expect("a serving daemon yields its snapshot");
         assert_eq!(value["daemon_version"], "test-daemon");
         assert_eq!(value["vpn_state"], "disconnected");
+    }
+
+    /// M6 S4: the change crosses as the typed request and the daemon's
+    /// refusal reaches the webview as the command's error text.
+    #[test]
+    fn a_feature_change_crosses_and_a_refusal_surfaces() {
+        use protonwire_frontend_api::NetshieldLevel;
+        let dir = ScratchDir::new("change");
+        let path = spawn_serving_daemon(&dir);
+        let mut client =
+            ProtonwireClient::connect_to(&path, ClientSurface::Gui, dev_checks()).unwrap();
+        let err = apply_change(
+            &mut client,
+            ConnectModifiers {
+                netshield: Some(NetshieldLevel::Malware),
+                ..Default::default()
+            },
+        )
+        .expect_err("the scripted daemon refuses");
+        assert!(err.contains("permission-denied"), "{err}");
+        assert!(err.contains("Malware"), "the change crossed typed: {err}");
     }
 
     /// R9-5 pin 2 — the GUI deadline: a stalled daemon must surface an

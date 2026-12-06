@@ -166,6 +166,23 @@ pub enum AgentJailReason {
     Other,
 }
 
+/// The wire name (kebab-case, as serialized) for the human views.
+impl std::fmt::Display for AgentJailReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BadUserBehavior => "bad-user-behavior",
+            Self::DisabledUser => "disabled-user",
+            Self::LowPlan => "low-plan",
+            Self::Need2fa => "need2fa",
+            Self::PendingInvoice => "pending-invoice",
+            Self::SessionOverLimit => "session-over-limit",
+            Self::WaitingClientChallengeReply => "waiting-client-challenge-reply",
+            Self::Internal => "internal",
+            Self::Other => "other",
+        })
+    }
+}
+
 /// The lease phase of a forwarded port (FR-92).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -357,6 +374,28 @@ mod tests {
     /// PR #34 review: `refused` is omitted from the wire when empty, so the
     /// daemon's own GetState document (no refusals) must deserialize back —
     /// a missing `refused` key means "nothing refused", not a parse error.
+    #[test]
+    fn jail_reasons_display_as_their_wire_names() {
+        use AgentJailReason::*;
+        for reason in [
+            BadUserBehavior,
+            DisabledUser,
+            LowPlan,
+            Need2fa,
+            PendingInvoice,
+            SessionOverLimit,
+            WaitingClientChallengeReply,
+            Internal,
+            Other,
+        ] {
+            assert_eq!(
+                serde_json::to_value(reason).unwrap(),
+                reason.to_string(),
+                "{reason:?}"
+            );
+        }
+    }
+
     #[test]
     fn features_state_round_trips_with_no_refusals() {
         let state = DaemonState {

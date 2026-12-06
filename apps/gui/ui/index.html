@@ -6,11 +6,18 @@
     <title>ProtonWire</title>
     <style>
       :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-      body { margin: 2rem; }
-      dl { display: grid; grid-template-columns: 12rem 1fr; gap: 0.4rem 1rem; }
+      body { margin: clamp(1rem, 4vw, 2rem); max-width: 46rem; }
+      dl { display: grid; grid-template-columns: minmax(7rem, 12rem) 1fr; gap: 0.4rem 1rem; }
+      @media (max-width: 30rem) { dl { grid-template-columns: 1fr; gap: 0.1rem; } dd { margin-bottom: 0.5rem; } }
       dt { font-weight: 600; opacity: 0.8; }
-      dd { margin: 0; font-variant-numeric: tabular-nums; }
+      dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
       .error { color: #c0392b; }
+      .hold { color: #b9770e; font-weight: 600; }
+      .dim { opacity: 0.65; }
+      fieldset { margin-top: 1.5rem; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 6px; }
+      fieldset[disabled] { opacity: 0.55; }
+      label { display: inline-flex; flex-direction: column; gap: 0.2rem; margin: 0 1rem 0.8rem 0; font-size: 0.9rem; }
+      select, button { font: inherit; padding: 0.25rem 0.5rem; }
       footer { margin-top: 2rem; opacity: 0.6; font-size: 0.85rem; }
     </style>
   </head>
@@ -18,33 +25,164 @@
     <h1>ProtonWire</h1>
     <p role="status" id="status" aria-live="polite">Connecting to daemon…</p>
     <dl id="state" hidden></dl>
+
+    <form id="change" hidden>
+      <fieldset id="change-fields">
+        <legend>Change this connection's features</legend>
+        <label>NetShield
+          <select name="netshield">
+            <option value="">keep</option>
+            <option value="off">off</option>
+            <option value="malware">malware</option>
+            <option value="ads-trackers-malware">ads, trackers, malware</option>
+            <option value="adult-ads-trackers-malware">adult, ads, trackers, malware</option>
+          </select>
+        </label>
+        <label>NAT
+          <select name="nat">
+            <option value="">keep</option>
+            <option value="strict">strict</option>
+            <option value="moderate">moderate</option>
+          </select>
+        </label>
+        <label>VPN Accelerator
+          <select name="vpn_accelerator">
+            <option value="">keep</option>
+            <option value="on">on</option>
+            <option value="off">off</option>
+          </select>
+        </label>
+        <div>
+          <button type="submit">Apply</button>
+          <span id="change-status" role="status" aria-live="polite" class="dim"></span>
+        </div>
+      </fieldset>
+    </form>
+
     <footer>
-      Dashboard skeleton. Views and controls land with the shared client
-      contract in later milestones (PRD 9.10).
+      Dashboard. More views and controls land with the shared client
+      contract in later milestones (PRD 9.10). Changes apply to the
+      active connection only; the configured defaults are unchanged.
     </footer>
     <script>
+      const invoke = window.__TAURI__.core.invoke;
       const status = document.getElementById("status");
       const list = document.getElementById("state");
-      function render(state) {
-        status.textContent = "";
-        list.hidden = false;
-        list.innerHTML = "";
-        for (const [key, value] of Object.entries(state)) {
-          const dt = document.createElement("dt");
-          const dd = document.createElement("dd");
-          dt.textContent = key.replace(/_/g, " ");
-          dd.textContent = typeof value === "object" ? JSON.stringify(value) : String(value);
-          list.append(dt, dd);
+      const form = document.getElementById("change");
+      const fields = document.getElementById("change-fields");
+      const changeStatus = document.getElementById("change-status");
+      const REFRESH_MS = 2000;
+      let changing = false;
+
+      // Only the requested (present) knobs; absent means no preference.
+      function summary(features) {
+        if (!features) return "unconfirmed (waiting on the server)";
+        const parts = [];
+        if (features.netshield_level !== undefined) parts.push("NetShield " + features.netshield_level);
+        if (features.split_tcp !== undefined) parts.push("accelerator " + (features.split_tcp ? "on" : "off"));
+        if (features.random_nat !== undefined) parts.push("NAT " + (features.random_nat ? "moderate" : "strict"));
+        if (features.port_forwarding !== undefined) parts.push("port forwarding " + (features.port_forwarding ? "on" : "off"));
+        return parts.length ? parts.join(" · ") : "no preferences";
+      }
+
+      // Every value goes in through textContent: the jail message is the
+      // server's (bounded, control-stripped) string and is never markup.
+      function row(key, value, className) {
+        const dt = document.createElement("dt");
+        const dd = document.createElement("dd");
+        dt.textContent = key;
+        dd.textContent = value;
+        if (className) dd.className = className;
+        list.append(dt, dd);
+      }
+
+      function holdRows(wait) {
+        if (!wait) return;
+        if (wait.kind === "soft-jailed") {
+          row("Account hold", "soft jail (features restricted)", "hold");
+        } else if (wait.kind === "hard-jailed") {
+          for (const jail of wait.jails) {
+            row("Account hold", jail.reason + " (code " + jail.code + "): " + jail.message, "hold");
+          }
         }
       }
+
+      function render(state) {
+        status.textContent = "";
+        status.className = "";
+        list.hidden = false;
+        list.replaceChildren();
+        row("State", state.vpn_state);
+        row("Integration", state.network_integration);
+        row("Daemon", state.daemon_version + " (protocol " + state.protocol_version + ")");
+        if (state.active_owner_uid !== undefined && state.active_owner_uid !== null) {
+          row("Owner UID", String(state.active_owner_uid));
+        }
+        holdRows(state.agent_wait);
+        const features = state.features;
+        if (features) {
+          row("Features requested", summary(features.requested));
+          row("Features applied", summary(features.applied));
+          if (features.refused && features.refused.length) {
+            row("Features refused", features.refused.join(", "));
+          }
+        }
+        if (state.forwarded_port && state.forwarded_port.port) {
+          row("Forwarded port", String(state.forwarded_port.port));
+        }
+        form.hidden = false;
+        fields.disabled = changing || !features;
+      }
+
       function fail(message) {
         status.textContent = message;
         status.className = "error";
+        fields.disabled = true;
       }
-      window.__TAURI__
-        .core.invoke("daemon_state")
-        .then(render)
-        .catch((e) => fail("daemon unavailable: " + e));
+
+      function refresh() {
+        return invoke("daemon_state")
+          .then(render)
+          .catch((e) => fail("daemon unavailable: " + e));
+      }
+
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const data = new FormData(form);
+        const modifiers = {};
+        if (data.get("netshield")) modifiers.netshield = data.get("netshield");
+        if (data.get("nat")) modifiers.nat = data.get("nat");
+        if (data.get("vpn_accelerator")) modifiers.vpn_accelerator = data.get("vpn_accelerator") === "on";
+        if (!Object.keys(modifiers).length) {
+          changeStatus.textContent = "choose at least one feature to change";
+          changeStatus.className = "error";
+          return;
+        }
+        changing = true;
+        fields.disabled = true;
+        changeStatus.textContent = "changing…";
+        changeStatus.className = "dim";
+        invoke("update_features", { modifiers })
+          .then(() => {
+            changeStatus.textContent = "updated; Features applied follows once the server confirms";
+            changeStatus.className = "dim";
+            form.reset();
+          })
+          .catch((e) => {
+            changeStatus.textContent = "refused: " + e;
+            changeStatus.className = "error";
+          })
+          .finally(() => {
+            changing = false;
+            refresh();
+          });
+      });
+
+      // Refresh on a fixed cadence, never overlapping a pending query.
+      function loop() {
+        refresh().finally(() => setTimeout(loop, REFRESH_MS));
+      }
+      loop();
     </script>
   </body>
 </html>

@@ -26,11 +26,14 @@ use ratatui::crossterm::event::{Event as TermEvent, KeyCode, KeyEventKind, KeyMo
 use ratatui::crossterm::{execute, terminal};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use protonwire_client::{ClientError, ProtonwireClient};
-use protonwire_frontend_api::{ClientSurface, DaemonState};
+use protonwire_frontend_api::{
+    AgentFeatures, AgentWaitState, ClientSurface, ConnectModifiers, DaemonState, FeaturesState,
+    NatMode, NetshieldLevel,
+};
 
 /// Refresh cadence for daemon state.
 const REFRESH: Duration = Duration::from_millis(750);
@@ -108,7 +111,7 @@ impl SnapshotSlot {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Options {
     socket: Option<PathBuf>,
 }
@@ -410,6 +413,127 @@ impl Drop for RefreshWorker {
     }
 }
 
+/// A live feature change's result (M6 S4), delivered by its worker
+/// thread: `Err` carries the daemon's refusal text.
+type ChangeOutcome = Result<(), String>;
+
+/// Where feature-change results land (the [`SnapshotSlot`] pattern: the
+/// worker stores, the loop takes; the lock is held for one store or take).
+#[derive(Debug, Default)]
+struct OutcomeSlot(std::sync::Mutex<Option<ChangeOutcome>>);
+
+impl OutcomeSlot {
+    fn publish(&self, outcome: ChangeOutcome) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
+    }
+
+    fn take(&self) -> Option<ChangeOutcome> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// Sends one feature change off the render/poll thread (the daemon may
+/// stall; the frame must not).
+type ChangeSender = Box<dyn FnMut(ConnectModifiers)>;
+
+/// Production wiring for [`LoopState::with_changes`]: each change runs
+/// connect + UpdateFeatures on its own short-lived thread and publishes
+/// the result into the returned slot.
+fn change_sender(options: Options) -> (ChangeSender, Arc<OutcomeSlot>) {
+    let outcomes = Arc::new(OutcomeSlot::default());
+    let slot = Arc::clone(&outcomes);
+    let sender = move |modifiers: ConnectModifiers| {
+        let options = options.clone();
+        let worker_slot = Arc::clone(&slot);
+        let spawned = std::thread::Builder::new()
+            .name("protonwire-change".into())
+            .spawn(move || {
+                let outcome = connect(&options)
+                    .and_then(|mut client| client.update_features(modifiers))
+                    .map_err(|e| e.to_string());
+                worker_slot.publish(outcome);
+            });
+        if let Err(error) = spawned {
+            slot.publish(Err(format!("cannot start the change: {error}")));
+        }
+    };
+    (Box::new(sender), outcomes)
+}
+
+/// The NetShield level after `level` in the `n` key's cycle.
+fn next_netshield(level: NetshieldLevel) -> NetshieldLevel {
+    match level {
+        NetshieldLevel::Off => NetshieldLevel::Malware,
+        NetshieldLevel::Malware => NetshieldLevel::AdsTrackersMalware,
+        NetshieldLevel::AdsTrackersMalware => NetshieldLevel::AdultAdsTrackersMalware,
+        NetshieldLevel::AdultAdsTrackersMalware => NetshieldLevel::Off,
+    }
+}
+
+/// The change a feature key asks for, computed from the connection's
+/// current request: `n` cycles NetShield, `a` toggles VPN Accelerator,
+/// `m` toggles NAT. Only the one knob is set; the daemon keeps the rest.
+fn feature_change(key: char, requested: &AgentFeatures) -> Option<ConnectModifiers> {
+    let mut change = ConnectModifiers::default();
+    match key {
+        'n' => {
+            change.netshield = Some(next_netshield(
+                requested.netshield_level.unwrap_or(NetshieldLevel::Off),
+            ));
+        }
+        'a' => change.vpn_accelerator = Some(!requested.split_tcp.unwrap_or(false)),
+        'm' => {
+            change.nat = Some(if requested.random_nat == Some(true) {
+                NatMode::Strict
+            } else {
+                NatMode::Moderate
+            });
+        }
+        _ => return None,
+    }
+    Some(change)
+}
+
+/// Where a feature change stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChangePhase {
+    /// No change running: a feature key may send one.
+    Idle,
+    /// Sent; the daemon has not answered yet.
+    Sending(ConnectModifiers),
+    /// Acknowledged; waiting for a snapshot that shows it requested.
+    Confirming {
+        change: ConnectModifiers,
+        since: Instant,
+    },
+}
+
+/// How long an acknowledged change waits for a snapshot showing it
+/// before the keys unlock anyway (the refresh runs every [`REFRESH`]).
+const CONFIRM_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether `requested` carries every knob `change` set.
+fn reflects(change: &ConnectModifiers, requested: &AgentFeatures) -> bool {
+    change
+        .netshield
+        .is_none_or(|level| requested.netshield_level == Some(level))
+        && change
+            .vpn_accelerator
+            .is_none_or(|on| requested.split_tcp == Some(on))
+        && change
+            .nat
+            .is_none_or(|nat| requested.random_nat == Some(nat == NatMode::Moderate))
+}
+
+/// The footer's key help.
+const KEY_HELP: &str = "q quit · n NetShield · a accelerator · m NAT";
+
 /// The key events the loop actually consults, decoupled from crossterm's
 /// full `KeyEvent` so the loop-state machine is testable without a tty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,6 +560,13 @@ struct LoopState {
     snapshot_at: Option<Instant>,
     started_at: Instant,
     notice: String,
+    /// The feature-change channel (M6 S4); `None` makes the feature keys
+    /// report that changes are unavailable.
+    changes: Option<(ChangeSender, Arc<OutcomeSlot>)>,
+    /// One change at a time, until a snapshot shows it requested: a
+    /// second key computes its value from the snapshot, so it must not
+    /// read one that predates the first change (the Codex P2 on #49).
+    change: ChangePhase,
 }
 
 impl LoopState {
@@ -445,7 +576,73 @@ impl LoopState {
             snapshot_at: None,
             started_at: Instant::now(),
             notice: String::new(),
+            changes: None,
+            change: ChangePhase::Idle,
         }
+    }
+
+    /// Wires the feature keys to a change channel.
+    fn with_changes(mut self, sender: ChangeSender, outcomes: Arc<OutcomeSlot>) -> Self {
+        self.changes = Some((sender, outcomes));
+        self
+    }
+
+    /// Takes a finished change's result into the notice, and ends the
+    /// confirmation wait once a snapshot shows the change requested (or
+    /// after [`CONFIRM_WAIT`]). Runs every frame, after the snapshots.
+    fn drain_outcome(&mut self, now: Instant) {
+        if let Some(outcome) = self.changes.as_ref().and_then(|(_, slot)| slot.take()) {
+            let sent = std::mem::replace(&mut self.change, ChangePhase::Idle);
+            match outcome {
+                Ok(()) => {
+                    if let ChangePhase::Sending(change) = sent {
+                        self.change = ChangePhase::Confirming { change, since: now };
+                    }
+                    self.notice =
+                        "features updated; Applied follows once the server confirms".into();
+                }
+                Err(error) => self.notice = format!("feature change refused: {error}"),
+            }
+        }
+        if let ChangePhase::Confirming { change, since } = &self.change {
+            let shown = match &self.snapshot {
+                Some(Ok(state)) => state
+                    .features
+                    .as_ref()
+                    .is_some_and(|features| reflects(change, &features.requested)),
+                _ => false,
+            };
+            if shown || now.saturating_duration_since(*since) >= CONFIRM_WAIT {
+                self.change = ChangePhase::Idle;
+            }
+        }
+    }
+
+    /// A feature key: compute the change from the connection's current
+    /// request and hand it to the change channel.
+    fn request_change(&mut self, key: char) {
+        if !matches!(self.change, ChangePhase::Idle) {
+            self.notice = "a feature change is still in progress".into();
+            return;
+        }
+        let requested = match &self.snapshot {
+            Some(Ok(state)) => state.features.as_ref().map(|f| f.requested.clone()),
+            _ => None,
+        };
+        let Some(requested) = requested else {
+            self.notice = "no active connection to change".into();
+            return;
+        };
+        let Some(change) = feature_change(key, &requested) else {
+            return;
+        };
+        let Some((send, _)) = self.changes.as_mut() else {
+            self.notice = "feature changes are unavailable here".into();
+            return;
+        };
+        send(change.clone());
+        self.change = ChangePhase::Sending(change);
+        self.notice = "changing features…".into();
     }
 
     /// Records a snapshot drained from the refresh worker, stamped at
@@ -458,15 +655,19 @@ impl LoopState {
         self.snapshot_at = Some(at);
     }
 
-    /// Applies one key press; `true` means quit. Non-quit keys update the
-    /// notice exactly as the inline handler did.
+    /// Applies one key press; `true` means quit. The feature keys (M6
+    /// S4) request a live change; any other key shows the key help.
     fn on_key(&mut self, key: KeyInput) -> bool {
         let quit = matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
             || (key.code == KeyCode::Char('c') && key.ctrl);
-        if !quit {
-            self.notice = "view lands in milestone 8 (PRD 9.9)".into();
+        if quit {
+            return true;
         }
-        quit
+        match key.code {
+            KeyCode::Char(c @ ('n' | 'a' | 'm')) if !key.ctrl => self.request_change(c),
+            _ => self.notice = format!("keys: {KEY_HELP} (other views land in milestone 8)"),
+        }
+        false
     }
 
     /// The frame's render decision at `now`: the last snapshot and
@@ -491,9 +692,10 @@ impl Default for LoopState {
 fn run(terminal: &mut Term, options: Options) -> Result<(), ClientError> {
     // R7-3: connect+GetState live on the refresh thread; the render/poll
     // thread only drains snapshots (never blocking) and renders.
+    let (sender, outcomes) = change_sender(options.clone());
     let (mut worker, snapshots) = RefreshWorker::start_refresh(options);
     let mut drain = move || snapshots.take();
-    let mut state = LoopState::new();
+    let mut state = LoopState::new().with_changes(sender, outcomes);
     let mut draw = |view: &DashboardView<'_>| -> std::io::Result<()> {
         terminal.draw(|frame| render(frame, view)).map(|_| ())
     };
@@ -547,6 +749,7 @@ fn drive(
         while let Some((fetched_at, snapshot)) = drain() {
             state.on_snapshot(snapshot, fetched_at);
         }
+        state.drain_outcome(Instant::now());
         if let Flow::Exit = termination_check(terminate, restore) {
             return Ok(());
         }
@@ -571,6 +774,10 @@ fn render(frame: &mut ratatui::Frame, view: &DashboardView<'_>) {
             if let Some(owner) = state.active_owner_uid {
                 lines.push(key_value("Owner UID", &owner.to_string()));
             }
+            lines.extend(agent_wait_lines(state.agent_wait.as_ref()));
+            if let Some(features) = &state.features {
+                lines.extend(feature_lines(features));
+            }
         }
         Some(Err(e)) => lines.push(Line::from(Span::styled(
             format!("daemon unavailable: {e}"),
@@ -592,15 +799,96 @@ fn render(frame: &mut ratatui::Frame, view: &DashboardView<'_>) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "q quit · other views land in milestone 8",
+        KEY_HELP,
         Style::default().add_modifier(Modifier::DIM),
     )));
-    let paragraph = Paragraph::new(lines).block(
+    // Wrapped: a jail message or a long value must not be clipped at the
+    // border on an 80-column terminal.
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::default()
             .borders(Borders::ALL)
             .title(" ProtonWire — Dashboard "),
     );
     frame.render_widget(paragraph, area);
+}
+
+/// The account-hold lines (FR-7M): why the LocalAgent session waits.
+/// The jail message is the daemon's bounded, control-stripped string.
+fn agent_wait_lines(wait: Option<&AgentWaitState>) -> Vec<Line<'static>> {
+    let hold = Style::default().fg(Color::Yellow);
+    match wait {
+        None => Vec::new(),
+        Some(AgentWaitState::SoftJailed) => vec![Line::from(vec![
+            Span::styled(
+                format!("{:<20}", "Account hold"),
+                hold.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("soft jail (features restricted)", hold),
+        ])],
+        Some(AgentWaitState::HardJailed { jails }) => jails
+            .iter()
+            .map(|jail| {
+                let reason = jail.reason;
+                Line::from(vec![
+                    Span::styled(
+                        format!("{:<20}", "Account hold"),
+                        hold.add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{reason} (code {}): {}", jail.code, jail.message),
+                        hold,
+                    ),
+                ])
+            })
+            .collect(),
+    }
+}
+
+/// One feature set, one knob per line under `heading` (only the
+/// requested, `Some`, knobs): a single summary line overflowed an
+/// 80-column terminal (the Codex P2 on #49).
+fn knob_lines(heading: &str, features: &AgentFeatures) -> Vec<Line<'static>> {
+    let on_off = |on: bool| if on { "on" } else { "off" };
+    let mut knobs: Vec<(&str, String)> = Vec::new();
+    if let Some(level) = features.netshield_level {
+        knobs.push(("NetShield", level.to_string()));
+    }
+    if let Some(split_tcp) = features.split_tcp {
+        knobs.push(("VPN Accelerator", on_off(split_tcp).to_owned()));
+    }
+    if let Some(random_nat) = features.random_nat {
+        knobs.push((
+            "NAT",
+            if random_nat { "moderate" } else { "strict" }.to_owned(),
+        ));
+    }
+    if let Some(port_forwarding) = features.port_forwarding {
+        knobs.push(("Port forwarding", on_off(port_forwarding).to_owned()));
+    }
+    if knobs.is_empty() {
+        return vec![key_value(heading, "no preferences")];
+    }
+    let mut lines = vec![key_value(heading, "")];
+    lines.extend(
+        knobs
+            .into_iter()
+            .map(|(knob, value)| key_value(&format!("  {knob}"), &value)),
+    );
+    lines
+}
+
+/// The T-39 block: requested, applied (or unconfirmed), refused.
+fn feature_lines(features: &FeaturesState) -> Vec<Line<'static>> {
+    let mut lines = knob_lines("Requested", &features.requested);
+    match &features.applied {
+        Some(applied) => lines.extend(knob_lines("Applied", applied)),
+        None => lines.push(key_value("Applied", "unconfirmed (waiting on the server)")),
+    }
+    if !features.refused.is_empty() {
+        let refused: Vec<String> = features.refused.iter().map(ToString::to_string).collect();
+        lines.push(key_value("Refused", &refused.join(", ")));
+    }
+    lines
 }
 
 fn key_value(key: &str, value: &str) -> Line<'static> {
@@ -842,7 +1130,213 @@ mod tests {
             code: KeyCode::Char('c'),
             ctrl: false
         }));
-        assert_eq!(state.notice, "view lands in milestone 8 (PRD 9.9)");
+        assert!(state.notice.starts_with("keys: q quit"), "{}", state.notice);
+    }
+
+    /// M6 S4: each feature key overlays ONE knob on the current request.
+    #[test]
+    fn feature_keys_change_one_knob_from_the_live_request() {
+        use protonwire_frontend_api::{AgentFeatures, ConnectModifiers, NatMode, NetshieldLevel};
+        let requested = AgentFeatures {
+            netshield_level: Some(NetshieldLevel::AdultAdsTrackersMalware),
+            split_tcp: Some(true),
+            random_nat: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::feature_change('n', &requested),
+            Some(ConnectModifiers {
+                netshield: Some(NetshieldLevel::Off),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            super::feature_change('a', &requested),
+            Some(ConnectModifiers {
+                vpn_accelerator: Some(false),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            super::feature_change('m', &requested),
+            Some(ConnectModifiers {
+                nat: Some(NatMode::Moderate),
+                ..Default::default()
+            })
+        );
+        assert_eq!(super::feature_change('x', &requested), None);
+        // The NetShield cycle visits every level and returns.
+        let mut level = NetshieldLevel::Off;
+        for _ in 0..4 {
+            level = super::next_netshield(level);
+        }
+        assert_eq!(level, NetshieldLevel::Off);
+    }
+
+    /// M6 S4: a feature key sends through the channel only with a live
+    /// connection, one change at a time, and the outcome reaches the
+    /// notice.
+    #[test]
+    fn a_feature_key_sends_one_change_and_reports_its_outcome() {
+        use protonwire_frontend_api::{AgentFeatures, ConnectModifiers, FeaturesState};
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<ConnectModifiers>::new()));
+        let record = Arc::clone(&sent);
+        let outcomes = Arc::new(super::OutcomeSlot::default());
+        let mut state = LoopState::new().with_changes(
+            Box::new(move |change| record.lock().unwrap().push(change)),
+            Arc::clone(&outcomes),
+        );
+        let key = |c| KeyInput {
+            code: KeyCode::Char(c),
+            ctrl: false,
+        };
+
+        // No snapshot, then a snapshot with no connection: nothing sent.
+        assert!(!state.on_key(key('a')));
+        assert_eq!(state.notice, "no active connection to change");
+        state.on_snapshot(Ok(test_state()), Instant::now());
+        assert!(!state.on_key(key('a')));
+        assert!(sent.lock().unwrap().is_empty());
+
+        // Connected: one change goes out; a second waits for the first.
+        let mut connected = test_state();
+        connected.features = Some(FeaturesState {
+            requested: AgentFeatures {
+                split_tcp: Some(true),
+                ..Default::default()
+            },
+            applied: None,
+            refused: Vec::new(),
+        });
+        state.on_snapshot(Ok(connected), Instant::now());
+        assert!(!state.on_key(key('a')));
+        assert!(!state.on_key(key('n')));
+        assert_eq!(state.notice, "a feature change is still in progress");
+        assert_eq!(
+            *sent.lock().unwrap(),
+            vec![ConnectModifiers {
+                vpn_accelerator: Some(false),
+                ..Default::default()
+            }]
+        );
+
+        // The refusal reaches the notice and frees the channel at once.
+        let now = Instant::now();
+        outcomes.publish(Err("permission-denied: another user".into()));
+        state.drain_outcome(now);
+        assert!(state.notice.contains("refused: permission-denied"));
+        assert!(!state.on_key(key('a')));
+        assert_eq!(sent.lock().unwrap().len(), 2);
+
+        // An acknowledged change keeps the keys gated until a snapshot
+        // shows it (the Codex P2 on #49): pressing `a` again before the
+        // refresh would toggle from the stale snapshot and resend `false`.
+        outcomes.publish(Ok(()));
+        state.drain_outcome(now);
+        assert!(state.notice.starts_with("features updated"));
+        assert!(!state.on_key(key('a')));
+        assert_eq!(state.notice, "a feature change is still in progress");
+        assert_eq!(sent.lock().unwrap().len(), 2);
+
+        // The post-change snapshot unlocks the keys, and the next toggle
+        // reads the new value.
+        let mut changed = test_state();
+        changed.features = Some(FeaturesState {
+            requested: AgentFeatures {
+                split_tcp: Some(false),
+                ..Default::default()
+            },
+            applied: None,
+            refused: Vec::new(),
+        });
+        state.on_snapshot(Ok(changed), now);
+        state.drain_outcome(now);
+        assert!(!state.on_key(key('a')));
+        assert_eq!(
+            sent.lock().unwrap().last(),
+            Some(&ConnectModifiers {
+                vpn_accelerator: Some(true),
+                ..Default::default()
+            })
+        );
+
+        // With no confirming snapshot, the keys unlock after CONFIRM_WAIT.
+        outcomes.publish(Ok(()));
+        state.drain_outcome(now);
+        state.drain_outcome(now + super::CONFIRM_WAIT / 2);
+        assert!(!matches!(state.change, super::ChangePhase::Idle));
+        state.drain_outcome(now + super::CONFIRM_WAIT);
+        assert_eq!(state.change, super::ChangePhase::Idle);
+    }
+
+    /// M6 S4 (FR-7M, T-39): the dashboard renders the account hold and
+    /// the requested/applied/refused feature block.
+    #[test]
+    fn the_dashboard_renders_jails_and_features() {
+        use protonwire_frontend_api::{
+            AgentFeatures, AgentJail, AgentJailReason, AgentWaitState, FeatureSetting,
+            FeaturesState, NetshieldLevel,
+        };
+        let text = |lines: Vec<ratatui::text::Line<'static>>| -> Vec<String> {
+            lines.iter().map(ToString::to_string).collect()
+        };
+        assert!(super::agent_wait_lines(None).is_empty());
+        assert_eq!(
+            text(super::agent_wait_lines(Some(&AgentWaitState::SoftJailed))),
+            vec![format!(
+                "{:<20}soft jail (features restricted)",
+                "Account hold"
+            )]
+        );
+        let hard = AgentWaitState::HardJailed {
+            jails: vec![AgentJail {
+                reason: AgentJailReason::PendingInvoice,
+                code: 86_100,
+                message: "pay the invoice".into(),
+            }],
+        };
+        assert_eq!(
+            text(super::agent_wait_lines(Some(&hard))),
+            vec![format!(
+                "{:<20}pending-invoice (code 86100): pay the invoice",
+                "Account hold"
+            )]
+        );
+
+        let features = FeaturesState {
+            requested: AgentFeatures {
+                netshield_level: Some(NetshieldLevel::Malware),
+                split_tcp: Some(false),
+                ..Default::default()
+            },
+            applied: None,
+            refused: vec![FeatureSetting::Netshield],
+        };
+        let lines = text(super::feature_lines(&features));
+        assert_eq!(
+            lines,
+            vec![
+                format!("{:<20}", "Requested"),
+                format!("{:<20}malware", "  NetShield"),
+                format!("{:<20}off", "  VPN Accelerator"),
+                format!("{:<20}unconfirmed (waiting on the server)", "Applied"),
+                format!("{:<20}netshield", "Refused"),
+            ]
+        );
+        // Every knob fits an 80-column terminal on its own line (78 inside
+        // the border), the longest NetShield level included.
+        let widest = super::knob_lines(
+            "Applied",
+            &AgentFeatures {
+                netshield_level: Some(NetshieldLevel::AdultAdsTrackersMalware),
+                split_tcp: Some(true),
+                random_nat: Some(true),
+                port_forwarding: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(widest.len(), 5);
+        assert!(widest.iter().all(|line| line.width() <= 78));
     }
 
     /// pr-champion R7-3, re-pinned for R9-4: the delivery mechanism's
