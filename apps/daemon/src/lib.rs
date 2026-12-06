@@ -202,11 +202,15 @@ impl RequestHandler for DaemonHandler {
                 // that would have to fetch it through its own
                 // not-yet-usable tunnel strands the host (the S3 live
                 // test). A missing certificate refuses typed.
-                self.services
+                // The approval is bound to the account session it
+                // checked: the lane refuses it if that session changes
+                // before the routes go in.
+                let approval = self
+                    .services
                     .certificates
                     .ensure(certificate::CONNECT_CERTIFICATE_WAIT)
                     .map_err(certificate_failure_to_rpc)?;
-                lane.connect_with_settings(ctx.peer.uid, &params, settings)
+                lane.connect_approved(ctx.peer.uid, &params, settings, approval)
                     .map_err(lane_error_to_rpc)?;
                 Ok(RequestResult::Acknowledged)
             }
@@ -440,9 +444,9 @@ fn certificate_failure_to_rpc(failure: certificate::CertificateFailure) -> RpcEr
         CertificateFailure::NotLoggedIn | CertificateFailure::ReauthenticationRequired => {
             RpcErrorCode::NotAuthenticated
         }
-        CertificateFailure::Pending | CertificateFailure::HeldByConnection => {
-            RpcErrorCode::DaemonBusy
-        }
+        CertificateFailure::Pending
+        | CertificateFailure::HeldByConnection
+        | CertificateFailure::SessionChanged => RpcErrorCode::DaemonBusy,
         CertificateFailure::Failed(_) => RpcErrorCode::TunnelFailed,
     };
     RpcError::new(code, failure.to_string())
@@ -465,7 +469,8 @@ fn lane_error_to_rpc(error: connect::LaneError) -> RpcError {
         connect::LaneError::Refused(
             refusal @ (connect::LaneRefusal::Draining
             | connect::LaneRefusal::Reconnecting
-            | connect::LaneRefusal::Disconnecting),
+            | connect::LaneRefusal::Disconnecting
+            | connect::LaneRefusal::SessionChanged),
         ) => RpcError::new(RpcErrorCode::NetworkUnavailable, refusal.to_string()),
         // The idempotent no-active-connection disconnect is an Ok at
         // the lane; reaching here with it is a logic error upstream.

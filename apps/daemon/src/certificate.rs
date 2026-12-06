@@ -46,6 +46,9 @@ pub enum CertificateFailure {
     ReauthenticationRequired,
     /// The refresh is still running.
     Pending,
+    /// The account session changed while the connect was being
+    /// approved: retry.
+    SessionChanged,
     /// A live connection holds the certificate refresh and no current
     /// certificate is cached: disconnect, then connect.
     HeldByConnection,
@@ -61,6 +64,9 @@ impl std::fmt::Display for CertificateFailure {
             ),
             Self::ReauthenticationRequired => {
                 formatter.write_str("the account session can no longer be used — log in again")
+            }
+            Self::SessionChanged => {
+                formatter.write_str("the account session changed during the connect — retry")
             }
             Self::HeldByConnection => formatter.write_str(
                 "the running connection holds the VPN certificate refresh and no current \
@@ -312,35 +318,54 @@ impl CertificateWarmer {
     }
 
     /// Makes sure a current certificate is stored before a connection
-    /// starts, waiting up to `wait` for a refresh. `Ok` without a store
+    /// starts, waiting up to `wait` for a refresh. `Ok(Some(fence))`:
+    /// the approval, bound to the account session it checked (the lane
+    /// re-checks it before touching routes); `Ok(None)` without a store
     /// installed (the agent-less lanes have no certificate).
     ///
     /// # Errors
     /// [`CertificateFailure`] when no current certificate is stored.
-    pub fn ensure(self: &Arc<Self>, wait: Duration) -> Result<(), CertificateFailure> {
+    pub fn ensure(self: &Arc<Self>, wait: Duration) -> Result<Option<Fence>, CertificateFailure> {
         let Some(store) = self.store.read().expect("certificate store lock").clone() else {
-            return Ok(());
+            return Ok(None);
         };
-        let Some(account) = self
-            .account
-            .lock()
-            .expect("certificate account lock")
-            .clone()
-        else {
+        // The approval is for ONE account session: the account and its
+        // epoch are read together (under the slot lock, as start() and
+        // invalidate() do).
+        let (account, fence) = {
+            let _slot = self.flight.lock().expect("certificate flight slot lock");
+            let account = self
+                .account
+                .lock()
+                .expect("certificate account lock")
+                .clone();
+            let fence = Fence {
+                epoch: Arc::clone(&self.epoch),
+                expected: *self.epoch.read().expect("certificate epoch lock"),
+            };
+            (account, fence)
+        };
+        let Some(account) = account else {
             return Err(CertificateFailure::NotLoggedIn);
         };
-        if !store.due(&account) {
-            return Ok(());
+        if store.due(&account) {
+            let Some(flight) = self.start() else {
+                return Err(CertificateFailure::NotLoggedIn);
+            };
+            if flight.epoch != fence.expected {
+                return Err(CertificateFailure::SessionChanged);
+            }
+            let guard = flight.result.lock().expect("certificate flight lock");
+            let (guard, _) = flight
+                .done
+                .wait_timeout_while(guard, wait, |outcome| outcome.is_none())
+                .expect("certificate flight wait");
+            guard.clone().unwrap_or(Err(CertificateFailure::Pending))?;
         }
-        let Some(flight) = self.start() else {
-            return Err(CertificateFailure::NotLoggedIn);
-        };
-        let guard = flight.result.lock().expect("certificate flight lock");
-        let (guard, _) = flight
-            .done
-            .wait_timeout_while(guard, wait, |outcome| outcome.is_none())
-            .expect("certificate flight wait");
-        guard.clone().unwrap_or(Err(CertificateFailure::Pending))
+        if !fence.current() {
+            return Err(CertificateFailure::SessionChanged);
+        }
+        Ok(Some(fence))
     }
 
     /// Starts a refresh, or joins the running one of the SAME session.
@@ -613,9 +638,26 @@ mod tests {
         warmer.install(Arc::new(Yielding));
         *warmer.account.lock().unwrap() = Some("alice".into());
         assert_eq!(
-            warmer.ensure(WAIT),
+            warmer.ensure(WAIT).map(|_| ()),
             Err(CertificateFailure::HeldByConnection)
         );
+    }
+
+    /// The Codex P2: a connect approval is bound to the account session
+    /// it checked; a logout before the routes go in makes it stale.
+    #[test]
+    fn an_approval_goes_stale_when_the_session_changes() {
+        let store = Arc::new(FakeStore::default());
+        store.stored.store(true, Ordering::SeqCst);
+        let warmer = warmer(&store, Ok(()));
+        warmer.session_changed(Some("alice".into()));
+        let approval = warmer
+            .ensure(WAIT)
+            .expect("a current certificate")
+            .expect("a store is installed");
+        assert!(approval.current());
+        warmer.session_changed(None);
+        assert!(!approval.current(), "the lane must refuse this approval");
     }
 
     #[test]
@@ -655,14 +697,17 @@ mod tests {
     #[test]
     fn without_a_store_a_connect_proceeds() {
         let warmer = Arc::new(CertificateWarmer::new(Arc::new(ForkBroker::default())));
-        assert_eq!(warmer.ensure(WAIT), Ok(()));
+        assert_eq!(warmer.ensure(WAIT).map(|_| ()), Ok(()));
     }
 
     #[test]
     fn logged_out_refuses() {
         let store = Arc::new(FakeStore::default());
         let warmer = warmer(&store, Ok(()));
-        assert_eq!(warmer.ensure(WAIT), Err(CertificateFailure::NotLoggedIn));
+        assert_eq!(
+            warmer.ensure(WAIT).map(|_| ()),
+            Err(CertificateFailure::NotLoggedIn)
+        );
     }
 
     #[test]
@@ -670,10 +715,10 @@ mod tests {
         let store = Arc::new(FakeStore::default());
         let warmer = warmer(&store, Ok(()));
         *warmer.account.lock().unwrap() = Some("alice".into());
-        assert_eq!(warmer.ensure(WAIT), Ok(()));
+        assert_eq!(warmer.ensure(WAIT).map(|_| ()), Ok(()));
         assert_eq!(store.fed.load(Ordering::SeqCst), 1);
         // A current certificate: the next connect does nothing.
-        assert_eq!(warmer.ensure(WAIT), Ok(()));
+        assert_eq!(warmer.ensure(WAIT).map(|_| ()), Ok(()));
         assert_eq!(store.refreshes.load(Ordering::SeqCst), 1);
     }
 
@@ -683,7 +728,7 @@ mod tests {
         store.session.store(true, Ordering::SeqCst);
         let warmer = warmer(&store, Err(ForkFailure::Failed("must not fork".into())));
         *warmer.account.lock().unwrap() = Some("alice".into());
-        assert_eq!(warmer.ensure(WAIT), Ok(()));
+        assert_eq!(warmer.ensure(WAIT).map(|_| ()), Ok(()));
         assert_eq!(store.fed.load(Ordering::SeqCst), 0);
     }
 
@@ -693,7 +738,7 @@ mod tests {
         let warmer = warmer(&store, Err(ForkFailure::ReauthenticationRequired));
         *warmer.account.lock().unwrap() = Some("alice".into());
         assert_eq!(
-            warmer.ensure(WAIT),
+            warmer.ensure(WAIT).map(|_| ()),
             Err(CertificateFailure::ReauthenticationRequired)
         );
         assert!(warmer.forks.reauthentication_required());
@@ -709,7 +754,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no background warm");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(warmer.ensure(WAIT), Ok(()));
+        assert_eq!(warmer.ensure(WAIT).map(|_| ()), Ok(()));
         assert_eq!(store.fed.load(Ordering::SeqCst), 1);
     }
 }
