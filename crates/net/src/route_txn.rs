@@ -438,7 +438,16 @@ impl RtnetlinkExecutor {
                 _ => None,
             })
             .unwrap_or(0xffff_ffff);
-        Self::rule_table(message) == spec.table
+        // A BLACKHOLE rule looks nothing up, so its table is not part
+        // of its shape: rtnetlink's add leaves the header at `main`
+        // and the kernel reports it that way (`lookup main blackhole`)
+        // while the spec says 0. Comparing the table made the
+        // find-first add miss our own rule (EEXIST on the next
+        // connect) and the teardown's delete miss it too (the S3 live
+        // test: a v6 blackhole outlived its session).
+        let table_matches =
+            spec.action == RuleKind::Blackhole || Self::rule_table(message) == spec.table;
+        table_matches
             && priority == Some(spec.priority)
             && fwmark == spec.fwmark
             && fwmask == 0xffff_ffff
@@ -761,6 +770,53 @@ impl NetlinkExecutor for RtnetlinkExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn live_rule(table: u8, priority: u32, action: NetlinkRuleAction) -> RuleMessage {
+        let mut message = RuleMessage::default();
+        message.header.family = AddressFamily::Inet6;
+        message.header.table = table;
+        message.header.action = action;
+        message.attributes.push(RuleAttribute::Priority(priority));
+        message
+    }
+
+    /// The kernel reports our tableless blackhole as `lookup main
+    /// blackhole`: it must still be ours (found before an add, found
+    /// by the teardown's delete), and only by priority + action.
+    #[test]
+    fn a_blackhole_rule_matches_whatever_table_the_kernel_reports() {
+        let spec = RuleSpec {
+            table: 0,
+            priority: 31701,
+            fwmark: None,
+            family: Family::V6,
+            action: RuleKind::Blackhole,
+        };
+        for table in [0, 254] {
+            assert!(RtnetlinkExecutor::rule_matches(
+                &live_rule(table, 31701, NetlinkRuleAction::Blackhole),
+                spec
+            ));
+        }
+        assert!(!RtnetlinkExecutor::rule_matches(
+            &live_rule(254, 31702, NetlinkRuleAction::Blackhole),
+            spec
+        ));
+        assert!(!RtnetlinkExecutor::rule_matches(
+            &live_rule(254, 31701, NetlinkRuleAction::ToTable),
+            spec
+        ));
+        // A ToTable spec still compares its table.
+        let to_main = RuleSpec {
+            table: 254,
+            action: RuleKind::ToTable,
+            ..spec
+        };
+        assert!(!RtnetlinkExecutor::rule_matches(
+            &live_rule(253, 31701, NetlinkRuleAction::ToTable),
+            to_main
+        ));
+    }
 
     /// Records every exec; the fail closure decides refusals.
     struct FakeExecutor {
