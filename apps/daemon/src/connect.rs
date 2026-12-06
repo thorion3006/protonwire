@@ -756,7 +756,9 @@ impl ConnectionLane {
             }) as Arc<dyn PfEnv>
         })));
         let pump_pf = Arc::clone(&pf);
-        let pump_forks = Arc::clone(&self.forks);
+        // Bound to the account session current as the connection
+        // starts: its fork requests die with that session.
+        let pump_forks = self.forks.ticket();
         let pump = std::thread::spawn(move || {
             pump_events(
                 &pump_slot,
@@ -1104,7 +1106,7 @@ fn pump_events<C: PumpConnection>(
     core: &CoreState,
     net: &NetContext,
     pf: &PfCell,
-    forks: &Arc<ForkBroker>,
+    forks: &crate::fork::ForkTicket,
 ) {
     let mut last: Option<VpnState> = None;
     let mut dropped_watermark: u64 = 0;
@@ -1367,7 +1369,7 @@ fn sync_port_forwarding<C: PumpConnection>(slot: &Slot<C>, pf: &PfCell) {
 fn reconcile_drops<C: PumpConnection>(
     slot: &Slot<C>,
     core: &CoreState,
-    forks: &Arc<ForkBroker>,
+    forks: &crate::fork::ForkTicket,
     last: &mut Option<VpnState>,
     watermark: &mut u64,
     backlog: &mut bool,
@@ -2147,8 +2149,9 @@ mod tests {
                 forks,
                 ..
             } = &*rig;
+            let ticket = forks.ticket();
             std::thread::scope(|scope| {
-                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf, forks));
+                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf, &ticket));
                 env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
                 let _alive = trigger(sender, critical);
                 pump.join().expect("the pump exits");
