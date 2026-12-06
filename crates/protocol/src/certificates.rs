@@ -17,7 +17,7 @@ use protun::api::cert_refresh::{
     CertificateManager, CertificateRefreshConfig, CertificateRefreshResult, RefreshPolicy,
 };
 use protun::api::connection::PersistentCache;
-use protun::api::coordination::Coordinator;
+use protun::api::coordination::{Coordination, Coordinator};
 
 use crate::engine::{EngineForkSelector, EngineMuonEnv, muon_env_to_protun};
 
@@ -41,9 +41,25 @@ pub enum CertificateOutcome {
     Failed(String),
 }
 
+/// A connection's part in the certificate-refresh coordination: the
+/// refresher's coordinator and the user whose session it protects. A
+/// connection started with it holds the user's connection lock, so an
+/// outside refresh yields to it, and it waits out a running one.
+#[derive(Clone)]
+pub struct EngineCoordination {
+    pub(crate) inner: Coordination,
+}
+
+impl std::fmt::Debug for EngineCoordination {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("EngineCoordination")
+    }
+}
+
 /// The certificate refresher over the connection's cache.
 pub struct EngineCertificates {
     manager: Arc<CertificateManager>,
+    coordinator: Arc<Coordinator>,
 }
 
 struct AlwaysSchedule;
@@ -64,6 +80,7 @@ impl EngineCertificates {
         muon_env: EngineMuonEnv,
         lock_dir: &std::path::Path,
     ) -> Self {
+        let coordinator = Coordinator::file_based(lock_dir.display().to_string());
         let manager = CertificateManager::new(
             CertificateRefreshConfig {
                 user_agent,
@@ -71,10 +88,24 @@ impl EngineCertificates {
                 muon_env: muon_env_to_protun(muon_env),
                 certificate_duration: None,
             },
-            Coordinator::file_based(lock_dir.display().to_string()),
+            Arc::clone(&coordinator),
             Box::new(AlwaysSchedule),
         );
-        Self { manager }
+        Self {
+            manager,
+            coordinator,
+        }
+    }
+
+    /// The coordination a connection for `user_id` takes part in (the
+    /// same coordinator as this refresher's).
+    pub fn coordination(&self, user_id: &str) -> EngineCoordination {
+        EngineCoordination {
+            inner: Coordination {
+                coordinator: Arc::clone(&self.coordinator),
+                user_id: user_id.to_owned(),
+            },
+        }
     }
 
     /// Whether the cache lacks a current certificate (none stored, or
@@ -167,6 +198,25 @@ mod tests {
             &dir,
         );
         assert!(certificates.due("user", Box::new(NullCache::default())));
+    }
+
+    /// A connection joins the refresher's OWN coordinator, for the
+    /// user it refreshes (the Codex P2: one lock set excludes both).
+    #[test]
+    fn a_connection_shares_the_refreshers_coordinator() {
+        let dir = std::env::temp_dir().join(format!("protonwire-coord-{}", std::process::id()));
+        let certificates = EngineCertificates::new(
+            "ProtonWire".into(),
+            "linux-vpn-gui.2.0".into(),
+            EngineMuonEnv::Prod,
+            &dir,
+        );
+        let coordination = certificates.coordination("user-1");
+        assert!(Arc::ptr_eq(
+            &coordination.inner.coordinator,
+            &certificates.coordinator
+        ));
+        assert_eq!(coordination.inner.user_id, "user-1");
     }
 
     #[test]

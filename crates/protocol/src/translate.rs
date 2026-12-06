@@ -104,11 +104,10 @@ pub fn translate_with_policy(
         pcap_file: None,
         connection_mode,
         sni_strategy,
-        // No outside-the-connection certificate refresh runs in this
-        // daemon (no CertificateManager), so the connection takes no
-        // part in protun v4's refresh coordination and ProTUN's
-        // LocalAgent refresh stays in charge. None is v3.0.5's
-        // behaviour (no idle wait before the connection starts).
+        // None here: the engine sets it per connection
+        // (`ConnectionEngine::connect_coordinated`, M6 S3) when the
+        // daemon runs its outside certificate refresh over the same
+        // cache; translate itself stays coordination-free.
         coordination: None,
     })
 }
@@ -397,9 +396,8 @@ mod tests {
         assert!(config.network_available);
     }
 
-    /// protun v4's certificate-refresh coordination stays OFF: this
-    /// daemon runs no outside-the-connection refresh, so the
-    /// connection keeps v3.0.5's behaviour (no idle wait at start).
+    /// translate leaves coordination to the engine (it is set per
+    /// connection by `connect_coordinated`).
     #[test]
     fn the_connection_takes_no_part_in_refresh_coordination() {
         let config = translate(&params(vec![peer("a", 0)])).unwrap();
