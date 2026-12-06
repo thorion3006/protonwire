@@ -245,6 +245,11 @@ pub enum Command {
     Split,
     /// DNS configuration (Milestone 5).
     Dns,
+    /// Change the active connection's features (M6 S4).
+    Features {
+        #[command(subcommand)]
+        sub: FeaturesSub,
+    },
     /// The forwarded port of your connection (NAT-PMP; bare `port` shows it).
     Port {
         #[command(subcommand)]
@@ -331,6 +336,29 @@ pub enum DaemonSub {
     Stop,
     /// Ping the daemon and show liveness.
     Status,
+}
+
+/// `protonwire features` subcommands (M6 S4).
+#[derive(Debug, Subcommand)]
+pub enum FeaturesSub {
+    /// Change the ACTIVE connection's features without reconnecting.
+    /// Unset flags keep the connection's current value; the configured
+    /// defaults are untouched (`config set` changes those). Only the
+    /// connection's owner may change it; T-18 conflicts refuse.
+    #[command(group = clap::ArgGroup::new("feature").required(true).multiple(true))]
+    Set {
+        /// NetShield level (off|malware|ads-trackers-malware|
+        /// adult-ads-trackers-malware).
+        #[arg(long, group = "feature", value_parser = ["off", "malware", "ads-trackers-malware", "adult-ads-trackers-malware"])]
+        netshield: Option<String>,
+        /// NAT mode (strict|moderate; moderate is incompatible with
+        /// port forwarding).
+        #[arg(long, group = "feature", value_parser = ["strict", "moderate"])]
+        nat: Option<String>,
+        /// VPN Accelerator (on|off).
+        #[arg(long, group = "feature", value_parser = ["on", "off"])]
+        vpn_accelerator: Option<String>,
+    },
 }
 
 /// `protonwire port` subcommands (M6 3b, FR-92/93).
@@ -467,22 +495,33 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
             connect_command_with_modifiers(
                 socket,
                 parsed_target,
-                protonwire_frontend_api::ConnectModifiers {
-                    netshield: netshield.as_deref().map(parse_netshield).transpose()?,
-                    nat: nat.as_deref().map(parse_nat).transpose()?,
-                    vpn_accelerator: vpn_accelerator
-                        .as_deref()
-                        .map(|value| match value {
-                            "on" => Ok(true),
-                            "off" => Ok(false),
-                            other => Err(ClientError::Rpc(RpcError::new(
-                                RpcErrorCode::InvalidParams,
-                                format!("--vpn-accelerator takes on|off, got {other:?}"),
-                            ))),
-                        })
-                        .transpose()?,
-                },
+                parse_modifiers(
+                    netshield.as_deref(),
+                    nat.as_deref(),
+                    vpn_accelerator.as_deref(),
+                )?,
             )
+        }
+        // M6 S4: the live feature change — the daemon overlays the
+        // flags on the connection's current request and refuses T-18
+        // conflicts typed.
+        Command::Features {
+            sub:
+                FeaturesSub::Set {
+                    netshield,
+                    nat,
+                    vpn_accelerator,
+                },
+        } => {
+            let modifiers = parse_modifiers(
+                netshield.as_deref(),
+                nat.as_deref(),
+                vpn_accelerator.as_deref(),
+            )?;
+            let mut client = connect(socket)?;
+            client.update_features(modifiers)?;
+            println!("features updated; `protonwire status` shows what the server applied");
+            Ok(())
         }
         Command::Disconnect => {
             let mut client = connect(socket)?;
@@ -799,6 +838,29 @@ fn parse_netshield(value: &str) -> Result<NetshieldLevel, ClientError> {
             ),
         ))),
     }
+}
+
+/// The connection-plane flags (`connect` and `features set`) as the
+/// wire's modifiers; an absent flag stays `None`.
+fn parse_modifiers(
+    netshield: Option<&str>,
+    nat: Option<&str>,
+    vpn_accelerator: Option<&str>,
+) -> Result<protonwire_frontend_api::ConnectModifiers, ClientError> {
+    Ok(protonwire_frontend_api::ConnectModifiers {
+        netshield: netshield.map(parse_netshield).transpose()?,
+        nat: nat.map(parse_nat).transpose()?,
+        vpn_accelerator: vpn_accelerator
+            .map(|value| match value {
+                "on" => Ok(true),
+                "off" => Ok(false),
+                other => Err(ClientError::Rpc(RpcError::new(
+                    RpcErrorCode::InvalidParams,
+                    format!("--vpn-accelerator takes on|off, got {other:?}"),
+                ))),
+            })
+            .transpose()?,
+    })
 }
 
 /// PRD 9.3's `--nat strict|moderate` (M6 slice 2).
@@ -1434,6 +1496,53 @@ mod tests {
         assert!(netshield.is_none() && nat.is_none() && vpn_accelerator.is_none());
     }
 
+    /// M6 S4: `features set` parses into the same modifiers, and with no
+    /// flag at all it refuses at parse time (an empty change is a
+    /// mistake, not a request).
+    #[test]
+    fn s4_features_set_parses_into_modifiers_and_needs_a_flag() {
+        use clap::Parser;
+        use protonwire_frontend_api::{ConnectModifiers, NetshieldLevel};
+        let cli = crate::Cli::try_parse_from([
+            "protonwire",
+            "features",
+            "set",
+            "--netshield",
+            "off",
+            "--vpn-accelerator",
+            "on",
+        ])
+        .expect("the flags parse");
+        let Command::Features {
+            sub:
+                FeaturesSub::Set {
+                    netshield,
+                    nat,
+                    vpn_accelerator,
+                },
+        } = cli.command
+        else {
+            panic!("expected Features");
+        };
+        assert_eq!(
+            parse_modifiers(
+                netshield.as_deref(),
+                nat.as_deref(),
+                vpn_accelerator.as_deref()
+            )
+            .unwrap(),
+            ConnectModifiers {
+                netshield: Some(NetshieldLevel::Off),
+                nat: None,
+                vpn_accelerator: Some(true),
+            }
+        );
+        assert!(crate::Cli::try_parse_from(["protonwire", "features", "set"]).is_err());
+        assert!(
+            crate::Cli::try_parse_from(["protonwire", "features", "set", "--nat", "open"]).is_err()
+        );
+    }
+
     /// Codex PR-9 round (P2, `group list --origin X --json`): the JSON
     /// document must carry the FILTERED groups — pre-fix the filter was
     /// display-only and the serialized catalog handed JSON consumers
@@ -2066,6 +2175,7 @@ mod tests {
                 | Command::Profile
                 | Command::Split
                 | Command::Dns
+                | Command::Features { .. }
                 | Command::Port { .. }
                 | Command::Killswitch
                 | Command::Lan
@@ -2154,6 +2264,16 @@ mod tests {
             ("profile", Command::Profile),
             ("split", Command::Split),
             ("dns", Command::Dns),
+            (
+                "features set",
+                Command::Features {
+                    sub: FeaturesSub::Set {
+                        netshield: Some("malware".into()),
+                        nat: None,
+                        vpn_accelerator: None,
+                    },
+                },
+            ),
             ("port (bare)", Command::Port { sub: None }),
             (
                 "port show",

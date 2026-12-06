@@ -291,7 +291,8 @@ pub struct AgentFeatures {
 /// complementary answers to the current request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FeaturesState {
-    /// What the daemon requested at connect.
+    /// What the daemon requests: the connect-time set, or the latest
+    /// mid-session change (`UpdateFeatures`).
     pub requested: AgentFeatures,
     /// What the server applied, once confirmed.
     #[serde(skip_serializing_if = "Option::is_none")]

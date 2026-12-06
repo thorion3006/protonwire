@@ -291,6 +291,14 @@ impl ProtonwireClient {
         })
     }
 
+    /// Changes the active connection's features mid-session (M6 S4):
+    /// each set knob overrides the connection's LIVE value, the daemon
+    /// re-validates the whole set (T-18) and refuses typed, and only
+    /// the connection's owner may change it.
+    pub fn update_features(&mut self, modifiers: ConnectModifiers) -> Result<(), ClientError> {
+        self.ack(Request::UpdateFeatures { modifiers })
+    }
+
     /// Requests a disconnect (Milestone 4 implements it server-side).
     pub fn disconnect_vpn(&mut self) -> Result<(), ClientError> {
         self.ack(Request::Disconnect)

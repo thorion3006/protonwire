@@ -4163,7 +4163,8 @@ found one doc nit). Landed:
 here because the manifest schema has no note field: (1) **production
 reachability** — every PF connect still refuses on the empty
 entitlement provider cell until the session lane installs the adapter
-(fail-closed by design); (2) **IT-34 is not in the canonical PRD test
+(fail-closed by design) [RETIRED 2026-12-06: the session lane installs
+the adapter; see "M6 session lane S4"]; (2) **IT-34 is not in the canonical PRD test
 inventory** (xtask pins T-1..37/IT-1..30/E2E-1..25), so the entry keeps
 its PRD ids; T-40/IT-34 join the inventory with the PRD §17 revision.
 `servers.p2p` stays `required` (its PF-aware half is now real; the flip
@@ -4509,3 +4510,25 @@ Gate reviews and CI results are recorded by the PR.
 - **Not exercised live:** a mid-connection fork (the stored certificate covered the session), the reauthentication path and a jail. All are covered by unit tests.
 - **Follow-ups:** the daemon's own API traffic during a connection still uses the host routes (a mid-connection fork goes through the tunnel); TUI and GUI do not render `agent_wait` yet, so `account.entitlements-and-jails` stays `required`.
 - **Tests:** fork broker (7), certificate warmer (6), protocol certificates (2), pump arms for both fork triggers (`a_delivered_fork_request_hands_the_connection_a_selector`, `a_retained_credential_invalid_error_hands_the_connection_a_selector`), the reauthentication flag cleared on logout, the jail mapping and the `agent_wait` redaction matrix.
+
+## 2026-12-06 — M6 session lane S4: the lane closes
+
+- **Scope (`docs/m6-plan.md` S4):** IT-33, the parity records, the port-forwarding reachability caveat, and this entry for the lane (S1–S4).
+- **The live feature-change entry point (IT-33's missing surface).** Slice 2 re-slotted IT-33 because nothing could change a running connection's features. New request `UpdateFeatures { modifiers }` (`update-features`, additive under protocol version 1; SDK `Client::update_features`; CLI `protonwire features set [--netshield] [--nat] [--vpn-accelerator]`, at least one flag, outside the PRD 9.1 top-level list because `config set` there means the persistent default):
+  - The knobs overlay the connection's LIVE request, not the configured posture: an unset knob keeps what the connection runs with.
+  - T-18 re-validates the effective set with the connect path's rules (`features::resolve`). Port forwarding is not a knob (it binds a port owner at connect); while it is on, the entitlement is composed afresh and fails closed, as at connect.
+  - Owner-only, through the disconnect admission (teardown windows refuse and retry, another UID is `PermissionDenied`, nothing connected is `InvalidParams`).
+  - The lane writes compare-and-set (`ConnectionLane::live_features` then `update_features`): the change lands only on the connection it was read from, and only while that connection still requests the value read. Otherwise `LaneRefusal::FeaturesChanged` (`NetworkUnavailable`, retry). An unchanged request sends nothing.
+  - The engine's `update_agent_settings` advances the T-20 epoch with the send, so an applied set or refusal stamped before the change is quarantined.
+- **IT-33 (`apps/daemon/tests/it_features.rs`, registered in `cargo xtask netns-it`).** A live lane connection in a namespace (mark allocated, kill switch armed, routes committed) to an unreachable peer: the ledger only needs the installed connection, so the test does not depend on IT-32's parked mocked-peer handshake. It proves the request lands and the epoch advances once, a pre-change applied set is discarded, a superseded read refuses, another UID is refused, a no-op does not advance the epoch, the connection stays up, and a change read before a disconnect never reaches a later connection. 3/3 local runs pass. IT-33 is not in the canonical inventory (xtask pins IT-1..30), so the parity entries keep their PRD ids.
+- **Live result (2026-12-06, production, `kill_switch: off`):** connected with the configured defaults applied; `features set --netshield malware --vpn-accelerator off` was applied by the server within one 2 s status poll, and restoring `ads-trackers-malware` / accelerator on was applied as quickly, the tunnel staying `connected` throughout. `features set` with no flag refuses at parse time (exit 2); after the disconnect a change refuses `invalid-params: no active connection`.
+- **Unit:** `s4_features_set_parses_into_modifiers_and_needs_a_flag` (CLI); `s4_a_live_feature_change_overlays_the_live_request` (the overlay keeps live values, PF × moderate NAT refuses, PF-live re-checks the entitlement, no lane refuses typed); the wire method name; the `AnyUser` role; `FeaturesChanged` in the lane-error matrix.
+- **Port-forwarding reachability caveat retired.** The 2026-12-04 slice-3 entry's caveat (1): every PF connect refused on the empty entitlement cell until the session lane installed the adapter. S2 installs the entitlement adapter on login (`services.rs` `follow_session`) and clears it on logout, so a paid account's PF connect now composes a real answer. `options.port-forwarding` stays `implemented`, never `verified` (Risk 1). Caveat (2), the test inventory, stands.
+- **Parity:** `dns.netshield-levels`, `options.nat` and `options.vpn-accelerator` flip to `implemented`. Slice 2 landed the request, T-18 and the T-20 ledger but never flipped them; the session lane made the LocalAgent reachable (the S3 live connect applied every requested feature), and S4 adds the live change. `dns.netshield-statistics` stays `required`: no LocalAgent block counters reach status. `account.entitlements-and-jails` stays `required` (TUI and GUI do not render `agent_wait`).
+- **The session lane (S1–S4), closed.** S1: the account session engine and production login. S2: the session-bound catalog and entitlement adapters. S3: the engine's API session (fork broker, the pre-connect certificate, reauthentication, jail status) plus the API bypass follow-up. S4: the live feature change and IT-33.
+- **Open after the lane:**
+  - The pre-connect `CertificateManager` fetch does not carry the bypass mark (protun builds its own client).
+  - The engine/refresher shared coordinator (S3 `a1c7be8`) is not yet verified live.
+  - TUI and GUI rendering of `agent_wait`.
+  - The TUI and GUI do not send `UpdateFeatures` yet.
+  - Out of scope, as planned: the keyring through the credential agent (FR-7JA), `encrypted-local` at-rest encryption and TPM2, free change-server (OQ-3).

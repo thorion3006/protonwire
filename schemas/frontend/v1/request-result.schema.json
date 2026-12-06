@@ -757,7 +757,7 @@
           }
         },
         "requested": {
-          "description": "What the daemon requested at connect.",
+          "description": "What the daemon requests: the connect-time set, or the latest\nmid-session change (`UpdateFeatures`).",
           "$ref": "#/$defs/AgentFeatures"
         }
       },

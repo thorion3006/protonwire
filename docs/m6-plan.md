@@ -46,6 +46,7 @@ change rides the reconcile epoch) is RE-SLOTTED (2026-11-24, rust
 gate): it needs a live-session settings-change entry point — no
 config-write surface and no feature-change request exist yet — so
 it lands with slice 5's reconnect lane or the session-lane slice.
+LANDED in S4 (2026-12-06) with the `UpdateFeatures` request.
 Parity flips: dns.netshield-levels, dns.netshield-statistics,
 options.nat, options.vpn-accelerator.
 Gates: rust-reviewer, qa-engineer.

@@ -214,6 +214,21 @@ impl RequestHandler for DaemonHandler {
                     .map_err(lane_error_to_rpc)?;
                 Ok(RequestResult::Acknowledged)
             }
+            // M6 S4 (IT-33): a mid-session feature change. The knobs
+            // overlay the LIVE request, T-18 re-validates the effective
+            // set, and the lane writes it compare-and-set onto the
+            // connection it was read from; the engine advances the
+            // T-20 epoch with the send.
+            Request::UpdateFeatures { modifiers } => {
+                let lane = self.services.lane.current().ok_or_else(no_lane_installed)?;
+                let live = lane
+                    .live_features(ctx.peer.uid)
+                    .map_err(|refusal| lane_error_to_rpc(refusal.into()))?;
+                let settings = self.live_agent_settings(live.requested(), &modifiers)?;
+                lane.update_features(ctx.peer.uid, &live, settings)
+                    .map_err(|refusal| lane_error_to_rpc(refusal.into()))?;
+                Ok(RequestResult::Acknowledged)
+            }
             // M6 1b: disconnect — the owner gate and the teardown
             // windows are the lane's; a no-active-connection
             // disconnect is its idempotent success.
@@ -380,6 +395,33 @@ impl DaemonHandler {
             .map_err(|error| error.to_rpc())
     }
 
+    /// M6 S4: a mid-session change's request — the modifiers overlaid
+    /// on the connection's LIVE request (not the configured posture: a
+    /// knob the change leaves unset keeps what the connection runs
+    /// with), validated by the same T-18 rules as a connect. Port
+    /// forwarding is the live value; while it is on, the entitlement is
+    /// composed afresh (fail closed, as at connect), so a PF connection
+    /// whose plan can no longer be verified refuses the change.
+    fn live_agent_settings(
+        &self,
+        live: protonwire_protocol::engine::EngineAgentSettings,
+        modifiers: &protonwire_frontend_api::ConnectModifiers,
+    ) -> Result<protonwire_protocol::engine::EngineAgentSettings, RpcError> {
+        use crate::features::PortForwardingEntitlement;
+        let port_forwarding = if live.port_forwarding == Some(true) {
+            self.services.selection.port_forwarding_entitlement()?
+        } else {
+            PortForwardingEntitlement::Unchecked
+        };
+        crate::features::resolve(
+            live,
+            Some(modifiers),
+            self.services.config.dns.mode,
+            port_forwarding,
+        )
+        .map_err(|error| error.to_rpc())
+    }
+
     /// Runs `call` against the installed auth adapter — the login
     /// family's shared empty-cell guard: no adapter installed (the
     /// engine wiring is the session lane's) is the typed
@@ -470,10 +512,12 @@ fn lane_error_to_rpc(error: connect::LaneError) -> RpcError {
             refusal @ (connect::LaneRefusal::Draining
             | connect::LaneRefusal::Reconnecting
             | connect::LaneRefusal::Disconnecting
-            | connect::LaneRefusal::SessionChanged),
+            | connect::LaneRefusal::SessionChanged
+            | connect::LaneRefusal::FeaturesChanged),
         ) => RpcError::new(RpcErrorCode::NetworkUnavailable, refusal.to_string()),
-        // The idempotent no-active-connection disconnect is an Ok at
-        // the lane; reaching here with it is a logic error upstream.
+        // A feature change with nothing connected (the idempotent
+        // no-active-connection disconnect is an Ok at the lane and
+        // never reaches here).
         connect::LaneError::Refused(connect::LaneRefusal::NoActiveConnection) => {
             RpcError::new(RpcErrorCode::InvalidParams, "no active connection")
         }
@@ -930,6 +974,7 @@ mod tests {
             connect::LaneRefusal::Draining,
             connect::LaneRefusal::Reconnecting,
             connect::LaneRefusal::Disconnecting,
+            connect::LaneRefusal::FeaturesChanged,
         ] {
             let code = lane_error_to_rpc(Refused(refusal)).code;
             assert_eq!(code, RpcErrorCode::NetworkUnavailable);
@@ -1143,6 +1188,92 @@ mod tests {
         let error = handler.effective_agent_settings(None).unwrap_err();
         assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
         assert!(error.message.contains("does not include"), "{error}");
+    }
+
+    /// M6 S4 (IT-33's resolver half): a mid-session change overlays the
+    /// connection's LIVE request, not the configured posture, and T-18
+    /// refuses an impossible result. With nothing connected the request
+    /// refuses on the empty lane cell.
+    #[test]
+    fn s4_a_live_feature_change_overlays_the_live_request() {
+        use crate::selection::tests::FakeEntitlements;
+        use protonwire_frontend_api::{ConnectModifiers, NatMode, NetshieldLevel};
+        use protonwire_protocol::engine::{EngineAgentSettings, EngineNetshield};
+
+        let (handler, _) = handler();
+        let error = handler
+            .handle(
+                &admin_ctx(),
+                Request::UpdateFeatures {
+                    modifiers: ConnectModifiers::default(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::NotImplemented);
+        assert!(error.message.contains("connection lane is not installed"));
+
+        // The connection runs with NetShield off and the accelerator
+        // off (a connect's modifiers); the change sets only NAT. The
+        // other knobs keep their LIVE values, not the configured ones
+        // (the shipped defaults have both on).
+        let live = EngineAgentSettings {
+            netshield_level: Some(EngineNetshield::None),
+            split_tcp: Some(false),
+            random_nat: Some(false),
+            port_forwarding: Some(false),
+            ..Default::default()
+        };
+        let settings = handler
+            .live_agent_settings(
+                live,
+                &ConnectModifiers {
+                    nat: Some(NatMode::Moderate),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            settings,
+            EngineAgentSettings {
+                random_nat: Some(true),
+                ..live
+            }
+        );
+
+        // Port forwarding is live: moderate NAT refuses on the
+        // combination, and a NetShield change is checked against the
+        // entitlement afresh (fail closed with no adapter).
+        let live = EngineAgentSettings {
+            port_forwarding: Some(true),
+            ..live
+        };
+        let error = handler
+            .live_agent_settings(
+                live,
+                &ConnectModifiers {
+                    nat: Some(NatMode::Moderate),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::InvalidParams);
+        let netshield = ConnectModifiers {
+            netshield: Some(NetshieldLevel::Malware),
+            ..Default::default()
+        };
+        let error = handler.live_agent_settings(live, &netshield).unwrap_err();
+        assert_eq!(error.code, RpcErrorCode::EntitlementMissing);
+        handler
+            .services
+            .selection
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::paid()));
+        let settings = handler.live_agent_settings(live, &netshield).unwrap();
+        assert_eq!(
+            settings.netshield_level,
+            Some(EngineNetshield::MalwareFilter)
+        );
+        assert_eq!(settings.port_forwarding, Some(true));
     }
 
     /// M3 U6: the selection surface dispatches through the handler

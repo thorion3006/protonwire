@@ -24,6 +24,9 @@ pub fn required_role(request: &Request) -> IpcRole {
         | Request::GetState
         | Request::Connect { .. }
         | Request::Disconnect
+        // M6 S4: the live feature change is the owner's (the lane's
+        // owner gate refuses every other UID), as Disconnect is.
+        | Request::UpdateFeatures { .. }
         // M2 S9: the servers/account/credential surface is user-level —
         // the scheduler's pacing and the confirmation ceremony protect
         // the upstream, the peer-secret boundary protects the values,
@@ -97,6 +100,9 @@ mod tests {
                 modifiers: None,
             },
             Request::Disconnect,
+            Request::UpdateFeatures {
+                modifiers: protonwire_frontend_api::ConnectModifiers::default(),
+            },
         ] {
             assert_eq!(required_role(&req), IpcRole::AnyUser);
         }

@@ -63,6 +63,29 @@ pub enum LaneRefusal {
     /// retry.
     #[error("the account session changed during the connect; retry")]
     SessionChanged,
+    /// The connection's feature request (or the connection itself)
+    /// changed between the read a mid-session change overlaid and its
+    /// write (M6 S4); retry against the new request.
+    #[error("the connection's features changed concurrently; retry")]
+    FeaturesChanged,
+}
+
+/// The live connection's feature request as its owner read it (M6 S4):
+/// the base a mid-session change overlays, bound to the connection it
+/// was read from. [`ConnectionLane::update_features`] writes only if
+/// both are still current — a compare-and-set, so two concurrent
+/// changes never lose one silently and a replacement connection never
+/// receives an overlay computed from its predecessor's request.
+pub struct LiveFeatures {
+    slot: ConnectionSlot,
+    requested: protonwire_protocol::engine::EngineAgentSettings,
+}
+
+impl LiveFeatures {
+    /// The live request the change overlays.
+    pub fn requested(&self) -> protonwire_protocol::engine::EngineAgentSettings {
+        self.requested
+    }
 }
 
 /// A failed connect: the typed refusal, the engine's own error, or
@@ -549,6 +572,75 @@ impl ConnectionLane {
         slot.lock()
             .ok()
             .and_then(|guard| guard.as_ref().map(|connection| connection.reconciliation()))
+    }
+
+    /// The owner's live connection slot, through the same admission as
+    /// a disconnect: the teardown windows refuse (retry), another UID
+    /// is refused, and no connection is `NoActiveConnection`. The lane
+    /// guard is held only to clone the slot Arc.
+    fn owned_slot(&self, uid: u32) -> Result<ConnectionSlot, LaneRefusal> {
+        let lane = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(refusal) = disconnect_refusal(&lane, self.draining.load(Ordering::SeqCst)) {
+            return Err(refusal);
+        }
+        gate_owner(lane.owner, uid)?;
+        lane.active
+            .as_ref()
+            .map(|active| Arc::clone(&active.connection))
+            .ok_or(LaneRefusal::NoActiveConnection)
+    }
+
+    /// The owner's live feature request (M6 S4): the base a mid-session
+    /// change overlays. Read from the engine's T-20 ledger, which owns
+    /// the request since `update_agent_settings` writes it.
+    pub fn live_features(&self, uid: u32) -> Result<LiveFeatures, LaneRefusal> {
+        let slot = self.owned_slot(uid)?;
+        let requested = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(ActiveConnection::requested_settings)
+            .ok_or(LaneRefusal::NoActiveConnection)?;
+        Ok(LiveFeatures { slot, requested })
+    }
+
+    /// Sends a mid-session feature change to the live connection (M6
+    /// S4, IT-33). `settings` must already be T-18-validated (the
+    /// daemon's resolver owns that; the lane never re-validates).
+    ///
+    /// The write is a compare-and-set against `live`: it lands only on
+    /// the connection `live` was read from, and only while that
+    /// connection still requests `live.requested()` — otherwise
+    /// [`LaneRefusal::FeaturesChanged`]. The engine advances the
+    /// ledger's epoch with the send, so an answer to the previous
+    /// request is quarantined. An unchanged request sends nothing (no
+    /// epoch advance for a no-op).
+    pub fn update_features(
+        &self,
+        uid: u32,
+        live: &LiveFeatures,
+        settings: protonwire_protocol::engine::EngineAgentSettings,
+    ) -> Result<(), LaneRefusal> {
+        let slot = self.owned_slot(uid)?;
+        if !Arc::ptr_eq(&slot, &live.slot) {
+            return Err(LaneRefusal::FeaturesChanged);
+        }
+        // The slot locks after the lane guard dropped (owned_slot
+        // returns it released) — the lane's no-nesting discipline.
+        let guard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let connection = guard.as_ref().ok_or(LaneRefusal::NoActiveConnection)?;
+        if connection.requested_settings() != live.requested {
+            return Err(LaneRefusal::FeaturesChanged);
+        }
+        if settings != live.requested {
+            connection.update_agent_settings(settings);
+        }
+        Ok(())
     }
 
     /// Why the live connection's LocalAgent session is waiting, if it
