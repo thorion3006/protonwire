@@ -247,6 +247,15 @@ pub enum Request {
     },
     /// Tear down the active connection. Refused until Milestone 4.
     Disconnect,
+    /// Change the ACTIVE connection's feature request mid-session (M6
+    /// S4, IT-33). The knobs overlay the connection's LIVE request
+    /// (`None` keeps the live value, not the configured one), T-18
+    /// re-validates the effective set, and the engine sends it to the
+    /// LocalAgent: the T-20 ledger's epoch advances, so no answer to
+    /// the old request is read against the new one. Owner-only, and
+    /// refused with no active connection. Port forwarding is not a
+    /// knob here: it binds a port owner at connect.
+    UpdateFeatures { modifiers: ConnectModifiers },
     /// Stop the daemon. Requires administrator (UID 0) peer credentials.
     Shutdown,
     /// Serve the cached server catalog (FR-9/FR-10) — no upstream
@@ -1670,6 +1679,12 @@ mod tests {
             (&Request::RefreshSession, "refresh-session"),
             (&Request::Logout, "logout"),
             (&Request::GetAccount, "get-account"),
+            (
+                &Request::UpdateFeatures {
+                    modifiers: ConnectModifiers::default(),
+                },
+                "update-features",
+            ),
         ] {
             assert_eq!(
                 serde_json::to_value(request).unwrap()["method"],

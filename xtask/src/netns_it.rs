@@ -46,6 +46,9 @@ const GATED_TARGETS: &[(&str, &str)] = &[
     // M6 S3 follow-up: the daemon's API sockets take the bypass while
     // the tunnel owns the default route (kill switch armed).
     ("protonwire-daemon", "it_api_bypass"),
+    // M6 S4 (IT-33): a mid-session feature change rides the T-20 epoch
+    // on a live lane connection (no handshake needed, unlike IT-32).
+    ("protonwire-daemon", "it_features"),
     // ("protonwire-daemon", "it_composition"), — M6 1b: WRITTEN but
     // PARKED (the mocked peer vs protun v3.0.5's connection probe:
     // ICMP echo implemented; the simultaneous-open retry exchange

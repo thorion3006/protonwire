@@ -139,6 +139,31 @@
               ]
             },
             {
+              "description": "Change the ACTIVE connection's feature request mid-session (M6\nS4, IT-33). The knobs overlay the connection's LIVE request\n(`None` keeps the live value, not the configured one), T-18\nre-validates the effective set, and the engine sends it to the\nLocalAgent: the T-20 ledger's epoch advances, so no answer to\nthe old request is read against the new one. Owner-only, and\nrefused with no active connection. Port forwarding is not a\nknob here: it binds a port owner at connect.",
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "const": "update-features"
+                },
+                "params": {
+                  "type": "object",
+                  "properties": {
+                    "modifiers": {
+                      "$ref": "#/$defs/ConnectModifiers"
+                    }
+                  },
+                  "required": [
+                    "modifiers"
+                  ]
+                }
+              },
+              "required": [
+                "method",
+                "params"
+              ]
+            },
+            {
               "description": "Stop the daemon. Requires administrator (UID 0) peer credentials.",
               "type": "object",
               "properties": {

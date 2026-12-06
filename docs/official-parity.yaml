@@ -539,7 +539,7 @@ capabilities:
 
   - id: dns.netshield-levels
     area: dns-filtering
-    status: required
+    status: implemented
     behavior: Off, malware, ads/trackers/malware, and adult-filter levels through LocalAgent.
     owner: protonwire-protocol
     entitlement: plan-dependent
@@ -557,7 +557,7 @@ capabilities:
 
   - id: options.vpn-accelerator
     area: connection-options
-    status: required
+    status: implemented
     behavior: Request and confirm VPN Accelerator through ProTUN LocalAgent split-TCP state.
     owner: protonwire-protocol
     entitlement: plan-dependent
@@ -566,7 +566,7 @@ capabilities:
 
   - id: options.nat
     area: connection-options
-    status: required
+    status: implemented
     behavior: Strict and Moderate NAT through LocalAgent random-NAT policy.
     owner: protonwire-protocol
     entitlement: paid
