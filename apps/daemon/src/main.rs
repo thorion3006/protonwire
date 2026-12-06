@@ -384,11 +384,12 @@ fn wire_session_engine(
     use protonwire_daemon::session;
     let provisioned = services.credential_input.take_provisioned_session();
     let app_version = config.account.api_app_version.clone();
+    let os = session::api_os(services.api_bypass.clone(), paths.state_file.parent());
     match session::start(
         config,
         paths,
         provisioned,
-        Box::new(move |store| session::connect_production(&app_version, store)),
+        Box::new(move |store| session::connect_production(&app_version, store, os)),
     ) {
         Ok(engine) => {
             // M6 S3: the engine's API session forks from this one, for
@@ -471,6 +472,10 @@ fn wire_production_lane(
         Some(protonwire_store::StateStore::new(paths.state_file.clone())),
     )
     .map_err(|e| format!("net context: {e}"))?;
+    // The daemon's own API sockets carry the engine's bypass mark from
+    // here on: a fork the engine asks for mid-connection (or a catalog
+    // read) leaves through the host's routes, not the tunnel.
+    services.api_bypass.set(net.mark);
     // The 3c track item: a crash or SIGKILL can leave the last FR-94A
     // file advertising a dead port — remove the recorded owner's before
     // the lane (and any new publication) exists.

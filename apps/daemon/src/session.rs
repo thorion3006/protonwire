@@ -558,6 +558,30 @@ pub fn start(
     }
 }
 
+/// The file beside the state file remembering the API hosts' last
+/// addresses (host names and addresses only).
+pub const API_ADDRESSES_FILE: &str = "api-addresses.json";
+
+/// The daemon's API network: every socket carries `bypass`'s mark, so
+/// its own API traffic (forks, catalog, entitlements) leaves through the
+/// host's routes while a connection is up; lookups fall back to the
+/// addresses remembered in `state_dir`'s [`API_ADDRESSES_FILE`] when the
+/// tunnel's resolver does not answer — also after a restart (with no
+/// state directory, only within this process).
+#[must_use]
+pub fn api_os(
+    bypass: protonwire_api::runtime::BypassMark,
+    state_dir: Option<&std::path::Path>,
+) -> protonwire_api::runtime::TokioOs {
+    let os = protonwire_api::runtime::TokioOs::with_bypass(bypass);
+    match state_dir {
+        Some(dir) => os.with_resolver(protonwire_api::runtime::TokioResolver::persisted(
+            dir.join(API_ADDRESSES_FILE),
+        )),
+        None => os,
+    }
+}
+
 /// The production adapter: `MuonAuth` over the Proton production
 /// environment, identified as `app_version` (`account.api_app_version`:
 /// the official Linux app's identity — Proton refuses unknown or
@@ -565,11 +589,14 @@ pub fn start(
 /// login test; the owner chose to claim the official version,
 /// 2026-12-05).
 ///
+/// It dials and resolves through `os` (the daemon's: [`api_os`]).
+///
 /// # Errors
 /// The app identity or the adapter construction failed.
 pub fn connect_production(
     app_version: &str,
     store: DurableSessionStore,
+    os: protonwire_api::runtime::TokioOs,
 ) -> Result<ConnectedAuth, ApiError> {
     let app = protonwire_api::muon::App::new(app_version)
         .map_err(|error| ApiError::Transport(format!("app identity `{app_version}`: {error}")))?;
@@ -578,6 +605,7 @@ pub fn connect_production(
         protonwire_api::muon::Environment::new_prod(),
         SESSION_KEY,
         store,
+        os,
     )?;
     let auth = Arc::new(auth);
     let source = Arc::clone(&auth);

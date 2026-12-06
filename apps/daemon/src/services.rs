@@ -520,6 +520,11 @@ pub struct DaemonServices {
     /// The engine's API-session forks and the reauthentication flag
     /// (M6 S3): the lane requests forks; `account` reports the flag.
     pub forks: Arc<crate::fork::ForkBroker>,
+    /// The bypass mark the account session's API sockets carry: set
+    /// once the net context allocates the mark, so the daemon's own API
+    /// traffic (forks, catalog, entitlements) leaves through the host's
+    /// routes while a connection is up, whatever the tunnel's state.
+    pub api_bypass: protonwire_api::runtime::BypassMark,
     /// The LocalAgent certificate, fetched before a connection (M6 S3).
     pub certificates: Arc<crate::certificate::CertificateWarmer>,
     /// The connection-lane cell (M6 1b: the Connect/Disconnect
@@ -630,6 +635,7 @@ impl DaemonServices {
             session: crate::session::SessionCell::default(),
             adapters: SessionAdapterCell::default(),
             forks: Arc::clone(&forks),
+            api_bypass: protonwire_api::runtime::BypassMark::new(),
             certificates: Arc::new(crate::certificate::CertificateWarmer::new(forks)),
             lane: LaneProvider::default(),
             credentials,

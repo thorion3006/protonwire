@@ -246,6 +246,11 @@ impl MuonAuth<TokioBridge, DurableSessionStore> {
     /// caller has ALREADY preloaded from the writable store (FR-7JB —
     /// Muon reads the store once, here). The session key is the store's.
     ///
+    /// Muon dials and resolves through `os`: the daemon's marks every API
+    /// socket with its bypass mark (its own API traffic leaves through the
+    /// host's routes, not the tunnel — see [`crate::runtime::BypassMark`])
+    /// and remembers the API hosts' addresses across restarts.
+    ///
     /// # Errors
     /// As [`MuonAuth::connect`].
     pub fn connect_durable(
@@ -253,10 +258,19 @@ impl MuonAuth<TokioBridge, DurableSessionStore> {
         env: muon::Environment,
         session_key: impl Into<String>,
         store: DurableSessionStore,
+        os: TokioOs,
     ) -> Result<Self, ApiError> {
         let bridge = TokioBridge::dedicated()
             .map_err(|e| ApiError::Transport(format!("engine runtime: {e}")))?;
-        Self::build(app, env, session_key.into(), bridge, store, muon::NoInfo)
+        Self::build_on(
+            app,
+            env,
+            session_key.into(),
+            bridge,
+            store,
+            muon::NoInfo,
+            os,
+        )
     }
 }
 
@@ -283,6 +297,28 @@ where
         store: S,
         info_provider: IP,
     ) -> Result<Self, ApiError> {
+        Self::build_on(
+            app,
+            env,
+            session_key,
+            bridge,
+            store,
+            info_provider,
+            TokioOs::default(),
+        )
+    }
+
+    /// [`MuonAuth::build`] over an explicit operating system (the
+    /// daemon's marks its sockets: [`TokioOs::with_bypass`]).
+    fn build_on(
+        app: muon::App,
+        env: muon::Environment,
+        session_key: String,
+        bridge: B,
+        store: S,
+        info_provider: IP,
+        os: TokioOs,
+    ) -> Result<Self, ApiError> {
         // ER-17: RetryPolicy::never() — the auth family never auto-retries.
         let retry = muon::common::RetryPolicy::default().never();
         let sdk = muon::common::sdk::Sdk::new("protonwire", env!("CARGO_PKG_VERSION"))
@@ -294,7 +330,7 @@ where
         let client = bridge
             .block_on(Box::pin(async move {
                 muon::Client::builder(app, env)
-                    .with_operating_system(TokioOs::default(), os_prng)
+                    .with_operating_system(os, os_prng)
                     .with_multi_thread_executor(TokioSpawner)
                     .retry_policy(retry)
                     .with_persistence(store_view)
