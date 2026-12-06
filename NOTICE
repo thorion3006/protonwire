@@ -1,0 +1,66 @@
+Veilport
+Copyright (C) the Veilport contributors
+
+Veilport is free software, licensed under the GNU General Public License,
+version 3 or (at your option) any later version. See LICENSE and COPYING.md.
+
+Veilport is an unofficial client for Proton VPN. It is not affiliated with or
+endorsed by Proton AG. Proton, Proton VPN and the Proton logos are trademarks
+of Proton AG; Veilport does not use them as its own name or in its icons.
+WireGuard is a registered trademark of Jason A. Donenfeld.
+
+This notice records third-party material that Veilport's design system and
+brand assets derive from. Every brand and design asset, with its origin and
+licence, is listed in docs/brand/ASSETS.md.
+
+
+1. @proton/styles (Proton Design System) -- ISC
+   https://github.com/ProtonMail/WebClients/tree/main/packages/styles
+
+   Used for: the spacing scale, the corner radii and the type ramp (sizes and
+   line heights) in crates/design-tokens/src/scale.rs. Values only; no code
+   or stylesheet is copied.
+
+   Copyright 2021 Proton AG
+
+   Permission to use, copy, modify, and/or distribute this software for any
+   purpose with or without fee is hereby granted, provided that the above
+   copyright notice and this permission notice appear in all copies.
+
+   THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+   WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+   MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+   SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+   WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+   ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
+   IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+2. Proton client colour palettes -- GPL-3.0
+   Copyright Proton AG
+
+   Used for: the Carbon (dark) and Snow (light) colour roles, shadow
+   opacities and VPN status colours in crates/design-tokens/src/palette.rs.
+   Colour values only. Sources:
+
+   - ProtonMail/WebClients, packages/colors
+     (themes/dist/carbon.theme.css and snow.theme.css, read 2026-12-06)
+     https://github.com/ProtonMail/WebClients/tree/main/packages/colors
+   - ProtonVPN/win-app, Colors.xaml (VPN status colours)
+     https://github.com/ProtonVPN/win-app
+   - ProtonVPN/proton-vpn-gtk-app (VPN status colours)
+     https://github.com/ProtonVPN/proton-vpn-gtk-app
+
+   These projects are licensed under the GNU General Public License,
+   version 3, the same licence as Veilport (see LICENSE). The light-theme
+   VPN status colours are Veilport's own darkening of the Snow shades.
+
+
+3. Inter -- SIL Open Font License 1.1
+   Copyright (c) 2016 The Inter Project Authors
+   https://github.com/rsms/inter
+
+   Used for: the wordmark in docs/brand/lockup.svg and lockup-dark.svg, which
+   is Inter Display SemiBold converted to outlines, and as the UI font family
+   named (not embedded) by crates/design-tokens. Veilport ships no Inter font
+   file. The licence text is at https://openfontlicense.org/.
