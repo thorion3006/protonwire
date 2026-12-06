@@ -1224,13 +1224,9 @@ fn print_status_human(state: &DaemonState) {
         }
         Some(protonwire_frontend_api::AgentWaitState::HardJailed { jails }) => {
             for jail in jails {
-                let reason = serde_json::to_value(jail.reason)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| format!("{:?}", jail.reason));
                 println!(
-                    "Account hold:         {reason} (code {}): {}",
-                    jail.code, jail.message
+                    "Account hold:         {} (code {}): {}",
+                    jail.reason, jail.code, jail.message
                 );
             }
         }

@@ -4532,3 +4532,15 @@ Gate reviews and CI results are recorded by the PR.
   - TUI and GUI rendering of `agent_wait`.
   - The TUI and GUI do not send `UpdateFeatures` yet.
   - Out of scope, as planned: the keyring through the credential agent (FR-7JA), `encrypted-local` at-rest encryption and TPM2, free change-server (OQ-3).
+
+## 2026-12-06 — After the session lane: the coordinator verified live, agent_wait and live features in the TUI and GUI
+
+- **The shared refresh coordinator (S3 `a1c7be8`), verified live** (production, `kill_switch: off`):
+  - A LocalAgent connection holds the user's connection lock in the daemon's `certificate-locks` directory, the refresher's own directory (`lslocks`: one `FLOCK WRITE` on `<hash>.conn` while connected, none before connecting or after the disconnect).
+  - A logout and login while connected: the refresher's fetch yielded to the connection and the warmer reported `HeldByConnection` ("the running connection holds the VPN certificate refresh…"); the tunnel stayed connected with every requested feature applied.
+  - After the disconnect, the reconnect stored the certificate and connected.
+- **TUI** (`apps/tui/src/main.rs`): the dashboard shows the account hold (FR-7M: soft jail, or each hard-jail reason, code and message) and the T-39 block (requested, applied or "unconfirmed", refused). Keys `n` (cycle NetShield), `a` (toggle VPN Accelerator) and `m` (toggle NAT) send `UpdateFeatures` with that one knob, computed from the live request, on a short-lived thread so a stalled daemon never freezes the frame; one change at a time, its result or refusal on the notice line. Tests: the key-to-change mapping, the send/in-flight/outcome flow, and the rendered jail and feature lines.
+- **GUI** (`apps/gui`): a new typed command `update_features` (blocking pool, the SDK's default deadline since a PF-on change composes the entitlement); the page renders the account hold and feature block, offers a per-feature change form ("keep" by default), and refreshes every 2 s. All values enter the DOM through `textContent` (the jail message is the server's string). Test: the change crosses typed and a refusal reaches the webview. Checked in a browser against a mocked bridge (change, empty submit, refusal, narrow layout); not run against a live daemon (the test socket is root-only).
+- **`AgentJailReason` displays as its wire name**; the CLI uses it too (test: Display equals the serialized name for every reason).
+- **Local-run note:** the GUI tests bind Unix sockets under `std::env::temp_dir()`; inside `nix-shell` `TMPDIR` is long enough to exceed the 108-byte socket path limit, so run them with `TMPDIR=/tmp` (CI runs only the GUI's clippy).
+- **Open:** the pre-connect certificate fetch still does not carry the bypass mark (protun builds its own client). `account.entitlements-and-jails` stays `required`: its jail half now renders everywhere, but the parity flip belongs with a live jail observation.
