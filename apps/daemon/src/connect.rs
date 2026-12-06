@@ -678,10 +678,17 @@ impl ConnectionLane {
         }
         lane.owner = None;
         drop(lane);
-        let connection = match self.engine.connect_with_agent_settings(
+        // The connection joins the daemon's certificate-refresh
+        // coordination (M6 S3): the outside refresh shares its cache.
+        let coordination = self
+            .session_fence
+            .as_ref()
+            .and_then(|certificates| certificates.coordination());
+        let connection = match self.engine.connect_coordinated(
             params,
             self.engine_cache(),
             agent_settings,
+            coordination,
         ) {
             Ok(connection) => connection,
             Err(error) => {

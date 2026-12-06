@@ -919,6 +919,21 @@ impl ConnectionEngine {
         cache: Box<dyn PersistentCache>,
         agent_settings: EngineAgentSettings,
     ) -> Result<ActiveConnection, EngineError> {
+        self.connect_coordinated(params, cache, agent_settings, None)
+    }
+
+    /// [`Self::connect_with_agent_settings`], with the connection
+    /// taking part in `coordination` (M6 S3): the daemon's outside
+    /// certificate refresh shares the cache, so the connection holds
+    /// the user's connection lock (the refresh yields to it) and waits
+    /// out a refresh already running.
+    pub fn connect_coordinated(
+        &self,
+        params: &TunnelParams,
+        cache: Box<dyn PersistentCache>,
+        agent_settings: EngineAgentSettings,
+        coordination: Option<crate::certificates::EngineCoordination>,
+    ) -> Result<ActiveConnection, EngineError> {
         // The key policy follows the mode: production LocalAgent runs
         // keyless params (the cache holds the key, FR-32A); agent-less
         // tests must carry it (nothing else would provide one).
@@ -935,6 +950,7 @@ impl ConnectionEngine {
         if let Some(mode) = local_agent_mode_with(&self.config.mode, agent_settings) {
             initial.connection_mode = mode;
         }
+        initial.coordination = coordination.map(|coordination| coordination.inner);
         let tun = TunHandle::create(&self.config.if_name)?;
         let fd = tun.into_raw_fd();
 

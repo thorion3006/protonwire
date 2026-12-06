@@ -26,7 +26,7 @@ pub mod translate;
 pub mod tun;
 
 pub use cache::{CacheError, EncryptedCache, NullCache};
-pub use certificates::{CertificateOutcome, EngineCertificates};
+pub use certificates::{CertificateOutcome, EngineCertificates, EngineCoordination};
 pub use engine::{
     ActiveConnection, ConnectionEngine, EngineAgentInfo, EngineAgentSettings, EngineConfig,
     EngineError, EngineEvent, EngineForkSelector, EngineMode, EngineMuonEnv, EngineNetshield,

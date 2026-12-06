@@ -109,6 +109,12 @@ pub trait CertificateStore: Send + Sync {
         selector: &EngineForkSelector,
         fence: &Fence,
     ) -> CertificateOutcome;
+    /// The refresh coordination a connection for `user` joins (M6 S3:
+    /// the live engine and this store share one cache). `None`: no
+    /// coordination (test stores).
+    fn coordination(&self, _user: &str) -> Option<protonwire_protocol::EngineCoordination> {
+        None
+    }
 }
 
 /// The facade cache with its writes fenced to one account session (a
@@ -198,6 +204,9 @@ impl CertificateStore for EngineCertificateStore {
         self.certificates
             .refresh_with(user, self.fenced(fence), selector)
     }
+    fn coordination(&self, user: &str) -> Option<protonwire_protocol::EngineCoordination> {
+        Some(self.certificates.coordination(user))
+    }
 }
 
 /// One refresh: the epoch it runs under, and its result once done.
@@ -235,6 +244,18 @@ impl CertificateWarmer {
     /// Installs the certificate store (the production lane's cache).
     pub fn install(&self, store: Arc<dyn CertificateStore>) {
         *self.store.write().expect("certificate store lock") = Some(store);
+    }
+
+    /// The refresh coordination the next connection joins: the current
+    /// account's, over the installed store (`None` without either).
+    pub fn coordination(&self) -> Option<protonwire_protocol::EngineCoordination> {
+        let store = self.store.read().expect("certificate store lock").clone()?;
+        let account = self
+            .account
+            .lock()
+            .expect("certificate account lock")
+            .clone()?;
+        store.coordination(&account)
     }
 
     /// A fence for the CURRENT account session: the live connection's
