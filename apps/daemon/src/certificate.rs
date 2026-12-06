@@ -113,9 +113,19 @@ pub trait CertificateStore: Send + Sync {
 
 /// The facade cache with its writes fenced to one account session (a
 /// stale refresh's reads see nothing either).
-struct FencedCache {
+pub(crate) struct FencedCache {
     inner: protonwire_protocol::SharedFacadeCache,
     fence: Fence,
+}
+
+impl FencedCache {
+    /// The facade cache, its writes fenced by `fence`.
+    pub(crate) fn new(facade: Arc<protonwire_protocol::PersistenceFacade>, fence: Fence) -> Self {
+        Self {
+            inner: protonwire_protocol::SharedFacadeCache(facade),
+            fence,
+        }
+    }
 }
 
 impl protonwire_protocol::protun::api::connection::PersistentCache for FencedCache {
@@ -225,6 +235,18 @@ impl CertificateWarmer {
     /// Installs the certificate store (the production lane's cache).
     pub fn install(&self, store: Arc<dyn CertificateStore>) {
         *self.store.write().expect("certificate store lock") = Some(store);
+    }
+
+    /// A fence for the CURRENT account session: the live connection's
+    /// cache writes go through it, so a logout or account switch (which
+    /// invalidates before clearing the cache) cannot be undone by a
+    /// connection that outlives it.
+    pub fn fence(&self) -> Fence {
+        let _slot = self.flight.lock().expect("certificate flight slot lock");
+        Fence {
+            epoch: Arc::clone(&self.epoch),
+            expected: *self.epoch.read().expect("certificate epoch lock"),
+        }
     }
 
     /// Ends the current account session's refreshes: bumps the epoch
@@ -499,6 +521,22 @@ mod tests {
             .wait_timeout_while(guard, WAIT, |outcome| outcome.is_none())
             .unwrap();
         assert_eq!(guard.clone(), Some(Ok(())));
+    }
+
+    /// A live connection's fence goes stale on a logout or account
+    /// switch (the Codex P1: its cache writes cannot undo the clear).
+    #[test]
+    fn a_connection_fence_goes_stale_when_the_session_changes() {
+        let warmer = Arc::new(CertificateWarmer::new(Arc::new(ForkBroker::default())));
+        let fence = warmer.fence();
+        assert!(fence.current());
+        warmer.session_changed(None);
+        assert!(!fence.current());
+        assert!(!fence.write(|| panic!("a stale write ran")));
+        assert!(
+            warmer.fence().current(),
+            "a new connection gets the new session"
+        );
     }
 
     #[test]
