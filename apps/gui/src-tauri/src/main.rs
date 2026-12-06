@@ -167,6 +167,7 @@ mod tests {
     fn test_state() -> DaemonState {
         DaemonState {
             forwarded_port: None,
+            agent_wait: None,
             protocol_version: PROTOCOL_VERSION,
             daemon_version: "test-daemon".into(),
             vpn_state: VpnState::Disconnected,

@@ -16,6 +16,7 @@
 //!   and disconnect cleanup
 
 pub mod cache;
+pub mod certificates;
 pub mod engine;
 pub mod facade;
 pub mod marks;
@@ -25,10 +26,11 @@ pub mod translate;
 pub mod tun;
 
 pub use cache::{CacheError, EncryptedCache, NullCache};
+pub use certificates::{CertificateOutcome, EngineCertificates};
 pub use engine::{
     ActiveConnection, ConnectionEngine, EngineAgentInfo, EngineAgentSettings, EngineConfig,
-    EngineError, EngineEvent, EngineMode, EngineMuonEnv, EngineNetshield, EnginePeerRef,
-    EngineSettingType, EngineStats, EngineVpnState,
+    EngineError, EngineEvent, EngineForkSelector, EngineMode, EngineMuonEnv, EngineNetshield,
+    EnginePeerRef, EngineSettingType, EngineStats, EngineVpnState,
 };
 pub use facade::{PersistenceFacade, PersistenceHealth, SharedFacadeCache};
 pub use marks::{MarkApplier, MarkHealth, MarkingFdCallback, SoMarkApplier};

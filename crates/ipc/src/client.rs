@@ -617,6 +617,7 @@ mod tests {
                 Request::GetState => Ok(RequestResult::State {
                     state: protonwire_frontend_api::DaemonState {
                         forwarded_port: None,
+                        agent_wait: None,
                         protocol_version: PROTOCOL_VERSION,
                         daemon_version: self.version.clone(),
                         vpn_state: VpnState::Disconnected,

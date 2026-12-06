@@ -432,6 +432,58 @@ pub enum EngineEvent {
     },
 }
 
+/// A one-time API fork selector for the LocalAgent session (M6 S3):
+/// the engine opens its own API session from it (ProTUN's
+/// `ForkSelectorNeeded` contract). The selector and the cookie values
+/// are session-bearing secrets: zeroizing storage here, and the Debug
+/// form never renders them (FR-7P). ProTUN's `ForkSelectorInfo` takes
+/// plain Strings; the copy handed over at
+/// [`ActiveConnection::provide_fork_selector`] is ProTUN's to manage.
+pub struct EngineForkSelector {
+    selector: zeroize::Zeroizing<String>,
+    cookies: Vec<(String, zeroize::Zeroizing<String>)>,
+}
+
+impl EngineForkSelector {
+    /// A selector with the cookies the forking session holds (name,
+    /// value); an adapter without a cookie store passes none.
+    pub fn new(selector: String, cookies: Vec<(String, String)>) -> Self {
+        Self {
+            selector: zeroize::Zeroizing::new(selector),
+            cookies: cookies
+                .into_iter()
+                .map(|(name, value)| (name, zeroize::Zeroizing::new(value)))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn to_protun(&self) -> protun::api::connection::ForkSelectorInfo {
+        protun::api::connection::ForkSelectorInfo {
+            selector: self.selector.as_str().to_owned(),
+            cookies: protun::api::connection::Cookies {
+                items: self
+                    .cookies
+                    .iter()
+                    .map(|(name, value)| protun::api::connection::Cookie {
+                        name: name.clone(),
+                        value: value.as_str().to_owned(),
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
+impl std::fmt::Debug for EngineForkSelector {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EngineForkSelector")
+            .field("selector", &"[redacted]")
+            .field("cookies", &self.cookies.len())
+            .finish()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Translation helpers (pure; the seam every upstream change hits)
 // ---------------------------------------------------------------------------
@@ -1429,6 +1481,16 @@ impl ActiveConnection {
     /// Asks ProTUN for a stats event (FR-30 pull).
     pub fn request_stats(&self) {
         self.connection.request_stats();
+    }
+
+    /// Hands the LocalAgent session a fork selector (M6 S3): the
+    /// answer to [`EngineEvent::ForkSelectorNeeded`] and to an
+    /// [`EngineEvent::ApiError`] with `refresh_token_invalid` (ProTUN's
+    /// contract for both). Fire-and-forget: ProTUN reports the outcome
+    /// through its events.
+    pub fn provide_fork_selector(&self, selector: &EngineForkSelector) {
+        self.connection
+            .provide_api_fork_selector(selector.to_protun());
     }
 
     /// The engine mode this connection runs (agent vs agent-less).

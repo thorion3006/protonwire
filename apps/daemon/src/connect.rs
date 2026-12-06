@@ -31,6 +31,7 @@ use protonwire_protocol::engine::{
 use protonwire_protocol::params::TunnelParams;
 use protonwire_protocol::{EngineError, PersistenceFacade, SharedFacadeCache};
 
+use crate::fork::ForkBroker;
 use crate::netctx::NetContext;
 use crate::port_forward::{PfCell, PfEnv, PfOwnerRecord, ProductionPfEnv, pf_desired};
 
@@ -105,7 +106,7 @@ type ConnectionSlot = Slot<ActiveConnection>;
 /// that drive the pump's engine-death, certificate-fatal and lane-drop
 /// arms (the M6 3c track item — those arms close the NAT-PMP worker
 /// WITHOUT a release, and no engine is needed to prove it).
-trait PumpConnection: Send + 'static {
+trait PumpConnection: crate::fork::AcceptsForkSelector {
     fn events(&mut self) -> &mut std::sync::mpsc::Receiver<EngineEvent>;
     fn latest_state(&self) -> Option<EngineVpnState>;
     fn take_critical_events(&self) -> Vec<EngineEvent>;
@@ -394,6 +395,9 @@ pub struct ConnectionLane {
     /// The FR-94A owner record (`None`: not recorded — see
     /// [`Self::with_pf_owner_record`]).
     pf_record: Option<Arc<PfOwnerRecord>>,
+    /// The engine's API-session forks (M6 S3): every connection's pump
+    /// answers `ForkSelectorNeeded` through it.
+    forks: Arc<ForkBroker>,
 }
 
 impl ConnectionLane {
@@ -419,7 +423,27 @@ impl ConnectionLane {
             state: Arc::new(Mutex::new(LaneState::default())),
             draining: AtomicBool::new(false),
             pf_record: None,
+            forks: Arc::new(ForkBroker::default()),
         }
+    }
+
+    /// Answers the engine's API-session requests through `forks` (M6
+    /// S3; without one, a request is logged and left unanswered).
+    #[must_use]
+    pub fn with_fork_broker(mut self, forks: Arc<ForkBroker>) -> Self {
+        self.forks = forks;
+        self
+    }
+
+    /// Drops the engine's cached API session and certificate (M6 S3):
+    /// after a logout or an account change, the next connection must
+    /// use the current account's, never the previous one's (the WireGuard
+    /// key stays: the next certificate binds it to the new account). A
+    /// live connection keeps what it already opened.
+    pub fn forget_api_session(&self) {
+        use protonwire_protocol::protun::api::connection::{CacheKey, PersistentCache};
+        self.facade.remove(CacheKey::ApiSession);
+        self.facade.remove(CacheKey::Certificate);
     }
 
     /// Records who each published FR-94A file belongs to, so the next
@@ -482,6 +506,29 @@ impl ConnectionLane {
         slot.lock()
             .ok()
             .and_then(|guard| guard.as_ref().map(|connection| connection.reconciliation()))
+    }
+
+    /// Why the live connection's LocalAgent session is waiting, if it
+    /// is (M6 S3, FR-7M: the jail states status surfaces). Read from
+    /// the engine's latest state; `None` with no connection or no wait.
+    pub fn agent_wait_snapshot(&self) -> Option<protonwire_protocol::engine::EngineAgentWait> {
+        let slot: ConnectionSlot = {
+            let lane = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            lane.active
+                .as_ref()
+                .map(|active| Arc::clone(&active.connection))?
+        };
+        let state = slot
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().and_then(ActiveConnection::latest_state))?;
+        match state.connection {
+            EngineConnectionState::ConnectingToAgent { wait, .. } => wait,
+            _ => None,
+        }
     }
 
     /// Starts one connection for `uid` (the IPC-authenticated peer)
@@ -662,8 +709,16 @@ impl ConnectionLane {
             }) as Arc<dyn PfEnv>
         })));
         let pump_pf = Arc::clone(&pf);
+        let pump_forks = Arc::clone(&self.forks);
         let pump = std::thread::spawn(move || {
-            pump_events(&pump_slot, &pump_lane, &core, &pump_net, &pump_pf);
+            pump_events(
+                &pump_slot,
+                &pump_lane,
+                &core,
+                &pump_net,
+                &pump_pf,
+                &pump_forks,
+            );
         });
         lane.active = Some(ActiveLane {
             connection: slot,
@@ -1002,6 +1057,7 @@ fn pump_events<C: PumpConnection>(
     core: &CoreState,
     net: &NetContext,
     pf: &PfCell,
+    forks: &Arc<ForkBroker>,
 ) {
     let mut last: Option<VpnState> = None;
     let mut dropped_watermark: u64 = 0;
@@ -1029,7 +1085,14 @@ fn pump_events<C: PumpConnection>(
                 // authoritative snapshot FIRST means the stale
                 // transition is suppressed here (its sequence was
                 // never spent on a misleading state).
-                if reconcile_drops(slot, core, &mut last, &mut dropped_watermark, &mut backlog) {
+                if reconcile_drops(
+                    slot,
+                    core,
+                    forks,
+                    &mut last,
+                    &mut dropped_watermark,
+                    &mut backlog,
+                ) {
                     terminate_on_fatal(slot, lane, core, net, pf);
                     break;
                 }
@@ -1062,7 +1125,14 @@ fn pump_events<C: PumpConnection>(
                 // reconcile the core with the engine's authoritative
                 // poll surface instead of leaving the frontend state
                 // stale until the next (possibly never) push.
-                if reconcile_drops(slot, core, &mut last, &mut dropped_watermark, &mut backlog) {
+                if reconcile_drops(
+                    slot,
+                    core,
+                    forks,
+                    &mut last,
+                    &mut dropped_watermark,
+                    &mut backlog,
+                ) {
                     terminate_on_fatal(slot, lane, core, net, pf);
                     break;
                 }
@@ -1194,28 +1264,32 @@ fn pump_events<C: PumpConnection>(
                 terminate_on_fatal(slot, lane, core, net, pf);
                 break;
             }
-            // The DELIVERED credential-invalid signal (the bot
-            // round-32's second P2): the queue had capacity, so the
-            // common path — the retained arm below already carries the
-            // named ERROR line; the delivered arm was silently
-            // discarded. Same named recovery surface on both paths;
-            // the refresh itself stays the M6 auth-recovery lane's.
-            EngineEvent::ApiError {
+            // M6 S3: the engine needs an API session — a missing one
+            // (ForkSelectorNeeded) or a dead one (its refresh token is
+            // invalid; ProTUN's contract answers both with a new fork
+            // selector). The broker forks off this thread; a fork the
+            // account cannot make marks reauthentication required.
+            // The retained arm in reconcile_drops answers the same.
+            EngineEvent::ForkSelectorNeeded
+            | EngineEvent::ApiError {
                 refresh_token_invalid: true,
                 ..
             } => {
-                tracing::error!(
-                    "LocalAgent reports the refresh token is invalid — reauthentication \
-                     is required (the M6 auth-recovery lane owns the refresh; no provider \
-                     is wired in this stack)"
-                );
+                forks.request(slot);
             }
             // Stats/refusals ride the engine's own recovery surfaces;
             // the daemon's stat broadcast is the M6 observability
             // lane.
             _ => {}
         }
-        if reconcile_drops(slot, core, &mut last, &mut dropped_watermark, &mut backlog) {
+        if reconcile_drops(
+            slot,
+            core,
+            forks,
+            &mut last,
+            &mut dropped_watermark,
+            &mut backlog,
+        ) {
             terminate_on_fatal(slot, lane, core, net, pf);
             break;
         }
@@ -1246,6 +1320,7 @@ fn sync_port_forwarding<C: PumpConnection>(slot: &Slot<C>, pf: &PfCell) {
 fn reconcile_drops<C: PumpConnection>(
     slot: &Slot<C>,
     core: &CoreState,
+    forks: &Arc<ForkBroker>,
     last: &mut Option<VpnState>,
     watermark: &mut u64,
     backlog: &mut bool,
@@ -1263,12 +1338,13 @@ fn reconcile_drops<C: PumpConnection>(
     // teardown path as a directly delivered fatal (taking the event
     // and only logging it destroyed its sole recovery copy with the
     // tunnel still live).
-    // EVERY retained critical is surfaced (the bot round-18 P2): a
-    // ForkSelectorNeeded consumed here and dropped would lose the
-    // engine-contract obligation (the consumer must provide a new
-    // selector — the M6 Muon-refresh lane routes it); the terminal
-    // fatal tears down HERE, the others WARN and ride the log until
-    // that lane exists (silently discarding them is the bug).
+    // EVERY retained critical is surfaced (the bot round-18 P2): the
+    // terminal fatal tears down HERE; a retained API-session request
+    // (ForkSelectorNeeded, or the credential-invalid ApiError) is
+    // ANSWERED here exactly as the delivered arm answers it (M6 S3 —
+    // dropping it would leave the engine without a session); the
+    // others WARN.
+    let mut fork_requested = false;
     for critical in connection.take_critical_events() {
         match critical {
             EngineEvent::CertificateFatal => {
@@ -1277,29 +1353,24 @@ fn reconcile_drops<C: PumpConnection>(
                 );
                 return true;
             }
-            // The credential-invalid signal is NAMED distinctly (the
-            // bot round-26 P2): it is the one retained control whose
-            // loss leaves a failed session without reauthentication —
-            // WARN at its own level so the operator (and the M6 auth
-            // lane's log-based handoff until the wiring lands) sees
-            // REAUTHORIZE, not a generic routed-event line.
-            EngineEvent::ApiError {
+            EngineEvent::ForkSelectorNeeded
+            | EngineEvent::ApiError {
                 refresh_token_invalid: true,
                 ..
             } => {
-                tracing::error!(
-                    "a retained invalid-credential ApiError surfaced from the drop lane — \
-                     reauthentication is required (the M6 auth-recovery lane owns the \
-                     refresh; no provider is wired in this stack)"
-                );
+                fork_requested = true;
             }
             other => {
                 tracing::warn!(
                     ?other,
-                    "a retained critical event surfaced from the drop lane — routed to the M6 lane"
+                    "a retained critical event surfaced from the drop lane"
                 );
             }
         }
+    }
+    // The broker's worker locks the slot only after this guard drops.
+    if fork_requested {
+        forks.request(slot);
     }
     // WATERMARK-GATED (the refactor pass's P3): read the counter
     // first; the latest_state clone (a lock + a String/Vec-carrying
@@ -1885,6 +1956,13 @@ mod tests {
             latest: Arc<Mutex<Option<EngineVpnState>>>,
             critical: Arc<Mutex<Vec<EngineEvent>>>,
             env: Arc<FakeEnv>,
+            provided: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl crate::fork::AcceptsForkSelector for ScriptedConnection {
+            fn provide_fork_selector(&self, _selector: &protonwire_protocol::EngineForkSelector) {
+                self.provided.fetch_add(1, Ordering::SeqCst);
+            }
         }
 
         impl PumpConnection for ScriptedConnection {
@@ -1939,6 +2017,23 @@ mod tests {
             events: Option<mpsc::Sender<EngineEvent>>,
             critical: Arc<Mutex<Vec<EngineEvent>>>,
             core: CoreState,
+            forks: Arc<ForkBroker>,
+            provided: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        /// A fork source that always mints a selector.
+        struct AlwaysForks;
+
+        impl crate::fork::ForkSource for AlwaysForks {
+            fn fork(
+                &self,
+            ) -> Result<protonwire_protocol::EngineForkSelector, crate::fork::ForkFailure>
+            {
+                Ok(protonwire_protocol::EngineForkSelector::new(
+                    "selector".into(),
+                    Vec::new(),
+                ))
+            }
         }
 
         /// A scripted connection reporting Connected-with-PF, its pump's
@@ -1948,12 +2043,16 @@ mod tests {
             let (events, rx) = mpsc::channel();
             let latest = Arc::new(Mutex::new(Some(connected_with_pf())));
             let critical = Arc::new(Mutex::new(Vec::new()));
+            let provided = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let slot = Arc::new(Mutex::new(Some(ScriptedConnection {
                 events: rx,
                 latest,
                 critical: Arc::clone(&critical),
                 env: Arc::clone(&env),
+                provided: Arc::clone(&provided),
             })));
+            let forks = Arc::new(ForkBroker::default());
+            forks.install(Arc::new(AlwaysForks));
             let core = CoreState::new(
                 "pump-arms",
                 Arc::new(SystemConfig::default()),
@@ -1966,6 +2065,8 @@ mod tests {
                 events: Some(events),
                 critical,
                 core,
+                forks,
+                provided,
             }
         }
 
@@ -1996,10 +2097,11 @@ mod tests {
                 slot,
                 critical,
                 core,
+                forks,
                 ..
             } = &*rig;
             std::thread::scope(|scope| {
-                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf));
+                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf, forks));
                 env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
                 let _alive = trigger(sender, critical);
                 pump.join().expect("the pump exits");
@@ -2083,6 +2185,55 @@ mod tests {
                 Some(sender)
             });
             assert_closed_without_release(&rig);
+        }
+
+        /// Waits (bounded) until the connection got `count` selectors.
+        fn wait_for_selectors(provided: &std::sync::atomic::AtomicUsize, count: usize) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while provided.load(Ordering::SeqCst) < count {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the selector never reached the connection"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// M6 S3: a delivered ForkSelectorNeeded is answered with a
+        /// selector handed to the live connection.
+        #[test]
+        fn a_delivered_fork_request_hands_the_connection_a_selector() {
+            let mut rig = rig();
+            let lane = Arc::new(Mutex::new(LaneState::default()));
+            let provided = Arc::clone(&rig.provided);
+            run_pump(&mut rig, &Arc::downgrade(&lane), move |sender, _| {
+                sender.send(EngineEvent::ForkSelectorNeeded).unwrap();
+                wait_for_selectors(&provided, 1);
+                drop(sender);
+                None
+            });
+            assert_eq!(rig.provided.load(Ordering::SeqCst), 1);
+        }
+
+        /// M6 S3: a RETAINED credential-invalid ApiError (dropped by a
+        /// full queue) is answered the same way — ProTUN's contract
+        /// for a dead engine refresh token is a new fork selector.
+        #[test]
+        fn a_retained_credential_invalid_error_hands_the_connection_a_selector() {
+            let mut rig = rig();
+            let lane = Arc::new(Mutex::new(LaneState::default()));
+            let provided = Arc::clone(&rig.provided);
+            run_pump(&mut rig, &Arc::downgrade(&lane), move |sender, critical| {
+                critical.lock().unwrap().push(EngineEvent::ApiError {
+                    endpoint: protonwire_protocol::engine::EngineApiEndpoint::Auth,
+                    http_code: Some(401),
+                    refresh_token_invalid: true,
+                });
+                wait_for_selectors(&provided, 1);
+                drop(sender);
+                None
+            });
+            assert_eq!(rig.provided.load(Ordering::SeqCst), 1);
         }
     }
 
