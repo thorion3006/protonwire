@@ -1,0 +1,1 @@
+CH-UK#1 — London, GB (via CH, load 12%, score 1.23, latency 42 ms)

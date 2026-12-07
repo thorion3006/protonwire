@@ -2104,8 +2104,9 @@ veilport change-server
 veilport disconnect
 veilport reconnect
 veilport status
+veilport status --watch [--timeout <seconds>]
 veilport servers
-veilport servers --country <cc> --city <name> --feature <feature> --max-load <percent>
+veilport servers --country <cc> --city <name> --feature <feature> --max-load <percent> [--include-offline]
 veilport servers --fastest
 veilport servers refresh
 veilport group

@@ -17,6 +17,12 @@ workspace = true
 [dependencies]
 veilport-client = { workspace = true }
 veilport-frontend-api = { workspace = true }
+# The terminal helpers (NO_COLOR, colour depth, status colours, control
+# stripping) shared by the frontends (PRD 6.1, NFR-39).
+veilport-design-tokens = { workspace = true }
+# SIGINT/SIGTERM flag handlers for `status --watch`; the workspace pin,
+# with the `signal` feature the TUI already uses.
+nix = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }
 clap_complete = { workspace = true }

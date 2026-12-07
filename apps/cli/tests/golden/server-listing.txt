@@ -1,0 +1,13 @@
+5 servers · catalog fetched 2026-12-06 10:40 UTC (etag "etag-1") · plan: known
+Filter: including offline
+CH  1 server, min load 8%, all locked
+  Zurich  1 server
+    CH#1           8%  TOR  locked (account tier)
+GB  4 servers, min load 12%
+  London  3 servers
+    UK#42         12%  P2P STR IPv6
+    CH-UK#1       30%  SC  via CH  locked (plan feature)
+    UK#43           —  maintenance
+  (no city)  1 server
+    UK#50         20%  locked (account tier)
+Fastest: UK#42 (London, GB)

@@ -1,0 +1,4 @@
+0 servers · catalog fetched 2026-12-06 10:40 UTC (etag "etag-1") · plan: known
+Filter: country IS, city Reykjavik, load ≤ 10%
+No servers match.
+Fastest: none — NO_ELIGIBLE_SERVER: No server satisfied all requested constraints.

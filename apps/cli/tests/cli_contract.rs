@@ -127,6 +127,82 @@ fn a_missing_daemon_is_exit_13_with_a_daemon_unavailable_document() {
     }
 }
 
+/// Slice 5b: the listing, the pick and the watch stream fail fast with
+/// the same document when the daemon is missing; the watch never hangs
+/// waiting for a daemon that is not there.
+#[test]
+fn the_live_commands_fail_fast_without_a_daemon() {
+    for (args, yaml) in [
+        (&["servers", "--output", "json"][..], false),
+        (
+            &["servers", "--country", "gb", "--feature", "p2p", "--json"][..],
+            false,
+        ),
+        (&["servers", "--fastest", "--output", "yaml"][..], true),
+        (
+            &["status", "--watch", "--output", "json", "--timeout", "1"][..],
+            false,
+        ),
+        (&["status", "--watch", "--output", "yaml"][..], true),
+        // Review finding: `--timeout u64::MAX` overflowed the deadline and
+        // panicked (exit 101, no document) before the preflight.
+        (
+            &[
+                "status",
+                "--watch",
+                "--timeout",
+                "18446744073709551615",
+                "--json",
+            ][..],
+            false,
+        ),
+        // Review finding: a global flag between `servers` and `refresh`
+        // was a usage error; it parses and reaches the daemon.
+        (&["servers", "--json", "refresh"][..], false),
+        (
+            &["servers", "--output", "yaml", "--yes", "refresh"][..],
+            true,
+        ),
+    ] {
+        let output = run_missing(args);
+        assert_eq!(output.status.code(), Some(13), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: stdout stays empty");
+        let document = error_document(&output, yaml);
+        assert_eq!(document["error"]["code"], "DAEMON_UNAVAILABLE", "{args:?}");
+    }
+    let output = run_missing(&["status", "--watch"]);
+    assert_eq!(output.status.code(), Some(13));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .starts_with("veilport: daemon unavailable at ")
+    );
+}
+
+/// Bad filter values and misplaced flags are usage errors (exit 2), before
+/// any daemon is contacted.
+#[test]
+fn bad_filters_and_watch_flags_are_usage_errors() {
+    for args in [
+        &["servers", "--feature", "bogus", "--output", "json"][..],
+        &["servers", "--max-load", "101", "--output", "json"][..],
+        &["servers", "refresh", "--country", "GB", "--output", "json"][..],
+        &["servers", "--country", "GB", "refresh", "--output", "json"][..],
+        &["servers", "--fastest", "--json", "refresh"][..],
+        &["status", "--timeout", "5", "--output", "json"][..],
+        &["status", "--watch", "--timeout", "0", "--output", "json"][..],
+    ] {
+        let output = run_missing(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let document = error_document(&output, false);
+        assert_eq!(document["error"]["code"], "USAGE", "{args:?}");
+    }
+    let output = run_missing(&["servers", "--feature", "bogus", "--output", "json"]);
+    let document = error_document(&output, false);
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("port-forwarding"), "{message}");
+}
+
 /// Text errors are one prefixed line on stderr, uncoloured because stderr
 /// is not a TTY even with `NO_COLOR` unset.
 #[test]

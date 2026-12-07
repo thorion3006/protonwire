@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "StatusDocument",
-  "description": "`veilport status` (FR-118, FR-127O).\n\nOptional sections are absent, never `null`, when the daemon does not\nreport them (no connection, or a caller who is not the connection\nowner).",
+  "description": "`veilport status` (FR-118, FR-127O), and the `status` of each\n`status --watch` snapshot.\n\nOptional sections are absent, never `null`, when the daemon does not\nreport them (no connection, or a caller who is not the connection\nowner).",
   "type": "object",
   "properties": {
     "active_owner_uid": {
@@ -18,6 +18,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/AgentWaitState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "connection": {
+      "description": "The connection card (FR-127M): server, location, protocol and\nport, addresses, connected time and traffic. The daemon shows it\nonly to the connection owner and root, so it is absent for\neveryone else.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConnectionInfo"
         },
         {
           "type": "null"
@@ -44,6 +55,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/ForwardedPortState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kill_switch": {
+      "description": "The host's kill-switch mode and whether a switch is installed now.\nA host fact every caller sees.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KillSwitchState"
         },
         {
           "type": "null"
@@ -238,6 +260,124 @@
         }
       ]
     },
+    "ConnectedServer": {
+      "description": "The server an active connection was opened to: the selection\nwinner recorded when the lane accepted the connect.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "The city, when the catalog exposes one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry_country": {
+          "description": "The route's entry country (equals the exit outside Secure Core).",
+          "type": "string"
+        },
+        "exit_country": {
+          "description": "The exit country.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The logical server ID.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The display name (`UK#42`, `CH-SE#1`, ...).",
+          "type": "string"
+        },
+        "tier": {
+          "description": "The minimum plan tier (0 free .. 3 PM).",
+          "type": "integer",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "entry_country",
+        "exit_country",
+        "tier"
+      ]
+    },
+    "ConnectionInfo": {
+      "description": "The active connection's details (FR-127M). Every field the daemon\ncannot fill truthfully yet is absent, never guessed.",
+      "type": "object",
+      "properties": {
+        "connected_since_unix": {
+          "description": "When the connection last reached the connected state (Unix\nseconds); absent while it is not connected. An engine-internal\nreconnect restarts it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "entry_ip": {
+          "description": "The entry address in use; absent until the engine reports the\nselected peer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_ips": {
+          "description": "The server's exit addresses, when the LocalAgent reported them;\nempty when unknown.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "port": {
+          "description": "The port in use, once a peer is selected.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "protocol": {
+          "description": "The transport in use, once a peer is selected.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SelectionProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server": {
+          "description": "The server the connection was opened to.",
+          "$ref": "#/$defs/ConnectedServer"
+        },
+        "started_unix": {
+          "description": "When the lane accepted the connect (Unix seconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stats": {
+          "description": "The newest traffic counters; absent until the engine reports a\nsample.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrafficStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "server",
+        "started_unix"
+      ]
+    },
     "FeatureSetting": {
       "description": "One refusable LocalAgent feature setting's identity.",
       "oneOf": [
@@ -377,6 +517,44 @@
         "failures"
       ]
     },
+    "KillSwitchMode": {
+      "description": "A kill-switch mode, in the config section's vocabulary.",
+      "oneOf": [
+        {
+          "description": "No kill switch.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Armed per connection; removed on teardown.",
+          "type": "string",
+          "const": "on"
+        },
+        {
+          "description": "Armed per connection and kept through every teardown until an\nexplicit authorized disable (FR-63).",
+          "type": "string",
+          "const": "permanent"
+        }
+      ]
+    },
+    "KillSwitchState": {
+      "description": "The host's kill switch: its configured mode and whether a switch of\nthe daemon's is installed right now (blocking non-tunnel traffic).",
+      "type": "object",
+      "properties": {
+        "engaged": {
+          "description": "Whether a switch is installed now.",
+          "type": "boolean"
+        },
+        "mode": {
+          "description": "The configured mode (host-wide).",
+          "$ref": "#/$defs/KillSwitchMode"
+        }
+      },
+      "required": [
+        "mode",
+        "engaged"
+      ]
+    },
     "NetshieldLevel": {
       "description": "A NetShield filtering level (the wire mirror of the engine's\nenum, in the config section's vocabulary).",
       "oneOf": [
@@ -425,6 +603,70 @@
           "type": "string",
           "const": "networkd"
         }
+      ]
+    },
+    "SelectionProtocol": {
+      "description": "A required protocol as a selection constraint (§9.4's vocabulary;\nFR-23P's protocol-compatibility stage). `smart` is deliberately\nabsent — smart-protocol resolution is the connection plane's (M4).",
+      "oneOf": [
+        {
+          "description": "WireGuard over UDP.",
+          "type": "string",
+          "const": "wireguard-udp"
+        },
+        {
+          "description": "WireGuard over TCP.",
+          "type": "string",
+          "const": "wireguard-tcp"
+        },
+        {
+          "description": "TLS-based Stealth.",
+          "type": "string",
+          "const": "stealth"
+        }
+      ]
+    },
+    "TrafficStats": {
+      "description": "WireGuard traffic counters for the active connection, as the engine\nlast reported them. Only as fresh as the engine's newest sample.",
+      "type": "object",
+      "properties": {
+        "last_handshake_age_secs": {
+          "description": "Seconds since the last WireGuard handshake.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "loss_ratio": {
+          "description": "The engine's estimated loss ratio (0.0 to 1.0); absent when the\nengine's estimate is not a number (JSON has no NaN).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "rtt_ms": {
+          "description": "The engine's estimated round-trip time (milliseconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rx_bytes": {
+          "description": "Bytes received through the tunnel.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tx_bytes": {
+          "description": "Bytes sent through the tunnel.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "rx_bytes",
+        "tx_bytes",
+        "last_handshake_age_secs",
+        "rtt_ms"
       ]
     },
     "VpnState": {

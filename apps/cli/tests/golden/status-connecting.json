@@ -1,0 +1,23 @@
+{
+  "state": "connecting",
+  "network_integration": "auto",
+  "daemon_version": "0.1.0",
+  "protocol_version": 7,
+  "active_owner_uid": 1000,
+  "connection": {
+    "server": {
+      "id": "srv-sc-1",
+      "name": "UK#42",
+      "entry_country": "GB",
+      "exit_country": "GB",
+      "city": "London",
+      "tier": 2
+    },
+    "protocol": "stealth",
+    "started_unix": 1796549800
+  },
+  "kill_switch": {
+    "mode": "permanent",
+    "engaged": true
+  }
+}

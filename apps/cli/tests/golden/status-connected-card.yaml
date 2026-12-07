@@ -1,0 +1,30 @@
+state: connected
+network_integration: auto
+daemon_version: 0.1.0
+protocol_version: 7
+active_owner_uid: 1000
+connection:
+  server:
+    id: srv-sc-1
+    name: CH-UK#1
+    entry_country: CH
+    exit_country: GB
+    city: London
+    tier: 2
+  entry_ip: 185.159.157.10
+  exit_ips:
+  - 185.159.157.20
+  - 185.159.157.21
+  protocol: wireguard-udp
+  port: 51820
+  started_unix: 1796549800
+  connected_since_unix: 1796549877
+  stats:
+    rx_bytes: 1258291
+    tx_bytes: 348160
+    last_handshake_age_secs: 12
+    rtt_ms: 31
+    loss_ratio: 0.0
+kill_switch:
+  mode: on
+  engaged: true

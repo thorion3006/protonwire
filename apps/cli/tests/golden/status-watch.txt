@@ -1,0 +1,9 @@
+Connecting — UK#42, London, GB (initial)
+event #17 state-changed: connecting → connected
+Protected — UK#42, London, GB (after event #17)
+event #18 notice (warning): the server is under heavy load
+Protected — UK#42, London, GB (resynchronized; events after #18 missed, resumed at #23)
+link down: connection to daemon failed: connection reset by peer; retrying in 250 ms
+link down: daemon unavailable at /run/veilport/veilport.sock: connection refused; retrying in 500 ms
+linked to daemon 0.1.1 (link 2)
+Unprotected (relinked; events after #23 missed, resumed at #1)

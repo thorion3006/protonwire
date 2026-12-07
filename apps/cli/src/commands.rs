@@ -10,49 +10,18 @@ use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
 use veilport_client::ClientError;
-use veilport_frontend_api::cli::{
-    DaemonStatusDocument, LoginDocument, ServersDocument, StatusDocument,
-};
+use veilport_frontend_api::cli::{DaemonStatusDocument, LoginDocument};
 use veilport_frontend_api::{
-    AccountStatus, AgentFeatures, AgentWaitState, GroupDetails, GroupsCatalog, NatMode,
-    NetshieldLevel, PhysicalCountrySource, RpcError, RpcErrorCode, SelectionFeature,
-    SelectionModifiers, SelectionProtocol, SelectionResult, ServersRefreshOutcome,
-    ServersRefreshReport, VpnState,
+    AccountStatus, GroupDetails, GroupsCatalog, NatMode, NetshieldLevel, PhysicalCountrySource,
+    RpcError, RpcErrorCode, SelectionFeature, SelectionModifiers, SelectionProtocol,
+    SelectionResult,
 };
 
 use crate::output::{self, CliError, Ctx};
-use crate::style::{Style, paint};
+use crate::servers::ServerFilterArgs;
+pub use crate::servers::ServersSub;
+use crate::style::clean;
 use crate::{connect, target::ConnectTargetArgs};
-
-/// One line summarizing a feature set for the human status view:
-/// only the REQUESTED (Some) knobs appear — `None` is "no
-/// preference" and never reports as active (T-20's rule).
-fn features_summary(features: &AgentFeatures) -> String {
-    let mut parts = Vec::new();
-    if let Some(level) = features.netshield_level {
-        parts.push(format!("netshield={level}"));
-    }
-    if let Some(split_tcp) = features.split_tcp {
-        parts.push(format!("accelerator={split_tcp}"));
-    }
-    if let Some(random_nat) = features.random_nat {
-        parts.push(format!("moderate-nat={random_nat}"));
-    }
-    if let Some(port_forwarding) = features.port_forwarding {
-        parts.push(format!("port-forwarding={port_forwarding}"));
-    }
-    if let Some(soft_jail) = features.soft_jail {
-        parts.push(format!("safe-mode={soft_jail}"));
-    }
-    if let Some(circumvention) = features.circumvention_routing {
-        parts.push(format!("circumvention={circumvention}"));
-    }
-    if parts.is_empty() {
-        "no preferences".to_owned()
-    } else {
-        parts.join(" ")
-    }
-}
 
 /// Every top-level command from PRD 9.1. Commands that are not available
 /// yet are declared anyway and refuse with "not available yet", so the
@@ -161,10 +130,28 @@ pub enum Command {
     Disconnect,
     /// Reconnect with the last target (not available yet).
     Reconnect,
-    /// Show connection status.
-    Status,
-    /// Show the cached server catalog, or refresh it.
+    /// Show connection status; `--watch` streams it (NDJSON with
+    /// `--output json`, `---`-separated documents with `--output yaml`).
+    Status {
+        /// Stream the status and every daemon event until interrupted.
+        #[arg(long)]
+        watch: bool,
+        /// With `--watch`: stop after this many seconds.
+        #[arg(long, requires = "watch", value_parser = clap::value_parser!(u64).range(1..))]
+        timeout: Option<u64>,
+    },
+    /// List servers by country and city with load, features and locks;
+    /// `--fastest` prints only the server `select fastest` would pick;
+    /// `refresh` refreshes the cached catalog.
     Servers {
+        #[command(flatten)]
+        filter: ServerFilterArgs,
+        /// Print only the server core would pick as fastest under the
+        /// filters, without connecting; with no pick, fails with the error
+        /// selection refuses with (NO_ELIGIBLE_SERVER, exit 5, when nothing
+        /// matches).
+        #[arg(long)]
+        fastest: bool,
         #[command(subcommand)]
         sub: Option<ServersSub>,
     },
@@ -304,14 +291,6 @@ pub enum CredentialsSub {
     ForgetPassword,
 }
 
-/// `veilport servers` subcommands (PRD 9.4 manual refresh examples).
-#[derive(Debug, Subcommand)]
-pub enum ServersSub {
-    /// Force a catalog refresh. An early refresh is warned and needs a
-    /// confirmation: `--yes`, or an interactive answer on a terminal.
-    Refresh,
-}
-
 /// `veilport group` subcommands (PRD §7.3B examples).
 #[derive(Debug, Subcommand)]
 pub enum GroupSub {
@@ -421,7 +400,14 @@ type RunResult = Result<(), CliError>;
 /// from in here, so the dispatch stays unit-testable.
 pub(crate) fn run(command: &Command, socket: Option<&Path>, ctx: &Ctx) -> RunResult {
     match command {
-        Command::Status => status(socket, ctx),
+        Command::Status {
+            watch: false,
+            timeout: _,
+        } => crate::status::run(socket, ctx),
+        Command::Status {
+            watch: true,
+            timeout,
+        } => crate::watch::run(socket, *timeout, ctx),
         Command::Daemon { sub } => daemon(sub, socket, ctx),
         Command::Port { sub } => match sub {
             None | Some(PortSub::Show) => crate::port::show(socket, ctx),
@@ -549,7 +535,11 @@ pub(crate) fn run(command: &Command, socket: Option<&Path>, ctx: &Ctx) -> RunRes
         // The account/servers surface (Codex PR#4 round 2, P1: the SDK
         // methods existed but no first-party client dispatched to them —
         // `planned()` caught these commands first).
-        Command::Servers { sub } => servers_command(socket, sub, ctx),
+        Command::Servers {
+            filter,
+            fastest,
+            sub,
+        } => crate::servers::run(socket, filter, *fastest, sub.as_ref(), ctx),
         Command::Account => account_command(socket, ctx),
         // The selection/groups surface: dispatched to the client
         // machinery, never the planned-refusal catch-all.
@@ -630,7 +620,7 @@ fn invalid_params(message: impl Into<String>) -> CliError {
 
 /// One line from real stdin (the login/confirmation input seam; tests
 /// inject their own reader). EOF reads as an empty line.
-fn read_stdin_line() -> io::Result<String> {
+pub(crate) fn read_stdin_line() -> io::Result<String> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
@@ -643,173 +633,6 @@ fn planned_refusal(command: &Command) -> RunResult {
         format!("`{}` is not available yet", command_name(command)),
     ))
     .into())
-}
-
-/// `veilport servers [refresh]` — the cached catalog, and the manual
-/// refresh with its warned and confirmed ceremony (FR-11/FR-13I,
-/// FR-127Q).
-fn servers_command(socket: Option<&Path>, sub: &Option<ServersSub>, ctx: &Ctx) -> RunResult {
-    use veilport_frontend_api::ConfirmationRequirement;
-    let mut client = connect(socket)?;
-    match sub {
-        None => {
-            let snapshot = client.servers_list()?;
-            let document = servers_document(&snapshot);
-            output::emit(
-                ctx.format,
-                &mut io::stdout().lock(),
-                &document,
-                render_servers_text,
-            )?;
-            Ok(())
-        }
-        Some(ServersSub::Refresh) => match client.servers_refresh(None) {
-            Ok(report) => refresh_report_result(&report, ctx),
-            Err(ClientError::Rpc(rpc)) if rpc.code == RpcErrorCode::ConfirmationRequired => {
-                let Some(requirement) = ConfirmationRequirement::from_error(&rpc) else {
-                    return Err(ClientError::Rpc(rpc).into());
-                };
-                // FR-127Q: the warning is printed whatever answers the
-                // confirmation, `--yes` included.
-                ctx.warn(&requirement.warning);
-                writeln!(
-                    io::stderr().lock(),
-                    "  catalog age: {}s; next eligible at unix {}",
-                    requirement.catalog_age_seconds,
-                    requirement.next_eligible_unix,
-                )?;
-                confirm_early_refresh(
-                    &ctx.interaction,
-                    rpc,
-                    &mut io::stderr().lock(),
-                    &mut read_stdin_line,
-                )?;
-                let report = client.servers_refresh(Some(&requirement.confirmation_token))?;
-                refresh_report_result(&report, ctx)
-            }
-            Err(other) => Err(other.into()),
-        },
-    }
-}
-
-/// The message of a declined early-refresh confirmation.
-const REFRESH_DECLINED: &str = "the early catalog refresh was declined";
-
-/// Asks the early-refresh confirmation of `rpc` (a `CONFIRMATION_REQUIRED`
-/// error). A declined confirmation is that error, exit 1, with the
-/// warning and timing in its details (the token is redacted from the
-/// document), so neither the empty stdout nor the exit code reads as a
-/// refresh.
-fn confirm_early_refresh(
-    interaction: &output::Interaction,
-    mut rpc: RpcError,
-    err: &mut dyn Write,
-    read: &mut dyn FnMut() -> io::Result<String>,
-) -> Result<(), CliError> {
-    if interaction.confirm("Refresh now?", err, read)? {
-        return Ok(());
-    }
-    rpc.message = REFRESH_DECLINED.to_owned();
-    Err(ClientError::Rpc(rpc).into())
-}
-
-/// The `servers` summary of the cached catalog.
-fn servers_document(snapshot: &veilport_client::ServersSnapshot) -> ServersDocument {
-    let logical_servers = snapshot
-        .body
-        .as_deref()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-        .and_then(|document| {
-            document
-                .get("LogicalServers")
-                .and_then(|v| v.as_array())
-                .map(Vec::len)
-        })
-        .unwrap_or(0);
-    ServersDocument {
-        logical_servers,
-        etag: snapshot.etag.clone(),
-        fetched_unix: snapshot.fetched_unix,
-    }
-}
-
-pub(crate) fn render_servers_text(w: &mut dyn Write, document: &ServersDocument) -> io::Result<()> {
-    writeln!(
-        w,
-        "Servers:            {} (cached catalog)",
-        document.logical_servers
-    )?;
-    writeln!(
-        w,
-        "ETag:               {}",
-        document.etag.as_deref().unwrap_or("—")
-    )?;
-    writeln!(
-        w,
-        "Fetched (unix):     {}",
-        document
-            .fetched_unix
-            .map_or("—".to_owned(), |t| t.to_string())
-    )
-}
-
-/// Renders the report; an unsuccessful refresh (rate-limited or
-/// failed) renders AND returns a typed error — scripts must distinguish
-/// a refreshed catalog from an unsuccessful attempt by exit code
-/// (Codex PR#4 round 3).
-fn refresh_report_result(report: &ServersRefreshReport, ctx: &Ctx) -> RunResult {
-    output::emit(
-        ctx.format,
-        &mut io::stdout().lock(),
-        report,
-        render_refresh_report_text,
-    )?;
-    refresh_outcome(report)
-}
-
-/// The exit contract of a refresh report.
-fn refresh_outcome(report: &ServersRefreshReport) -> RunResult {
-    match &report.outcome {
-        ServersRefreshOutcome::Changed { .. } | ServersRefreshOutcome::NotModified => Ok(()),
-        ServersRefreshOutcome::RateLimited { .. } => Err(ClientError::Rpc(RpcError::new(
-            RpcErrorCode::RateLimited,
-            "the upstream rate-limited the refresh; the suppression deadline governs the \
-             next attempt",
-        ))
-        .into()),
-        ServersRefreshOutcome::Failed { reason } => Err(ClientError::Rpc(RpcError::new(
-            RpcErrorCode::Internal,
-            format!("the refresh failed: {reason}"),
-        ))
-        .into()),
-    }
-}
-
-pub(crate) fn render_refresh_report_text(
-    w: &mut dyn Write,
-    report: &ServersRefreshReport,
-) -> io::Result<()> {
-    match &report.outcome {
-        ServersRefreshOutcome::Changed { etag } => writeln!(
-            w,
-            "Refreshed:          new revision ({})",
-            etag.as_deref().unwrap_or("no etag")
-        )?,
-        ServersRefreshOutcome::NotModified => {
-            writeln!(w, "Refreshed:          catalog unchanged (304)")?
-        }
-        ServersRefreshOutcome::RateLimited {
-            retry_after_seconds,
-        } => writeln!(
-            w,
-            "Refreshed:          rate-limited (Retry-After {:?}); suppressed until unix {:?}",
-            retry_after_seconds, report.suppression_until_unix
-        )?,
-        ServersRefreshOutcome::Failed { reason } => {
-            writeln!(w, "Refreshed:          FAILED — {reason}")?
-        }
-    }
-    writeln!(w, "Next eligible:      {}", report.next_eligible_unix)
 }
 
 /// `veilport account` — the FR-7H snapshot, human-rendered or
@@ -1010,12 +833,15 @@ pub(crate) fn render_selection_text(w: &mut dyn Write, result: &SelectionResult)
     writeln!(
         w,
         "Selected:           {} ({}, tier {})",
-        result.winner.name, result.winner.exit_country, result.winner.tier
+        clean(&result.winner.name),
+        clean(&result.winner.exit_country),
+        result.winner.tier
     )?;
     writeln!(
         w,
         "Policy:             {} ({})",
-        result.selector.policy, result.winner.signals.provenance
+        clean(&result.selector.policy),
+        clean(&result.winner.signals.provenance)
     )?;
     match (
         result.winner.signals.proton_score,
@@ -1038,14 +864,16 @@ pub(crate) fn render_selection_text(w: &mut dyn Write, result: &SelectionResult)
         writeln!(
             w,
             "Group:              {} ({}, {})",
-            group.group_id, group.origin, group.policy_provenance
+            clean(&group.group_id),
+            clean(&group.origin),
+            clean(&group.policy_provenance)
         )?;
     }
     if let Some(physical) = &result.physical_country {
         writeln!(
             w,
             "Physical country:   {} ({})",
-            physical.country,
+            clean(&physical.country),
             match physical.source {
                 PhysicalCountrySource::ExplicitRequest => "explicit request",
                 PhysicalCountrySource::Config => "config",
@@ -1057,7 +885,7 @@ pub(crate) fn render_selection_text(w: &mut dyn Write, result: &SelectionResult)
         .hard_filters
         .stages
         .iter()
-        .map(|stage| format!("{} {}", stage.eliminated, stage.stage))
+        .map(|stage| format!("{} {}", stage.eliminated, clean(&stage.stage)))
         .collect::<Vec<_>>()
         .join(", ");
     writeln!(
@@ -1075,14 +903,14 @@ pub(crate) fn render_selection_text(w: &mut dyn Write, result: &SelectionResult)
         writeln!(
             w,
             "Features:           [{}]",
-            result.requested_features.join(", ")
+            clean(&result.requested_features.join(", "))
         )?;
     }
     if !result.feature_difference.is_empty() {
         writeln!(
             w,
             "Feature difference: {}",
-            result.feature_difference.join(", ")
+            clean(&result.feature_difference.join(", "))
         )?;
     }
     Ok(())
@@ -1143,69 +971,73 @@ pub(crate) fn render_group_list_text(
         w,
         "Groups:             {} built-in (registry {}, taxonomy {})",
         catalog.groups.len(),
-        catalog.catalog_revision,
-        catalog.taxonomy_revision
+        clean(&catalog.catalog_revision),
+        clean(&catalog.taxonomy_revision)
     )?;
     if let Some(wanted) = origin {
         writeln!(
             w,
             "Origin filter:      {}",
-            veilport_client::legacy::canonical_group_origin(wanted)
+            clean(veilport_client::legacy::canonical_group_origin(wanted))
         )?;
     }
     for group in &filtered.groups {
         writeln!(
             w,
             "  {:<38} {:<12} {:<28} {}",
-            group.id,
-            group.origin,
-            group.ranking_policy,
+            clean(&group.id),
+            clean(&group.origin),
+            clean(&group.ranking_policy),
             availability_line(&group.availability)
         )?;
     }
     Ok(())
 }
 
+/// One group's definition. Every daemon string goes through [`clean`].
 pub(crate) fn render_group_details_text(
     w: &mut dyn Write,
     details: &GroupDetails,
 ) -> io::Result<()> {
-    writeln!(w, "Group:              {}", details.summary.id)?;
-    writeln!(w, "Label:              {}", details.summary.label)?;
+    writeln!(w, "Group:              {}", clean(&details.summary.id))?;
+    writeln!(w, "Label:              {}", clean(&details.summary.label))?;
     writeln!(
         w,
         "Origin:             {} (defined by {})",
-        details.summary.origin, details.summary.definition_source
+        clean(&details.summary.origin),
+        clean(&details.summary.definition_source)
     )?;
     writeln!(
         w,
         "Policy:             {}{}",
-        details.summary.ranking_policy,
+        clean(&details.summary.ranking_policy),
         if details.summary.allowed_ranking_overrides.is_empty() {
             String::new()
         } else {
             format!(
                 " (overrides: {})",
-                details.summary.allowed_ranking_overrides.join(", ")
+                clean(&details.summary.allowed_ranking_overrides.join(", "))
             )
         }
     )?;
     writeln!(
         w,
         "Target:             {}{}",
-        details.target,
+        clean(&details.target),
         details
             .target_detail
             .as_ref()
-            .map_or_else(String::new, |detail| format!(" {detail}"))
+            .map_or_else(String::new, |detail| format!(" {}", clean(detail)))
     )?;
     if let Some(protocol) = &details.protocol_override {
-        writeln!(w, "Protocol override:  {protocol}")?;
+        writeln!(w, "Protocol override:  {}", clean(protocol))?;
     }
     for [key, value] in &details.connection_overrides {
         writeln!(
             w,
-            "Override:           {key} = {value} (composed at connect time)"
+            "Override:           {} = {} (composed at connect time)",
+            clean(key),
+            clean(value)
         )?;
     }
     writeln!(
@@ -1213,7 +1045,11 @@ pub(crate) fn render_group_details_text(
         "Availability:       {}",
         availability_line(&details.summary.availability)
     )?;
-    writeln!(w, "Sources:            {}", details.sources.join(", "))
+    writeln!(
+        w,
+        "Sources:            {}",
+        clean(&details.sources.join(", "))
+    )
 }
 
 /// The availability rendering the list and show surfaces share
@@ -1221,7 +1057,7 @@ pub(crate) fn render_group_details_text(
 fn availability_line(availability: &veilport_frontend_api::GroupAvailability) -> String {
     match (&availability.available, &availability.reason) {
         (true, _) => "available".to_owned(),
-        (false, Some(reason)) => format!("unavailable ({reason})"),
+        (false, Some(reason)) => format!("unavailable ({})", clean(reason)),
         (false, None) => "unavailable".to_owned(),
     }
 }
@@ -1320,112 +1156,9 @@ fn login_with_inputs(
         ctx.format,
         &mut io::stdout().lock(),
         &LoginDocument { user_id },
-        |w, document| writeln!(w, "Signed in as {}.", document.user_id),
+        |w, document| writeln!(w, "Signed in as {}.", clean(&document.user_id)),
     )?;
     Ok(())
-}
-
-/// PRD 9.8 exit code 0 path for `status`.
-fn status(socket: Option<&Path>, ctx: &Ctx) -> RunResult {
-    let mut client = connect(socket)?;
-    let state = client.state()?;
-    let document = StatusDocument::from(&state);
-    output::emit(
-        ctx.format,
-        &mut io::stdout().lock(),
-        &document,
-        |w, document| render_status_text(w, document, ctx.color),
-    )?;
-    // SEC-13 (the sec gate's P3): every surface that shows the port warns
-    // of the inbound exposure on stderr, in every format (FR-127Q).
-    crate::port::warn_exposure(
-        &mut io::stderr().lock(),
-        document
-            .forwarded_port
-            .as_ref()
-            .and_then(|lease| lease.port),
-    )?;
-    Ok(())
-}
-
-/// The state word's colour.
-fn state_style(state: VpnState) -> Style {
-    match state {
-        VpnState::Connected => Style::Green,
-        VpnState::Connecting | VpnState::Disconnecting => Style::Yellow,
-        VpnState::Disconnected => Style::Red,
-    }
-}
-
-pub(crate) fn render_status_text(
-    w: &mut dyn Write,
-    document: &StatusDocument,
-    color: bool,
-) -> io::Result<()> {
-    writeln!(
-        w,
-        "State:                {}",
-        paint(
-            &document.state.to_string(),
-            state_style(document.state),
-            color
-        )
-    )?;
-    writeln!(
-        w,
-        "Network integration:  {}",
-        document.network_integration.as_str()
-    )?;
-    if let Some(owner) = document.active_owner_uid {
-        writeln!(w, "Connection owner UID: {owner}")?;
-    }
-    match &document.agent_wait {
-        Some(AgentWaitState::SoftJailed) => {
-            writeln!(w, "Account hold:         soft jail (features restricted)")?;
-        }
-        Some(AgentWaitState::HardJailed { jails }) => {
-            for jail in jails {
-                writeln!(
-                    w,
-                    "Account hold:         {} (code {}): {}",
-                    jail.reason, jail.code, jail.message
-                )?;
-            }
-        }
-        None => {}
-    }
-    if let Some(features) = &document.features {
-        writeln!(
-            w,
-            "Features (requested): {}",
-            features_summary(&features.requested)
-        )?;
-        match &features.applied {
-            Some(applied) => {
-                writeln!(w, "Features (applied):   {}", features_summary(applied))?;
-            }
-            None => writeln!(w, "Features (applied):   negotiating…")?,
-        }
-        if !features.refused.is_empty() {
-            let refused: Vec<String> = features
-                .refused
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect();
-            writeln!(w, "Features (refused):   {}", refused.join(", "))?;
-        }
-    }
-    if let Some(lease) = &document.forwarded_port {
-        match lease.port {
-            Some(port) => writeln!(w, "Forwarded port:       {port}")?,
-            None => writeln!(w, "Forwarded port:       requesting…")?,
-        }
-    }
-    writeln!(
-        w,
-        "Daemon:               {} (protocol {})",
-        document.daemon_version, document.protocol_version
-    )
 }
 
 fn daemon(sub: &DaemonSub, socket: Option<&Path>, ctx: &Ctx) -> RunResult {
@@ -1462,7 +1195,9 @@ pub(crate) fn render_daemon_status_text(
     writeln!(
         w,
         "daemon {} is alive (protocol {}, state {})",
-        document.daemon_version, document.protocol_version, document.state
+        clean(&document.daemon_version),
+        document.protocol_version,
+        document.state
     )
 }
 
@@ -1591,8 +1326,18 @@ fn planned_message(command: &Command) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::servers::{REFRESH_DECLINED, confirm_early_refresh};
     use veilport_frontend_api::DaemonState;
-    use veilport_frontend_api::cli::{CliErrorCode, OutputFormat};
+    use veilport_frontend_api::cli::{CliErrorCode, OutputFormat, StatusDocument};
+
+    /// Bare `veilport servers` (list mode, no filter).
+    fn bare_servers() -> Command {
+        Command::Servers {
+            filter: ServerFilterArgs::default(),
+            fastest: false,
+            sub: None,
+        }
+    }
 
     /// The json status document, as `status --output json` prints it.
     fn status_json(state: &DaemonState) -> String {
@@ -2097,8 +1842,10 @@ mod tests {
         for command in [
             Command::Logout,
             Command::Account,
-            Command::Servers { sub: None },
+            bare_servers(),
             Command::Servers {
+                filter: ServerFilterArgs::default(),
+                fastest: false,
                 sub: Some(ServersSub::Refresh),
             },
             Command::Credentials { sub: None },
@@ -2486,6 +2233,8 @@ mod tests {
             ctx.interaction.yes = yes;
             let err = run(
                 &Command::Servers {
+                    filter: ServerFilterArgs::default(),
+                    fastest: false,
                     sub: Some(ServersSub::Refresh),
                 },
                 None,
@@ -2496,8 +2245,7 @@ mod tests {
             assert!(!err.to_string().contains("planned"), "dispatched: {err}");
         }
 
-        let err = run(&Command::Servers { sub: None }, None, &Ctx::plain())
-            .expect_err("no daemon is listening");
+        let err = run(&bare_servers(), None, &Ctx::plain()).expect_err("no daemon is listening");
         assert!(!err.to_string().contains("planned"), "dispatched: {err}");
     }
 
@@ -2531,7 +2279,7 @@ mod tests {
                 | Command::ChangeServer
                 | Command::Disconnect
                 | Command::Reconnect
-                | Command::Status
+                | Command::Status { .. }
                 | Command::Servers { .. }
                 | Command::Group { .. }
                 | Command::Select { .. }
@@ -2585,8 +2333,21 @@ mod tests {
             ("change-server", Command::ChangeServer),
             ("disconnect", Command::Disconnect),
             ("reconnect", Command::Reconnect),
-            ("status", Command::Status),
-            ("servers", Command::Servers { sub: None }),
+            (
+                "status",
+                Command::Status {
+                    watch: false,
+                    timeout: None,
+                },
+            ),
+            (
+                "status --watch",
+                Command::Status {
+                    watch: true,
+                    timeout: Some(1),
+                },
+            ),
+            ("servers", bare_servers()),
             ("group list (bare)", Command::Group { sub: None }),
             (
                 "group list",

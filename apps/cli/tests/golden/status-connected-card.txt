@@ -1,0 +1,13 @@
+Protected
+Server:               CH-UK#1 — London, GB
+Route:                via CH (Secure Core)
+Protocol:             wireguard-udp, port 51820
+Entry IP:             185.159.157.10
+Exit IP:              185.159.157.20, 185.159.157.21
+Connected for:        1h 02m 03s
+Traffic:              rx 1.2 MiB, tx 340.0 KiB
+Kill switch:          on (engaged)
+State:                connected
+Network integration:  auto
+Connection owner UID: 1000
+Daemon:               0.1.0 (protocol 7)

@@ -1,0 +1,81 @@
+{
+  "filter": {},
+  "revision": {
+    "fetched_unix": 1796553600
+  },
+  "entitlement_known": false,
+  "total": 2,
+  "fastest": {
+    "id": "id-UK#42",
+    "name": "UK#42",
+    "entry_country": "GB",
+    "exit_country": "GB",
+    "city": "London",
+    "tier": 2,
+    "signals": {
+      "provenance": "catalog-only",
+      "proton_score": 1.23,
+      "load": 12
+    }
+  },
+  "countries": [
+    {
+      "code": "GB",
+      "server_count": 2,
+      "min_load": 12,
+      "all_locked": false,
+      "cities": [
+        {
+          "name": "London",
+          "server_count": 1,
+          "min_load": 12,
+          "servers": [
+            {
+              "id": "id-UK#42",
+              "name": "UK#42",
+              "entry_country": "GB",
+              "exit_country": "GB",
+              "city": "London",
+              "load": 12,
+              "tier": 2,
+              "features": {
+                "secure_core": false,
+                "tor": false,
+                "p2p": false,
+                "streaming": false,
+                "ipv6": false,
+                "restricted": false
+              },
+              "status": "online"
+            }
+          ]
+        },
+        {
+          "name": "Manchester",
+          "server_count": 1,
+          "min_load": 40,
+          "servers": [
+            {
+              "id": "id-UK#44",
+              "name": "UK#44",
+              "entry_country": "GB",
+              "exit_country": "GB",
+              "city": "Manchester",
+              "load": 40,
+              "tier": 2,
+              "features": {
+                "secure_core": false,
+                "tor": false,
+                "p2p": false,
+                "streaming": false,
+                "ipv6": false,
+                "restricted": false
+              },
+              "status": "online"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

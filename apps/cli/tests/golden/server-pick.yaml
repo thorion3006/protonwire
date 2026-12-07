@@ -1,0 +1,20 @@
+server:
+  id: id-CH-UK#1
+  name: CH-UK#1
+  entry_country: CH
+  exit_country: GB
+  city: London
+  tier: 2
+  signals:
+    provenance: catalog-only
+    proton_score: 1.23
+    load: 12
+    latency_ms: 42
+filter:
+  country: GB
+  features:
+  - secure-core
+revision:
+  etag: '"etag-1"'
+  fetched_unix: 1796553600
+entitlement_known: true

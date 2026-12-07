@@ -1,24 +1,28 @@
 //! `veilport` — the CLI (PRD 9.1, FR-127E).
 //!
-//! Implemented surfaces: `status`, `--version`, the `daemon status`/`stop`
-//! lifecycle (`daemon start` defers to the systemd unit), the login family
-//! (`login`/`logout`), `account`, `servers` with paced refresh,
-//! `credentials status`, the selection plane (`select <target>`,
-//! `group [list|show]`, `connect <target> --dry-run`), `connect`,
-//! `disconnect`, `features set`, `port`, and `completions`. Every other
-//! command in the tree is present and refuses with "not available yet", so
-//! the command grammar is stable.
+//! Implemented surfaces: `status` and the `status --watch` stream
+//! ([`watch`]), `--version`, the `daemon status`/`stop` lifecycle
+//! (`daemon start` defers to the systemd unit), the login family
+//! (`login`/`logout`), `account`, `servers` with its filters, `--fastest`
+//! and paced refresh ([`servers`]), `credentials status`, the selection
+//! plane (`select <target>`, `group [list|show]`, `connect <target>
+//! --dry-run`), `connect`, `disconnect`, `features set`, `port`, and
+//! `completions`. Every other command in the tree is present and refuses
+//! with "not available yet", so the command grammar is stable.
 //!
 //! The automation contract (FR-127O to FR-127S) lives in [`output`]: the
 //! global `--output text|json|yaml` (with `--json` as an alias), structured
 //! error documents on stderr, `--no-input` and `--yes`, and TTY-only colour
-//! that honours `NO_COLOR`.
+//! that honours `NO_COLOR` ([`style`], over the shared design tokens).
 
 mod commands;
 mod output;
 mod port;
+mod servers;
+mod status;
 mod style;
 mod target;
+mod watch;
 
 #[cfg(test)]
 mod golden_tests;
@@ -116,11 +120,10 @@ fn main() {
         Ok(cli) => cli,
         Err(error) => exit_on_parse_error(error, &args),
     };
-    let no_color = std::env::var_os("NO_COLOR");
     let ctx = Ctx {
         format: cli.format(),
-        color: style::color_enabled(std::io::stdout().is_terminal(), no_color.as_deref()),
-        color_err: style::color_enabled(std::io::stderr().is_terminal(), no_color.as_deref()),
+        out: style::TermStyle::detect(std::io::stdout().is_terminal()),
+        err: style::TermStyle::detect(std::io::stderr().is_terminal()),
         interaction: Interaction {
             no_input: cli.no_input,
             yes: cli.yes,
@@ -131,12 +134,8 @@ fn main() {
         Ok(()) => 0,
         Err(error) => {
             let _ = std::io::stdout().flush();
-            let _ = output::report_error(
-                ctx.format,
-                ctx.color_err,
-                &error,
-                &mut std::io::stderr().lock(),
-            );
+            let _ =
+                output::report_error(ctx.format, ctx.err, &error, &mut std::io::stderr().lock());
             error.exit_code()
         }
     };
@@ -158,7 +157,12 @@ fn exit_on_parse_error(error: clap::Error, args: &[OsString]) -> ! {
     match requested_format(args) {
         Some(format) => {
             let usage = CliError::Usage(usage_message(&error, args));
-            let _ = output::report_error(format, false, &usage, &mut std::io::stderr().lock());
+            let _ = output::report_error(
+                format,
+                style::TermStyle::plain(),
+                &usage,
+                &mut std::io::stderr().lock(),
+            );
             std::process::exit(i32::from(usage.exit_code()));
         }
         None => error.exit(),
@@ -532,6 +536,7 @@ mod parse_tests {
         match cli.command {
             Command::Servers {
                 sub: Some(commands::ServersSub::Refresh),
+                ..
             } => {}
             other => panic!("expected Servers refresh, got {other:?}"),
         }
@@ -542,6 +547,7 @@ mod parse_tests {
         match cli.command {
             Command::Servers {
                 sub: Some(commands::ServersSub::Refresh),
+                ..
             } => {}
             other => panic!("expected Servers refresh, got {other:?}"),
         }
@@ -552,7 +558,11 @@ mod parse_tests {
     fn bare_servers_still_parses() {
         let cli = Cli::try_parse_from(["veilport", "servers"]).expect("bare `servers` must parse");
         match cli.command {
-            Command::Servers { sub: None } => {}
+            Command::Servers {
+                sub: None,
+                fastest: false,
+                ..
+            } => {}
             other => panic!("expected bare Servers, got {other:?}"),
         }
     }
