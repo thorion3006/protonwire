@@ -2221,10 +2221,18 @@ impl SelectionEngine {
     }
 
     /// FR-127RA's `--fastest`: the server [`Self::resolve`] picks under
-    /// the listing's filters — the target is the city when one is given
-    /// (other countries with a same-named city excluded, so the pick is
-    /// exact), else the country, else fastest; the features are
-    /// required and the load cap rides along.
+    /// the listing's filters.
+    /// - A Secure Core filter selects from the Secure Core fleet (the
+    ///   routed target, exit pinned to the country filter): the
+    ///   location targets rank the Standard fleet only.
+    /// - Otherwise the target is the city when one is given (other
+    ///   countries with a same-named city excluded), else the country,
+    ///   else fastest.
+    /// - The features are required and the load cap rides along.
+    /// - The pick must be one of the listing's own rows: a winner the
+    ///   listing would not show (a city filter the target cannot
+    ///   express, for instance) refuses `NoEligibleServer` instead of
+    ///   recommending a server outside the results.
     fn fastest_under(
         &self,
         filter: &veilport_frontend_api::ServerFilter,
@@ -2235,7 +2243,12 @@ impl SelectionEngine {
             max_load: filter.max_load,
             ..SelectionModifiers::default()
         };
+        let secure_core = filter.features.contains(&SelectionFeature::SecureCore);
         let target = match (filter.country.as_deref(), filter.city.as_deref()) {
+            (country, _) if secure_core => ConnectTarget::SecureCore {
+                entry_country: None,
+                exit_country: country.map(str::to_owned),
+            },
             (country, Some(city)) => {
                 if let Some(country) = country
                     && let Some(document) = document
@@ -2244,7 +2257,7 @@ impl SelectionEngine {
                         .logical_servers
                         .iter()
                         .filter(|logical| {
-                            logical.city.as_deref() == Some(city)
+                            city_matches(logical.city.as_deref(), city)
                                 && logical.exit_country != country
                                 && veilport_core::selection::validate_country(&logical.exit_country)
                                     .is_ok()
@@ -2263,8 +2276,26 @@ impl SelectionEngine {
             },
             (None, None) => ConnectTarget::Fastest,
         };
-        self.resolve(&target, &modifiers)
-            .map(|result| result.winner.clone())
+        let winner = self.resolve(&target, &modifiers)?.winner.clone();
+        if let Some(document) = document {
+            let pf_capable = Self::port_forwarding_capable(document);
+            let listed = document.logical_servers.iter().any(|logical| {
+                logical.id == winner.id
+                    && !logical.is_gateway()
+                    && listing_matches(filter, logical, &pf_capable)
+            });
+            if !listed {
+                return Err(RpcError::new(
+                    RpcErrorCode::NoEligibleServer,
+                    format!(
+                        "the fastest pick `{}` is not among the listed servers, so no \
+                         fastest server is offered for these filters",
+                        winner.name
+                    ),
+                ));
+            }
+        }
+        Ok(winner)
     }
 
     /// One group's FR-23S availability: resolve + hard-filter over the
@@ -2485,6 +2516,13 @@ fn server_status(
     }
 }
 
+/// The city comparison the listing shares with selection's city
+/// target: ASCII case-insensitive, so the rows and the fastest pick
+/// agree on what a city filter means.
+fn city_matches(logical_city: Option<&str>, wanted: &str) -> bool {
+    logical_city.is_some_and(|city| city.eq_ignore_ascii_case(wanted))
+}
+
 /// Whether a logical server passes the listing's filters. Feature
 /// tokens evaluate like selection's required-features stage: the
 /// catalog bits, Secure Core by the routed shape or the bit, and port
@@ -2509,7 +2547,7 @@ fn listing_matches(
     if filter
         .city
         .as_deref()
-        .is_some_and(|city| logical.city.as_deref() != Some(city))
+        .is_some_and(|city| !city_matches(logical.city.as_deref(), city))
     {
         return false;
     }
@@ -7587,6 +7625,65 @@ pub(crate) mod tests {
         assert_eq!(
             page.fastest_refusal.as_ref().map(|refusal| refusal.code),
             Some(select.code)
+        );
+    }
+
+    /// A Secure Core filter picks from the Secure Core fleet (the
+    /// location targets rank only the Standard fleet), and the pick is
+    /// the routed `select` winner.
+    #[test]
+    fn a_secure_core_filter_picks_from_the_secure_core_fleet() {
+        use veilport_frontend_api::ServerFilter;
+        let engine = default_engine();
+        engine
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::paid()));
+        let filter = ServerFilter {
+            features: vec![SelectionFeature::SecureCore],
+            ..ServerFilter::default()
+        };
+        let page = engine.catalog_page(&filter, 0, None, true).unwrap();
+        assert_eq!(names(&page), ["CH-SE#1"]);
+        assert_eq!(page.fastest_refusal, None);
+        assert_eq!(
+            page.fastest.as_ref().map(|pick| pick.name.as_str()),
+            Some("CH-SE#1")
+        );
+    }
+
+    /// The listing matches a city as the city target does (ASCII case
+    /// folded), and a pick the listing would not show refuses instead
+    /// of naming a server outside the results.
+    #[test]
+    fn the_fastest_pick_stays_inside_the_listed_rows() {
+        use veilport_frontend_api::ServerFilter;
+        let engine = default_engine();
+        engine
+            .entitlement()
+            .install(Arc::new(FakeEntitlements::paid()));
+        let folded = ServerFilter {
+            country: Some("GB".into()),
+            city: Some("city".into()),
+            ..ServerFilter::default()
+        };
+        let page = engine.catalog_page(&folded, 0, None, true).unwrap();
+        assert_eq!(names(&page), ["GB-P2P", "GB#1", "GB#2"]);
+        let pick = page.fastest.as_ref().expect("a GB server is picked");
+        assert!(names(&page).contains(&pick.name.as_str()));
+
+        // The routed Secure Core target cannot express a city: its
+        // winner is not a listed row, so no pick is offered.
+        let unexpressible = ServerFilter {
+            city: Some("Atlantis".into()),
+            features: vec![SelectionFeature::SecureCore],
+            ..ServerFilter::default()
+        };
+        let page = engine.catalog_page(&unexpressible, 0, None, true).unwrap();
+        assert!(page.rows.is_empty());
+        assert!(page.fastest.is_none());
+        assert_eq!(
+            page.fastest_refusal.as_ref().map(|refusal| refusal.code),
+            Some(RpcErrorCode::NoEligibleServer)
         );
     }
 }
