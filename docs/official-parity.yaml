@@ -14,10 +14,22 @@ baseline:
 client_contract:
   architecture_as_of: "2026-08-14"
   required_v1_clients: [cli, tui, gui]
+  # Target toolkits per the ADR-0001 amendment of 2026-12-06. The shipped
+  # TUI and GUI still run on the outgoing toolkits until slices 6-9 replace
+  # them; `transition` records that so the contract stays truthful.
   implementations:
     cli: clap
-    tui: ratatui
-    gui: tauri
+    tui: iocraft
+    gui: iced
+  transition:
+    decided_at: "2026-12-06"
+    current:
+      tui: ratatui
+      gui: tauri
+    target:
+      tui: iocraft
+      gui: iced
+    outgoing_removed_by: {tui: slice-6, gui: slice-9}
   rule: >-
     Every required interactive core capability must be exposed through CLI,
     TUI, and GUI using the shared client SDK. Automation-only formatting and
@@ -119,6 +131,9 @@ sources:
   gateway: https://protonvpn.com/support/add-gateway-organization/
   streamlined_server_lists: https://protonvpn.com/support/streamlined-server-lists
   un_m49: https://unstats.un.org/unsd/methodology/m49/
+  iocraft: https://github.com/ccbrown/iocraft
+  iced: https://iced.rs/
+  # Outgoing toolkits, until slice 9.
   ratatui: https://ratatui.rs/
   tauri: https://tauri.app/
   veilport_prd: docs/PRD-veilport.md
@@ -350,7 +365,7 @@ capabilities:
     area: connection-groups
     status: required
     behavior: >-
-      CLI, Ratatui TUI, and Tauri GUI expose the same group IDs, provenance,
+      CLI, TUI, and GUI expose the same group IDs, provenance,
       availability, detail, connect, pin, and copy-to-profile operations.
     owner: veilport-client
     entitlement: veilport-added
@@ -700,23 +715,56 @@ capabilities:
     sources: [linux_cli, veilport_adr, veilport_prd]
     tests: [T-24, IT-21, E2E-20]
 
-  - id: clients.ratatui-tui
+  # Renamed from clients.ratatui-tui on 2026-12-06 (ADR-0001 toolkit
+  # amendment). Still `required`: the iocraft TUI is planned (slice 6);
+  # the shipped TUI runs on Ratatui until slice 6 removes it.
+  - id: clients.iocraft-tui
     area: clients
     status: required
-    behavior: First-class keyboard-driven Ratatui client with complete applicable core capability coverage and safe terminal lifecycle.
+    behavior: >-
+      First-class keyboard-driven fullscreen iocraft client with complete
+      applicable core capability coverage and safe terminal lifecycle
+      (signal-safe restore). Replaces the Ratatui client, which remains the
+      shipped TUI until slice 6.
     owner: veilport-tui
     entitlement: veilport-added
-    sources: [ratatui, veilport_adr, veilport_prd]
+    sources: [iocraft, ratatui, veilport_adr, veilport_prd]
     tests: [T-24, IT-21, IT-22, E2E-20, E2E-21]
 
-  - id: clients.tauri-gui
+  # Renamed from clients.tauri-gui on 2026-12-06 (ADR-0001 toolkit
+  # amendment). Still `required`: the iced GUI is planned (slices 7-8);
+  # the shipped GUI runs on Tauri until slice 9.
+  - id: clients.iced-gui
     area: clients
     status: required
-    behavior: Tauri desktop client with complete applicable core capability coverage, bundled assets, and least-privilege webview bridge.
+    behavior: >-
+      Native iced desktop client with complete applicable core capability
+      coverage, no webview, an SNI tray, portal-based desktop integration,
+      and the PRD 9.10 accessibility baseline (screen-reader support is a
+      tracked gap until upstream iced ships AccessKit). Replaces the Tauri
+      client, which remains the shipped GUI until slice 9.
     owner: veilport-gui
     entitlement: veilport-added
-    sources: [tauri, veilport_adr, veilport_prd]
+    sources: [iced, tauri, veilport_adr, veilport_prd]
     tests: [T-24, IT-21, IT-22, E2E-20, E2E-21]
+    # The only recorded accessibility exception (PRD 9.10 amendment, M-21).
+    client_exceptions:
+      - client: gui
+        kind: presentation-only
+        scope: >-
+          Screen-reader (AT-SPI) exposure of accessible names, roles and
+          states. Keyboard operation, visible focus, 200 % text scaling,
+          reduced motion and non-colour state signalling stay required.
+        reason: Upstream iced 0.14 has no AccessKit accessibility tree.
+        alternatives: [cli, tui]
+        trigger: >-
+          Lift when upstream iced merges AccessKit support; the iced GUI
+          then exposes AT-SPI and this exception is removed.
+        decided_at: "2026-12-06"
+        evidence: >-
+          Owner decision recorded in the ADR-0001 client-toolkit amendment
+          (2026-12-06) and the PRD 9.10 accessibility amendment; the pop-os
+          accessibility fork was rejected as an MPL-2.0 git dependency.
 
   - id: clients.cross-client-parity
     area: clients

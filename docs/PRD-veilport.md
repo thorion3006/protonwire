@@ -1,7 +1,7 @@
 # PRD: Veilport — ProTUN/Muon Proton VPN Client for Linux
 
 **Document ID:** PRD-veilport<br>
-**Version:** v0.6.1<br>
+**Version:** v0.7.0<br>
 **Status:** Draft for Codex implementation<br>
 **Target path:** `/docs/PRD-veilport.md`<br>
 **Primary language:** Rust<br>
@@ -10,15 +10,15 @@
 **Proton API engine:** Muon (required)<br>
 **Protocol scope:** Smart Protocol, WireGuard UDP, WireGuard TCP, and Stealth through ProTUN<br>
 **Linux integration:** Native netlink/nftables, NetworkManager, or systemd-networkd<br>
-**Repository architecture:** Rust monorepo with one core and CLI, Ratatui TUI, and Tauri GUI clients<br>
+**Repository architecture:** Rust monorepo with one core and CLI, iocraft TUI, and iced GUI clients<br>
 **Parity baseline:** Union of applicable official Proton VPN client capabilities as of 2026-08-14<br>
-**Last updated:** 2026-08-14
+**Last updated:** 2026-12-06 (client toolkit amendment: iocraft TUI and native iced GUI replace Ratatui and Tauri)
 
 ---
 
 ## 1. Executive Summary {#1-executive-summary}
 
-Veilport is a compiled, Linux-first Proton VPN application built as one Rust monorepo. ProTUN is its required tunnel and protocol engine. Muon is its required Proton API, authentication, session, and anti-censorship transport layer. A single `veilport-core` owns all application behavior and is hosted by the privileged daemon; three unprivileged first-party clients provide a CLI, a Ratatui TUI, and a Tauri desktop GUI over the same versioned client API.
+Veilport is a compiled, Linux-first Proton VPN application built as one Rust monorepo. ProTUN is its required tunnel and protocol engine. Muon is its required Proton API, authentication, session, and anti-censorship transport layer. A single `veilport-core` owns all application behavior and is hosted by the privileged daemon; three unprivileged first-party clients provide a CLI, an iocraft TUI, and a native iced desktop GUI over the same versioned client API.
 
 The product must be feature-complete against the union of official Proton VPN clients where a service capability is technically applicable to Linux or a headless client. Platform-specific presentation is not copied literally; Veilport must provide equivalent core behavior and expose every applicable interactive capability through all three clients. The parity contract is versioned, testable, and updated when official clients add or remove capabilities.
 
@@ -26,7 +26,7 @@ The product must include:
 
 - ProTUN-managed Smart Protocol, WireGuard UDP, WireGuard TCP, and Stealth
 - Muon-managed Proton API transport, alternative routing, SRP login, session refresh, TOTP, FIDO2 payloads, and session forking; human-verification, SSO, and guest flows remain explicit upstream gates until their public integration surfaces are verified
-- One Cargo workspace and lockfile containing the core, daemon, shared client SDK, CLI, Ratatui TUI, and Tauri GUI
+- One Cargo workspace and lockfile containing the core, daemon, shared client SDK, CLI, iocraft TUI, and iced GUI
 - Authenticated free and paid plans, plan enforcement, and guest mode where the public Muon/API surface supports it
 - Secure writable session storage with backend priority: a per-user keyring broker, TPM2-sealed local storage, then an explicitly enabled encrypted local fallback; systemd credentials are a separate read-only provisioning source for headless deployments
 - Server discovery and metadata caching
@@ -48,7 +48,7 @@ The product must include:
 - IPv4 and IPv6 routing
 - Auto-connect and reconnect on failure
 - Headless operation
-- Full CLI, Ratatui TUI, and Tauri GUI clients in v1
+- Full CLI, iocraft TUI, and iced GUI clients in v1, with Linux desktop integration (tray, notifications, autostart, single instance, and theme following)
 - Machine-readable status output
 - Full profiles: Standard, Secure Core, P2P, Tor, Gateway, connection-group targets, protocol and feature overrides, recents, pins, default connection, duplicate/import/export, and safe Connect and Go actions
 - LocalAgent connection details, tunnel statistics, NetShield statistics, server restrictions, and packet capture with explicit consent
@@ -83,7 +83,7 @@ Veilport should behave as a local VPN control plane for Proton VPN, not merely a
 
 ### 3.1 Goals {#31-goals}
 
-**G-1:** Provide one Rust monorepo containing the Veilport core, privileged daemon, shared client SDK, CLI, Ratatui TUI, and Tauri GUI.
+**G-1:** Provide one Rust monorepo containing the Veilport core, privileged daemon, shared client SDK, CLI, iocraft TUI, and iced GUI.
 
 **G-2:** Use ProTUN as the required protocol engine and Muon as the required Proton API/authentication engine.
 
@@ -143,7 +143,7 @@ Veilport should behave as a local VPN control plane for Proton VPN, not merely a
 
 **G-19:** Make `veilport-core` the sole implementation of product behavior. The daemon hosts core with privileged platform adapters; the CLI, TUI, and GUI are presentation clients and must not reimplement VPN, policy, authentication, profile, or selection logic.
 
-**G-20:** Ship the CLI, Ratatui TUI, and Tauri GUI together in v1 and enforce client capability parity through shared schemas and automated contract tests.
+**G-20:** Ship the CLI, iocraft TUI, and iced GUI together in v1 and enforce client capability parity through shared schemas and automated contract tests. The TUI and GUI share one information architecture and vocabulary; the CLI is the scripting and integration surface with a documented automation contract.
 
 **G-21:** Expose one versioned, namespaced connection-group catalog from core so official Proton compatibility groups and Veilport-added groups have identical IDs and behavior in the CLI, TUI, GUI, profiles, auto-connect, status, and automation APIs.
 
@@ -201,7 +201,7 @@ Wants a flake module, declarative profiles, declarative or interactive login, an
 
 ### 4.7 Interactive Desktop and Terminal User {#47-interactive-desktop-and-terminal-user}
 
-Wants the same Veilport capabilities through a keyboard-first Ratatui interface or a polished Tauri desktop application, with live connection state, accessible controls, secure prompts, and no behavioral differences from the CLI.
+Wants the same Veilport capabilities through a keyboard-first iocraft terminal interface or a polished native iced desktop application that behaves like a Linux desktop citizen (tray, notifications, autostart, theme), with live connection state, accessible controls, secure prompts, and no behavioral differences from the CLI.
 
 ---
 
@@ -212,8 +212,9 @@ Wants the same Veilport capabilities through a keyboard-first Ratatui interface 
 The v1 release must include:
 
 - Rust CLI binary: `veilport`
-- Ratatui TUI binary: `veilport-tui`
-- Tauri desktop GUI: `veilport-gui`
+- iocraft TUI binary: `veilport-tui`
+- iced desktop GUI: `veilport-gui`, with tray, notifications, autostart, single-instance activation, and portal theme following
+- CLI automation contract: `--output text|json|yaml`, structured error documents, published CLI JSON Schemas, `status --watch` NDJSON, and shell completions
 - Rust daemon binary: `veilport-daemon`
 - Stable, versioned Unix-socket frontend API so CLI, TUI, GUI, and automation clients share one capability surface
 - ProTUN as the only production protocol engine
@@ -255,8 +256,10 @@ The v1 release must include:
 - Latency history database
 - Server health scoring history
 - Prometheus metrics endpoint
-- Shell completions
-- Additional desktop integrations beyond the v1 tray and notification baseline
+- Additional desktop integrations beyond the v1 tray, notification, autostart, single-instance, and theme baseline
+- Screen-reader (AT-SPI) support in the GUI once upstream iced ships AccessKit (tracked gap; see Section 9.10)
+
+Shell completions moved from v1.1 into v1 with the CLI automation contract (FR-127S).
 
 ### 5.3 v2 Scope {#53-v2-scope}
 
@@ -269,7 +272,7 @@ The v1 release must include:
 
 ### 5.4 Official Client Parity Contract {#54-official-client-parity-contract}
 
-“Feature complete” means parity with the union of service capabilities exposed by Proton's maintained Windows, macOS, Android, iOS/iPadOS, Linux GUI, and Linux CLI clients, when the capability can sensibly exist on Linux. The v1 core must implement every required capability, and the CLI, Ratatui TUI, and Tauri GUI must each expose every applicable interactive capability without changing daemon behavior.
+“Feature complete” means parity with the union of service capabilities exposed by Proton's maintained Windows, macOS, Android, iOS/iPadOS, Linux GUI, and Linux CLI clients, when the capability can sensibly exist on Linux. The v1 core must implement every required capability, and the CLI, iocraft TUI, and iced GUI must each expose every applicable interactive capability without changing daemon behavior.
 
 The repository must contain a machine-readable `docs/official-parity.yaml` manifest. Every entry must record directly or inherit from an explicit manifest default:
 
@@ -333,12 +336,17 @@ veilport
   Unprivileged Clap-based CLI client and automation interface.
 
 veilport-tui
-  Unprivileged Ratatui client with keyboard-first navigation, live events,
+  Unprivileged iocraft client with keyboard-first navigation, live events,
   prompts, profiles, server browsing, and full interactive capability parity.
 
 veilport-gui
-  Unprivileged Tauri desktop client. Its Rust shell is a narrow client-SDK
-  bridge; its webview contains presentation code only.
+  Unprivileged native iced desktop client. One Rust process with no webview:
+  it calls veilport-client directly and adds Linux desktop integration
+  (tray, notifications, autostart, single instance, portal theme).
+
+veilport-design-tokens
+  Presentation-only colours, spacing, radii, and type scale shared by the
+  TUI and GUI. Frontend-only; no core-side crate may depend on it.
 
 veilport-client
   Shared unprivileged Rust SDK used by all three clients. Handles IPC,
@@ -412,25 +420,26 @@ veilport/
 │   ├── net/                  # Linux TUN/netlink/nftables/DNS adapters
 │   ├── policy/               # routing, split tunnel, kill switch, LAN policy
 │   ├── port-forwarding/      # NAT-PMP lease manager
-│   └── store/                # credentials, cache, profiles, persistent state
+│   ├── store/                # credentials, cache, profiles, persistent state
+│   └── design-tokens/        # presentation tokens shared by TUI and GUI only
 ├── apps/
 │   ├── daemon/               # privileged veilport-daemon host
 │   ├── credential-agent/     # optional unprivileged keyring broker, not a client
 │   ├── cli/                  # Clap client: veilport
-│   ├── tui/                  # Ratatui client: veilport-tui
-│   └── gui/
-│       ├── src-tauri/        # Tauri shell and client-SDK bridge
-│       └── ui/               # bundled webview presentation assets
-├── packaging/
+│   ├── tui/                  # iocraft client: veilport-tui
+│   └── gui/                  # iced client and desktop integration: veilport-gui
+├── packaging/                # .desktop, metainfo, hicolor icons from docs/brand, Flatpak
 ├── docs/
 └── xtask/                    # code generation, parity, packaging, release tasks
 ```
 
-Dependency direction is one-way: clients depend on `veilport-client` and frontend schemas; the daemon depends on `veilport-core`; core depends on infrastructure traits and adapters. Core and adapters must never depend on a client, Ratatui, Tauri, webview code, or client presentation model.
+Dependency direction is one-way: clients depend on `veilport-client` and frontend schemas; the daemon depends on `veilport-core`; core depends on infrastructure traits and adapters. Core and adapters must never depend on a client, a presentation toolkit (iocraft, iced and its renderer/windowing crates), desktop-integration crates (ksni, ashpd, notify-rust), `veilport-design-tokens`, or a client presentation model.
+
+During the toolkit transition the existing Ratatui TUI keeps building until the iocraft TUI replaces it in implementation slice 6, and the Tauri GUI (`apps/gui/src-tauri/` with its `apps/gui/ui/` webview assets) keeps building until implementation slice 9 removes it after the iced GUI replaces it. Until slice 9 the dependency gates accept both the current and the target toolkits inside their own client subtrees, with the outgoing entries marked "until slice 9"; slice 9 then drops Ratatui and Tauri from the gates. After slice 9 the GUI is the single crate `apps/gui/` and no webview assets remain.
 
 ### 6.2 Privilege Model {#62-privilege-model}
 
-The CLI, TUI, GUI, Tauri webview, credential agent, and shared client SDK must run unprivileged. The daemon is a root trust boundary because it hosts core, Muon, and the ProTUN cache; secret values sent to it cannot be cryptographically hidden from root. It must run as root or under a separately reviewed capability/delegation model and minimize how long authentication secrets remain in memory.
+The CLI, TUI, GUI (including its tray, notification, and portal integrations), credential agent, and shared client SDK must run unprivileged. The daemon is a root trust boundary because it hosts core, Muon, and the ProTUN cache; secret values sent to it cannot be cryptographically hidden from root. It must run as root or under a separately reviewed capability/delegation model and minimize how long authentication secrets remain in memory.
 
 The base network path requires:
 
@@ -1840,7 +1849,7 @@ Then all profile settings must be applied atomically
 
 **FR-127A:** The core, daemon, shared client SDK, CLI, TUI, GUI, tests, packaging, schemas, and release automation must live in one repository and one Cargo workspace with one committed root `Cargo.lock`.
 
-**FR-127B:** v1 must ship three first-party unprivileged clients: the `veilport` CLI, the Ratatui-based `veilport-tui`, and the Tauri-based `veilport-gui`.
+**FR-127B:** v1 must ship three first-party unprivileged clients: the `veilport` CLI, the iocraft-based `veilport-tui`, and the iced-based `veilport-gui`. The existing Ratatui TUI remains the shipped TUI until implementation slice 6 replaces it, and the existing Tauri GUI remains the shipped GUI until implementation slice 9 removes it; both are transitional and must not gain new capabilities.
 
 **FR-127C:** `veilport-core` must be the sole application-behavior implementation. All three clients must perform operations through `veilport-client`; they must not link ProTUN, Muon, `veilport-core`, `veilport-net`, or `veilport-store`.
 
@@ -1848,17 +1857,55 @@ Then all profile settings must be applied atomically
 
 **FR-127E:** The CLI must remain the complete non-interactive and automation surface, including JSON/YAML output where defined, stable exit codes, stdin-safe prompts, `--no-input`, and `--yes` behavior. TUI or GUI availability must never be required for daemon administration.
 
-**FR-127F:** The TUI must use Ratatui, support keyboard-only operation, resize safely, render connection and server updates without blocking its event loop, provide searchable server/profile views, and restore the terminal after normal exit, error, panic, or handled termination signal.
+**FR-127F:** The TUI must use iocraft in fullscreen (alternate-screen) mode, support keyboard-only operation, resize safely, render connection and server updates from the shared event subscription without polling or blocking its event loop, provide searchable server/profile views, and restore the terminal after normal exit, error, panic, or handled termination signal. iocraft restores the terminal only on unwind, so the TUI keeps its own `sigaction` handling for SIGTERM, SIGHUP, SIGINT, and SIGQUIT. Static one-shot output must print without entering the alternate screen.
 
-**FR-127G:** The GUI must use Tauri with bundled local presentation assets. Its Rust shell may expose only narrow typed commands backed by `veilport-client`; remote code, arbitrary shell execution, unrestricted file access, and direct arbitrary network access from the webview are forbidden.
+**FR-127G:** The GUI must be a native iced application: one unprivileged Rust process with no webview, no embedded browser engine, no bundled HTML/JavaScript, and no remote content. It must call `veilport-client` directly for every operation, render only typed view models, and expose no shell, process, arbitrary filesystem, HTTP, or arbitrary IPC capability. Its only D-Bus surfaces are those required by FR-127T to FR-127Y.
 
-**FR-127H:** Credentials and challenge responses may exist in client memory only long enough to complete the requested flow. The Tauri webview must never persist them in browser storage, caches, analytics, crash reports, URLs, or logs. TUI and CLI input must disable terminal echo for secret values.
+**FR-127H:** Credentials and challenge responses may exist in client memory only long enough to complete the requested flow. The GUI must never persist them in settings, caches, analytics, crash reports, URLs, notifications, tray menus, window titles, or logs, and must clear secret input widgets after submission or cancellation. TUI and CLI input must disable terminal echo for secret values.
 
-**FR-127I:** Closing the TUI or GUI must not disconnect an active VPN unless the user explicitly requests disconnect. The GUI may provide a system tray and desktop notifications when supported, but loss of the tray or desktop session must not affect the daemon or tunnel.
+**FR-127I:** Closing the TUI or GUI must not disconnect an active VPN unless the user explicitly requests disconnect. Loss of the tray, the notification service, the portals, or the desktop session must not affect the daemon or tunnel.
 
 **FR-127J:** A generated client capability matrix must map every interactive command, query, prompt, error, and event to CLI, TUI, and GUI coverage. A missing client implementation for a required capability is a v1 release blocker unless the manifest records a narrow presentation-only exception.
 
 **FR-127K:** Destructive and privacy-sensitive actions must use the same confirmation and consent semantics in all clients. Display text and layout may differ, but defaults, validation, entitlement handling, state transitions, and error codes must not.
+
+Shared interaction model (TUI and GUI):
+
+**FR-127L:** The TUI and GUI must present connection state through one always-visible status hero that is the most prominent element on every primary view. State must be signalled redundantly and never by colour alone: a fixed word (Protected, Connecting, Unprotected, or No internet), a state icon whose shape differs per state, and a state colour. The single primary action for the state (Connect, Cancel, or Disconnect) must sit next to it. Both clients must use the same state words, view names, and feature names.
+
+**FR-127M:** The TUI and GUI must use progressive disclosure. The default view shows the status hero, a connection summary card (server and location, protocol, IP, connected-for time, traffic, and badges for active features), quick connect, and recents and pinned targets ahead of the full server list. Details, raw error codes, and an advanced settings group are available on demand without leaving the view. Feature constraints must be explained inline where the control is (for example custom DNS disabling NetShield, or protocol locked while connected), and a LocalAgent wait or jail reason (FR-7M, FR-123) must appear as a banner on the home view rather than only in a list or log. Quick connect targets the fastest eligible server or the last used target (a setting), and after a disconnect or drop the home view offers one-tap (one-key) reconnect to the last target. Servers, groups, and features that the account's entitlement does not include stay visible, marked as locked with their availability reason (FR-23S), and are never hidden. Feature changes made while connected apply live through the shared SDK's typed `UpdateFeatures` request, the same request the CLI issues.
+
+**FR-127N:** The TUI and GUI must provide a keyboard-reachable command palette (TUI `:` or `Ctrl-K`) with fuzzy matching over the same actions as their menus, a help overlay listing context key bindings, and Esc to go back. A palette action must issue the same typed `veilport-client` request as the equivalent control; it is a presentation shortcut, not a second command language.
+
+CLI automation contract:
+
+**FR-127O:** Every CLI command that produces output must accept a global `--output text|json|yaml` flag, with `--json` kept as an alias for `--output json`. JSON and YAML documents must be generated from the same Rust types as the frontend schemas and published as JSON Schemas under `schemas/cli/` by `cargo xtask schema-gen`; a schema change follows the frontend schema versioning rules. Text output is for people: concise, coloured only when stdout is a TTY, and uncoloured when `NO_COLOR` is set. A command that writes a file takes its destination through a flag that does not collide with `--output`.
+
+**FR-127P:** Errors must go to stderr. With `--output json` or `--output yaml`, an error must be emitted as one structured document `{error: {code, exit, message, details}}`, where `code` is the stable error code, `exit` equals the process exit code from Section 9.8, `message` is human text, and `details` carries typed, redacted context (Section 12.3 shows the `details` content for `NO_ELIGIBLE_SERVER`). The error document has its own published schema under `schemas/cli/`.
+
+**FR-127Q:** `--no-input` must be honoured by every command, and `--yes` must answer confirmations non-interactively while still emitting any required warning to stderr and the event stream (FR-7D, FR-13I). The CLI must never prompt when stdin is not a TTY; a command that would need input then fails with a structured error and a stable exit code instead of blocking.
+
+**FR-127R:** `veilport status --watch` must stream newline-delimited JSON (NDJSON): one full status document first, then one document per state change or event from the shared event subscription, with sequence numbers. After an IPC gap or daemon restart it must reconnect, emit a full resynchronized status document, and mark the gap; it never invents intermediate states.
+
+**FR-127RA:** `veilport servers` must accept the global `--output text|json|yaml` flag (and its `--json` alias) and the filters `--country`, `--city`, `--feature` (repeatable; all must match), and `--max-load <percent>`, applied by core to the cached catalog with the same eligibility and entitlement rules as server selection. `--fastest` must print the single server core would pick as fastest under those filters, without connecting; it uses the same core selection as `veilport select fastest`, so the two never disagree. An empty result is not an error in list mode; with `--fastest` it is the `NO_ELIGIBLE_SERVER` error (Section 12.3).
+
+**FR-127S:** `veilport completions bash|zsh|fish` must print shell completion scripts generated from the CLI definition, and packages must install them (Section 14.1). This moves shell completions from v1.1 into v1.
+
+Linux desktop integration (GUI):
+
+**FR-127T:** The GUI must provide a StatusNotifierItem tray icon with a dbusmenu menu (Connect or Disconnect, pinned targets, Show/Hide, Quit). The icon is a symbolic icon from `docs/brand` whose shape differs per state (connected, connecting, disconnected), so the tray state is readable without colour; left-click toggles the main window. Before relying on the tray, the GUI must probe the session bus for `org.kde.StatusNotifierWatcher`. When it is absent (for example GNOME without an AppIndicator extension) or disappears, the GUI must behave as if no tray exists: closing the window quits the GUI (not the VPN), and a one-time notice explains why.
+
+**FR-127U:** Close behaviour must be a setting: minimise to tray (the default when a tray is available) or quit. Hiding must keep the GUI process and its daemon subscription alive. Because Wayland compositors do not let a client hide a mapped window, "hide" must close the window and reopen it on activation using the xdg-activation token supplied with the activation request; all view state (current page, scroll positions, unsent non-secret input) must live in the application model so a reopened window is indistinguishable from an unhidden one. Secret input is cleared on hide (FR-127H).
+
+**FR-127V:** The GUI must send desktop notifications through the freedesktop notification service for: connected, disconnected unexpectedly, connection error, new forwarded port, and account hold. Each kind must be individually switchable in settings, and notification text must follow SEC-21. An unavailable notification service must degrade silently to in-app status.
+
+**FR-127W:** The GUI must offer launch-at-login with an optional "start minimised" setting. Native installs write and remove `~/.config/autostart/<app-id>.desktop` (disabling sets `Hidden=true` rather than editing the system entry); a Flatpak install must request autostart through the XDG Background portal instead. Autostart launches only the unprivileged GUI; the daemon's own lifecycle stays under systemd.
+
+**FR-127X:** The GUI must be single-instance per user session: it owns its application ID on the session bus through the `org.freedesktop.Application` interface, and a second launch calls `Activate` on the running instance and exits. The `.desktop` entry declares `DBusActivatable=true`.
+
+**FR-127Y:** The GUI must follow the desktop theme through the XDG Settings portal (`color-scheme`), with a System, Dark, or Light override in settings (dark when the portal gives no preference). It must also honour the portal's reduced-motion and contrast preferences when the portal exposes them. Theme changes apply live without restarting the window.
+
+Verification of FR-127L to FR-127Y is stated in prose until the test inventory is deliberately extended: the cross-client contract harness (IT-21) covers palette and primary-action requests for FR-127L to FR-127N; CLI golden tests for each `--output` format, validation of every JSON/YAML document and error document against `schemas/cli/`, exit-code checks per error class, non-TTY-stdin no-prompt checks, and an NDJSON reconnect test cover FR-127O to FR-127S; GUI unit tests cover the StatusNotifierWatcher probe, the close-policy state machine, notification toggles, autostart entry creation and removal, and single-instance activation; live checks on KDE Plasma (Wayland) and on GNOME with and without an AppIndicator extension cover tray, hide/reopen with an activation token, and theme following.
 
 **FR-128:** The daemon must detect and explain network conflicts involving another default-route VPN/TUN, route ownership, DNS ownership, nftables priority, outer-socket reachability, and network-manager drift. Detection must not disable third-party security software or mutate unowned state.
 
@@ -1872,7 +1919,7 @@ veilport status --json
 veilport events
 veilport logs --since 10m
 veilport debug bundle
-veilport debug capture start --max-size 64MiB --output capture.pcap
+veilport debug capture start --max-size 64MiB --file capture.pcap
 veilport debug capture stop
 ```
 
@@ -2025,11 +2072,11 @@ And include connection state, selected server, ProTUN state, requested and appli
 
 **NFR-38:** Workspace dependency versions, Rust edition, MSRV, lint policy, release profiles, and feature flags must be declared centrally. Leaf crates and applications must use workspace inheritance rather than independent version policy.
 
-**NFR-38A:** If the Tauri UI uses JavaScript or TypeScript tooling, its package-manager choice and lockfile must be repository-wide and committed, CI must use frozen/offline-capable installs, and release assets must not depend on runtime CDNs.
+**NFR-38A:** The clients are built entirely from the Cargo workspace and the root `Cargo.lock`; no JavaScript or TypeScript toolchain, package manager, or Node lockfile is part of the product. Release assets (icons, fonts, desktop files) are committed in the repository and must not depend on runtime CDNs or network fetches. While the transitional Tauri GUI still exists (until implementation slice 9), its web assets stay plain committed files with no JavaScript build tooling.
 
-**NFR-39:** CI must reject forbidden dependency edges: client applications may depend only on the shared client SDK, frontend schemas, and presentation libraries; infrastructure adapters may not depend on client applications or presentation frameworks.
+**NFR-39:** CI must reject forbidden dependency edges: client applications may depend only on the shared client SDK, frontend schemas, `veilport-design-tokens`, and presentation libraries; infrastructure adapters may not depend on client applications or presentation frameworks. Presentation and desktop-integration crates are confined to their client subtree: iocraft (and its terminal backend) to `apps/tui/`; iced and its renderer and windowing crates, ksni, ashpd, notify-rust, and directly declared zbus to `apps/gui/`. During the transition the gates keep accepting Ratatui in `apps/tui/` (which implementation slice 6 removes from the TUI) and Tauri in `apps/gui/` until implementation slice 9 removes Tauri and drops both outgoing toolkits from the gates. The zbus rule governs direct declarations only: zbus reached transitively (through ksni, or through the store's Secret Service backend) is unaffected. A future direct daemon-side D-Bus integration (NetworkManager or systemd-resolved) needs an explicit decision that widens the zbus rule; it is not implied by the GUI's use.
 
-**NFR-40:** IPC and client view-model schemas must be generated or shared from one Rust source of truth. CLI, TUI, Tauri commands, and GUI bindings must not maintain hand-copied protocol models.
+**NFR-40:** IPC and client view-model schemas must be generated or shared from one Rust source of truth. The iced GUI calls `veilport-client` directly and renders its typed view models; the CLI's JSON/YAML documents and their `schemas/cli/` schemas are generated from the same Rust types. CLI, TUI, and GUI code must not maintain hand-copied protocol or view models.
 
 **NFR-41:** Regular server-catalog refresh traffic must be independent of the number of connected clients and limited to at most one request window every three hours per daemon/API environment. Excluding first-run bootstrap recovery, this is at most eight scheduled request windows in any 24-hour period.
 
@@ -2056,6 +2103,8 @@ veilport disconnect
 veilport reconnect
 veilport status
 veilport servers
+veilport servers --country <cc> --city <name> --feature <feature> --max-load <percent>
+veilport servers --fastest
 veilport servers refresh
 veilport group
 veilport select <target>
@@ -2186,45 +2235,72 @@ veilport split domains refresh
 18  Protocol unavailable
 ```
 
-### 9.9 Ratatui TUI {#99-ratatui-tui}
+With `--output json` or `--output yaml`, every non-zero exit is accompanied by a structured error document on stderr whose `exit` field equals the exit code above (FR-127P).
 
-`veilport-tui` must be a first-class Ratatui application, not a terminal wrapper around CLI output. It consumes `veilport-client` view models and event subscriptions and provides these primary views:
+### 9.9 iocraft TUI {#99-iocraft-tui}
+
+`veilport-tui` must be a first-class iocraft application in fullscreen (alternate-screen) mode, not a terminal wrapper around CLI output. It consumes `veilport-client` view models and the shared event subscription (no polling) and follows the shared interaction model (FR-127L to FR-127N). A header always holds the status hero and primary action; a footer always shows the key hints for the current context. The top-level tabs and the views they contain are:
 
 ```text
-Dashboard         Connection state, server, protocol, IPs, statistics, active features
-Locations         Search/filter countries, states, cities, servers, P2P, Tor, Secure Core, Gateway
-Groups            Official and Veilport groups, availability, details, pins, copy, connect
-Profiles          Create, edit, duplicate, import/export, pin, default, connect, Connect and Go
-Connection        Protocol, NetShield, NAT, forwarding, Accelerator, DNS, LAN, IPv4/IPv6
-Split tunneling   Apps/processes, UID/GID, cgroup, IP/CIDR, domain, port/protocol policies
-Account           Login, supported 2FA, upstream-gate status, plan, entitlement, session, logout
-Diagnostics       Events, restrictions, conflict detection, redacted bundle, bounded capture
-Settings          Integration adapter, auto-connect, kill switch, storage, privacy and feedback
+1 Home       Status hero, connection card with expandable details, quick connect,
+             recents and pins, account-hold banner, connection statistics
+2 Servers    Search first, then country → state/city → server; load, flags, feature
+             badges; All/Secure Core/P2P/Tor filters; Gateway; official and Veilport
+             connection groups with availability, details, pins, copy, and connect
+3 Features   NetShield, kill switch, protocol, NAT, port forwarding, Accelerator, DNS,
+             LAN, IPv4/IPv6, and split tunneling (apps/processes, UID/GID, cgroup,
+             IP/CIDR, domain, port/protocol), each with a one-line description and
+             inline constraints
+4 Settings   Connection defaults, profiles (create, edit, duplicate, import/export,
+             pin, default, Connect and Go), account (login, supported 2FA,
+             upstream-gate status, plan, entitlement, session, logout), integration
+             adapter, auto-connect, storage, privacy and feedback, and diagnostics
+             (events, restrictions, conflict detection, redacted bundle, bounded capture)
 ```
 
-The TUI must expose discoverable key help, keyboard-only focus traversal, confirmation dialogs, safe secret input, scrollable errors, a reconnecting indicator, and a full refresh after IPC sequence gaps. Exiting the TUI exits only the client.
+Navigation uses arrow keys and `j`/`k`, Enter, and Esc to go back; `?` opens the help overlay and `:` or `Ctrl-K` the command palette. The layout reflows down to 80×24 and switches to a single-column compact mode below 60 columns. Colours come from `veilport-design-tokens` with a fallback to the 16 ANSI colours, and state stays readable without colour (FR-127L).
 
-### 9.10 Tauri GUI {#910-tauri-gui}
+The TUI must expose discoverable key help, keyboard-only focus traversal, confirmation dialogs, safe secret input, scrollable errors, a reconnecting indicator, and a full refresh after IPC sequence gaps. Exiting the TUI exits only the client. Until implementation slice 6 replaces it, the existing Ratatui TUI remains the shipped build.
 
-`veilport-gui` must be a Tauri desktop application whose local UI assets render the same views and operations as the TUI. The Tauri Rust shell owns the shared client SDK connection, maps an explicit allowlist of typed GUI commands to SDK calls, and emits sanitized state/events to the webview.
+Verification (prose; no new test ids): snapshot tests from iocraft's mock-terminal render loop at 80×24 and 59×20, key-sequence tests for feature-change confirmation gating, and the terminal-restoration checks of IT-22.
+
+### 9.10 iced GUI {#910-iced-gui}
+
+`veilport-gui` must be a native iced desktop application (upstream iced, run as an `iced::daemon` so the process can outlive its window for close-to-tray). It is one unprivileged Rust process with no webview: it owns its `veilport-client` connections, bridges the SDK's event subscription into iced as a subscription, renders typed view models, and offers the same views and operations as the TUI under the shared interaction model (FR-127L to FR-127N). Its look follows Proton's design tokens with attribution and Veilport's own name and logo, as recorded in `docs/brand/README.md`; About, the README, and the `.desktop` `Comment=` state that Veilport is an unofficial client not affiliated with Proton AG.
+
+Layout: a collapsible sidebar (recents, countries, profiles, search); a central Home with the status header, connection card, expandable details, and hold banner; features as a right-hand strip on wide windows that folds into Home on narrow ones; and a separate Settings page (Connection, Features, General: autostart, start minimised, notifications, theme, close behaviour; Account; About with licences, attribution, and the unofficial notice).
 
 The v1 GUI must include:
 
-- Dashboard and quick connect/change-server/disconnect controls
+- Status hero and quick connect/change-server/disconnect controls
 - Searchable locations and full special-server selection
 - Searchable official and Veilport connection groups with provenance, availability, pins, copy-to-profile, and connect actions
 - Profile creation and management
 - Complete connection, DNS, kill-switch, LAN, split-tunnel, and feature settings
 - Login, supported 2FA/WebAuthn, entitlement, session flows, and visible SSO/human-verification upstream-gate status
 - Connection details, restrictions, forwarded port, NetShield statistics, diagnostics, and privacy controls
-- Optional system tray and desktop notifications that degrade safely when unavailable
-- Accessible names, keyboard navigation, focus visibility, scalable text, reduced-motion support, and a layout usable on small laptop screens
+- Linux desktop integration that degrades safely when unavailable: tray with close/minimise-to-tray and the StatusNotifierWatcher fallback, notifications, autostart, single instance, and portal theme following (FR-127T to FR-127Y)
+- Keyboard navigation, visible focus, scalable text, reduced-motion support, redundant non-colour state signalling, and a layout usable on small laptop screens (see the accessibility amendment below)
 
-The GUI must apply a restrictive content security policy, load no remote executable content, disable development tooling in release builds, and request only the minimum Tauri capabilities. It must not expose generic shell, filesystem, HTTP, process, or arbitrary IPC commands to the webview.
+The GUI loads no remote content and has no web engine, so there is no content security policy or webview capability manifest to maintain; SEC-20 states its threat model. Release builds must not include development-only inspection or debug hooks.
+
+**Accessibility amendment (owner decision 2026-12-06).** Upstream iced has no accessibility-tree (AccessKit) support, so the GUI cannot currently expose accessible names to screen readers over AT-SPI. The owner accepted that gap for the iced GUI rather than take the pop-os accessibility fork (rejected: an MPL-2.0 git dependency that diverges from upstream). The v1 GUI must still provide:
+
+- full keyboard operation of every control and page, with a logical focus order and no keyboard traps;
+- a visible focus indicator on every focusable element in both themes;
+- text that scales to 200 % without loss of content or function;
+- reduced motion when the portal or the in-app setting requests it (no non-essential animation);
+- state that is never conveyed by colour alone (FR-127L), with contrast that meets WCAG 2.2 AA for text in both themes and honours the portal contrast preference.
+
+Screen-reader (AT-SPI) support is a tracked gap, recorded as an explicit presentation-only exception (the `client_exceptions` entry of `clients.iced-gui` in `docs/official-parity.yaml`), not a silent omission. It is picked up when upstream iced merges AccessKit support. Until then the CLI and the TUI (which runs in the user's own, screen-reader-capable terminal) remain complete accessible alternatives for every capability (FR-127J). Verification is in prose: a keyboard-only walk through every GUI page, visible-focus review, a 200 % text-scale check, and a reduced-motion check in each release cycle.
+
+Until implementation slice 9 the existing Tauri GUI remains the shipped build and keeps its restrictive content security policy, local-only assets, and minimum capability manifest.
 
 ### 9.11 Shared Client Contract {#911-shared-client-contract}
 
 The command/query schema and capability matrix are normative. Each client may optimize presentation for its medium, but all three must produce the same validated core request and observe the same resulting state. Automation-only formatting such as CLI JSON and desktop-only presentation such as a tray icon are explicit client-specific capabilities; they do not permit missing VPN behavior.
+
+The CLI serves scripts and integrations; the TUI and GUI serve people. The TUI and GUI share one information architecture (status hero, connection card, quick connect and recents, servers, features, account-hold banner, settings), one vocabulary for states and features, and one progressive-disclosure model (FR-127L to FR-127N). Presentation tokens (colours, spacing, radii, type sizes) come from `veilport-design-tokens` so both clients render the same state the same way.
 
 **Acceptance Criteria**
 
@@ -2240,6 +2316,22 @@ Given an active tunnel and a connected TUI or GUI
 When that client exits or crashes
 Then the daemon and tunnel must remain active
 And a restarted client must resynchronize to the current state without changing it
+```
+
+```gherkin
+Given the GUI is connected, close behaviour is "minimise to tray", and a StatusNotifierWatcher is present
+When the user closes the main window on a Wayland session and later activates the tray icon or launches veilport-gui again
+Then the GUI process and its daemon subscription must stay alive while hidden
+And the window must reopen with the same page and view state using the activation token
+And a second GUI process must not remain running
+```
+
+```gherkin
+Given a script runs "veilport connect --output json --no-input" with stdin not a TTY
+When the request fails because no server satisfies the constraints
+Then stderr must contain one error document that validates against its schema under schemas/cli/
+And its "exit" field must equal the process exit code
+And the CLI must not prompt
 ```
 
 ---
@@ -2578,20 +2670,25 @@ DaemonUnavailable
 {
   "error": {
     "code": "NO_ELIGIBLE_SERVER",
+    "exit": 5,
     "message": "No server satisfied all requested constraints.",
-    "constraints": {
-      "country": "GB",
-      "required_features": ["p2p", "port-forwarding"],
-      "excluded_countries": ["NL", "CH"]
-    },
-    "eliminated": {
-      "missing_feature": 12,
-      "excluded_country": 4,
-      "offline": 2
+    "details": {
+      "constraints": {
+        "country": "GB",
+        "required_features": ["p2p", "port-forwarding"],
+        "excluded_countries": ["NL", "CH"]
+      },
+      "eliminated": {
+        "missing_feature": 12,
+        "excluded_country": 4,
+        "offline": 2
+      }
     }
   }
 }
 ```
+
+This is the CLI error document of FR-127P, as written to stderr with `--output json`.
 
 ---
 
@@ -2639,11 +2736,11 @@ DaemonUnavailable
 
 **SEC-19:** Network integration adapters must not write persistent NetworkManager profiles or systemd-networkd units during ordinary connection flow.
 
-**SEC-20:** The Tauri GUI must ship a restrictive content security policy, bundled immutable UI assets, an explicit command allowlist, and the minimum capability manifest. Release builds must reject remote executable content and development-only commands.
+**SEC-20:** The GUI is a native, unprivileged iced process with no webview, so there is no script-injection surface for a content security policy to contain. Its threat model is instead: (a) no remote content — it loads no remote code, HTML, scripts, fonts, or images and renders only typed `veilport-client` view models and committed assets; (b) its only external surfaces are the daemon socket through `veilport-client` and a session-bus D-Bus surface limited to the StatusNotifierItem/dbusmenu tray (and the `org.kde.StatusNotifierWatcher` probe), the XDG Settings and Background portals, the freedesktop notification service, and its own `org.freedesktop.Application` name for single-instance activation; (c) no bridges — no shell, process-spawn, arbitrary filesystem, HTTP, or arbitrary IPC capability is reachable from any UI or D-Bus input, and D-Bus method calls it serves (Activate, tray menu actions) map only to the same typed actions as its own controls. The only file it writes outside its config directory is its own autostart entry (FR-127W). Release builds must not include development-only inspection or debug hooks. Until implementation slice 9 the transitional Tauri GUI keeps its restrictive content security policy, bundled immutable UI assets, explicit command allowlist, and minimum capability manifest, and release builds reject remote executable content and development-only commands.
 
-**SEC-21:** Client crash reports, browser storage, terminal scrollback, clipboard integration, desktop notifications, and window titles must never contain credentials, challenge responses, tokens, private keys, or unredacted sensitive connection data.
+**SEC-21:** Client crash reports, settings and caches, terminal scrollback, clipboard integration, desktop notifications, tray tooltips and menus, and window titles must never contain credentials, challenge responses, tokens, private keys, or unredacted sensitive connection data.
 
-**SEC-22:** Tauri plugins and third-party Ratatui widgets must be deny-by-default and individually reviewed for permissions, transitive dependencies, maintenance status, and license compatibility before inclusion.
+**SEC-22:** Presentation and desktop-integration dependencies must be deny-by-default and individually reviewed for permissions, transitive dependencies, maintenance status, and license compatibility before inclusion. This covers third-party iocraft components, iced and its renderer and windowing crates (wgpu, tiny-skia, winit, cosmic-text, and their platform backends), ksni, zbus, ashpd, and notify-rust, plus any font or icon asset they embed. Feature flags are part of the review: optional features that pull a second async runtime or bundled third-party fonts stay off unless the review records them. The same rule continues to cover third-party Ratatui widgets until implementation slice 6 and Tauri plugins until implementation slice 9.
 
 **SEC-23:** The shared client SDK must authenticate the daemon peer, validate every IPC frame before deserialization into privileged operations, enforce size limits, and reject schema downgrade below the supported security floor.
 
@@ -2675,14 +2772,18 @@ veilport                 # convenience meta-package
 Optional integration packages:
 
 ```text
-veilport-completions
+veilport-completions       # only where a distribution splits completions out of veilport-cli
 veilport-nix
 veilport-credential-agent  # optional per-user keyring broker
 veilport-integration-networkmanager
 veilport-integration-networkd
 ```
 
-The CLI/TUI packages must remain installable without a GUI stack. Installing `veilport-gui` may pull its Tauri/WebKit desktop runtime, but the daemon, core, CLI, TUI, NixOS module, and headless deployments must not depend on that package or a graphical session.
+The CLI/TUI packages must remain installable without a GUI stack. `veilport-gui` is a native binary and needs no WebKit or other web runtime; it may pull only its graphics and windowing libraries (Vulkan/GL drivers with a software-rendering fallback, Wayland and X11 client libraries, xkbcommon, fontconfig) and expects a D-Bus session bus. The daemon, core, CLI, TUI, NixOS module, and headless deployments must not depend on that package or a graphical session. `veilport-cli` installs bash, zsh, and fish completions generated by `veilport completions` (FR-127S).
+
+`veilport-gui` must install desktop integration files built from the committed assets in `docs/brand/`: a `.desktop` entry named after the application ID (currently `io.github.thorion3006.Veilport`) with `DBusActivatable=true` and the unofficial-client notice in `Comment=`; hicolor PNG icons from 16 to 512 px, a scalable SVG, and the `-symbolic` tray icons for each connection state; and an AppStream metainfo file. The matching D-Bus service file for activation is installed alongside.
+
+A Flatpak build of `veilport-gui` must keep the daemon outside the sandbox and grant only: a filesystem permission exposing the daemon socket directory `/run/veilport` (if the Flatpak runtime reserves that path, the packaging slice must document an alternative socket exposure rather than widen access); `--talk-name=org.kde.StatusNotifierWatcher` for the tray; `--talk-name=org.freedesktop.Notifications` for notifications; and the Settings and Background portals and ownership of its own application ID, which Flatpak provides by default. It must not request host filesystem access, `--talk-name=org.freedesktop.Flatpak`, or a system-bus name. Until implementation slice 9, the transitional Tauri GUI still pulls its WebKitGTK runtime and is not shipped as a Flatpak.
 
 ### 14.2 Systemd Unit {#142-systemd-unit}
 
@@ -2995,7 +3096,7 @@ Rules:
 
 **M-20:** ProTUN/Muon builds pass SBOM, checksum, license, vulnerability, offline-source reproducibility, and secret-log canary gates.
 
-**M-21:** The CLI, Ratatui TUI, and Tauri GUI pass the generated client capability matrix with no unexplained gaps or divergent core behavior.
+**M-21:** The CLI, iocraft TUI, and iced GUI pass the generated client capability matrix with no unexplained gaps or divergent core behavior; the GUI's screen-reader gap (Section 9.10) is the only recorded accessibility exception.
 
 **M-22:** A virtual-clock 24-hour catalog-refresh test produces no more than eight scheduled Proton metadata request windows, regardless of connected client count, daemon reconnects, or network-manager events. Confirmed manual overrides are excluded from that automatic budget and reported separately.
 
@@ -3021,7 +3122,12 @@ cgroup v2, required only when app/process split tunneling is enabled
 TPM2 stack, optional
 Secret Service / KWallet / GNOME Keyring, optional
 A UTF-8 terminal, required only for veilport-tui
-Tauri's supported Linux webview/runtime packages, required only for veilport-gui
+A Wayland or X11 session with Vulkan/GL or software rendering, required only for veilport-gui
+A D-Bus session bus, required only for veilport-gui
+A StatusNotifierWatcher host (KDE Plasma, or GNOME with an AppIndicator extension), optional for the veilport-gui tray
+XDG desktop portals (Settings, Background), optional for veilport-gui theme following and Flatpak autostart
+A freedesktop notification service, optional for veilport-gui notifications
+WebKitGTK, required only by the transitional Tauri veilport-gui until implementation slice 9
 ```
 
 Forbidden:
@@ -3042,8 +3148,14 @@ Plaintext credential storage
 protun = { git = "https://github.com/ProtonVPN/protun", rev = "4decc6211a9be61d488273b16f4658fa3c9583d0", features = ["linux", "local-agent"] }
 muon = { version = "=3.0.0", registry = "proton", default-features = false, features = ["transport-hyper", "lenient", "other-product", "unsealed", "login", "alternative-routing"] }
 clap = "4"
-ratatui = "0.30"
-tauri = { version = "2", default-features = false }
+clap_complete = "4"
+iocraft = "0.9"
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "wayland", "x11", "tokio", "svg"] }
+ksni = { version = "0.3", features = ["tokio"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio"] }
+notify-rust = { version = "4", default-features = false, features = ["z"] }
+ratatui = "0.30"                                       # until implementation slice 6
+tauri = { version = "2", default-features = false }    # until implementation slice 9
 tokio = "1"
 serde = "1"
 serde_json = "1"
@@ -3054,13 +3166,13 @@ tracing-subscriber = "0.3"
 reqwest = "0.12"
 rustls = "0.23"
 nix = "0.29"
-zbus = "5"
+zbus = { version = "6", default-features = false, features = ["tokio"] }
 secrecy = "0.8"
 zeroize = "1"
 keyring = "3"
 ```
 
-No wildcard dependency is allowed. The exact netlink route, nftables, and YAML implementation crates must be selected by the Milestone 1 spike, declared centrally, and committed in the root lockfile; the PRD does not guess their APIs. The original `serde_yaml` repository is archived and must not be selected merely because the schema examples use YAML. The chosen parser must have active maintenance or an explicit in-repository risk acceptance, input-size/depth/alias limits, duplicate-key handling, and fuzz coverage. Ratatui and Tauri are presentation dependencies and may appear only in their respective client application subtree. The exact Tauri capability/plugin set and terminal backend must be explicitly allowlisted. `reqwest` may support non-Proton probes or downloads with rustls and disabled default TLS features but must not become a second implementation of normal Proton API/auth control flow. Exact transitive versions, including `pvpnclient`, must be committed in the single root `Cargo.lock`. Final versions must be validated during technical design and pass the licensing/reproducibility gates in NFR-33 through NFR-40.
+No wildcard dependency is allowed. The exact netlink route, nftables, and YAML implementation crates must be selected by the Milestone 1 spike, declared centrally, and committed in the root lockfile; the PRD does not guess their APIs. The original `serde_yaml` repository is archived and must not be selected merely because the schema examples use YAML. The chosen parser must have active maintenance or an explicit in-repository risk acceptance, input-size/depth/alias limits, duplicate-key handling, and fuzz coverage. Presentation and desktop-integration crates may appear only in their client application subtree (NFR-39): iocraft and its terminal backend in `apps/tui/`; iced and its renderer and windowing crates (winit, wgpu, tiny-skia, cosmic-text), ksni, ashpd, notify-rust, and directly declared zbus in `apps/gui/`; `cargo xtask dep-graph` enforces this placement and treats all of them, plus `veilport-design-tokens`, as frontend technology no core-side crate may depend on. Ratatui (`apps/tui/`, removed from the TUI in implementation slice 6) and Tauri (`apps/gui/`, removed in implementation slice 9) keep that status until slice 9 drops them from the gates. The GUI's directly declared zbus is major 6, matching ashpd and notify-rust. zbus 5 remains transitively on two paths, ksni and the store's Secret Service backend (`zbus-secret-service-keyring-store`), so the GUI links two zbus majors; that is an accepted state, and each path drops zbus 5 only when its upstream moves to zbus 6. iced's `linux-theme-detection` feature must stay off because theme comes from the Settings portal (FR-127Y) and the feature adds a second async runtime; iced's default bundled fonts (`fira-sans`) and any other embedded font data stay off unless the font is recorded with its OFL-1.1 notice in `COPYING.md` and `docs/LICENSE-CLEARANCE.md`, because `license-scan` sees only crate license fields, not embedded assets. The dependency spike for this amendment (2026-12-06; iocraft 0.9.6, iced 0.14.0, ksni 0.3.8, zbus 6.6.0, ashpd 0.14.3, notify-rust 4.19.0) found no incompatible or unrecognized license expression, no new license-less crate, no git or Proton-registry dependency, and no declared `rust-version` above the workspace floor. `reqwest` may support non-Proton probes or downloads with rustls and disabled default TLS features but must not become a second implementation of normal Proton API/auth control flow. Exact transitive versions, including `pvpnclient`, must be committed in the single root `Cargo.lock`. Final versions must be validated during technical design and pass the licensing/reproducibility gates in NFR-33 through NFR-40.
 
 The workspace must configure Proton's public sparse registry:
 
@@ -3195,9 +3307,9 @@ Run in Linux network namespaces.
 
 **IT-20:** Verify competing TUN/default routes, DNS ownership, nftables rules, and manager drift produce actionable conflict events without disabling other software.
 
-**IT-21:** Run the generated client contract against CLI, Ratatui TUI, and Tauri GUI harnesses and verify equivalent requests, prompts, confirmations, errors, snapshots, and events.
+**IT-21:** Run the generated client contract against CLI, iocraft TUI, and iced GUI harnesses (the Ratatui harness until implementation slice 6 and the Tauri harness until implementation slice 9) and verify equivalent requests, prompts, confirmations, errors, snapshots, and events, including command-palette actions and the CLI's `--output` documents, structured error documents, and `status --watch` NDJSON stream.
 
-**IT-22:** Verify TUI terminal restoration after normal exit, panic, and handled signals; verify the Tauri release bundle CSP, capability allowlist, local-only assets, and absence of generic shell/filesystem/network commands.
+**IT-22:** Verify TUI terminal restoration after normal exit, panic, and handled signals; verify that the GUI release build loads no remote content, owns and talks to only the D-Bus names SEC-20 allows, exposes no generic shell/filesystem/network command, and falls back to quit-on-close when no StatusNotifierWatcher is present (until implementation slice 9: the transitional Tauri bundle's CSP, capability allowlist, local-only assets, and absence of generic shell/filesystem/network commands).
 
 **IT-23:** With CLI, TUI, and GUI connected concurrently, verify unconfirmed early refresh requests return cache without API traffic, one confirmed manual override produces exactly one single-flight request, and client/daemon/network restarts preserve the resulting automatic deadline.
 
@@ -3275,8 +3387,8 @@ Run in Linux network namespaces.
 
 - Workspace structure
 - CLI skeleton
-- Ratatui TUI skeleton
-- Tauri GUI shell with bundled local UI and restrictive capability baseline
+- Ratatui TUI skeleton (transitional; replaced by the iocraft TUI in Milestone 8)
+- Tauri GUI shell with bundled local UI and restrictive capability baseline (transitional; replaced by the iced GUI in Milestone 8)
 - Shared unprivileged client SDK
 - Optional unprivileged per-user credential agent
 - Daemon skeleton
@@ -3370,10 +3482,16 @@ Run in Linux network namespaces.
 
 ### Milestone 8: Frontends, Packaging, and Hardening {#milestone-8-frontends-packaging-and-hardening}
 
-- CLI, Ratatui TUI, and Tauri GUI capability-parity completion
+- CLI automation contract: `--output text|json|yaml`, structured error documents, `schemas/cli/` generation, `--no-input`/`--yes`, completions, and `status --watch` NDJSON
+- Shared design tokens and the client event bridge
+- iocraft TUI and iced GUI, replacing the Ratatui TUI and Tauri GUI
+- CLI, iocraft TUI, and iced GUI capability-parity completion
 - Generated client matrix and cross-client conformance harness
 - TUI terminal lifecycle, accessibility, and SSH hardening
-- Tauri CSP, capability allowlist, local-asset, accessibility, tray, and notification hardening
+- GUI desktop integration: tray and close/minimise-to-tray with the StatusNotifierWatcher fallback, notifications, autostart, single instance, and portal theme following
+- GUI keyboard, focus, text-scaling, reduced-motion, and non-colour-state accessibility (Section 9.10 amendment)
+- `.desktop`, hicolor and symbolic tray icons, and metainfo from `docs/brand/`; Flatpak manifest
+- Removal of Ratatui, Tauri, the webview assets, and the WebKit build dependencies from CI and the development shell
 - systemd unit
 - Nix package
 - NixOS flake module
@@ -3496,7 +3614,10 @@ Run in Linux network namespaces.
 | Compiled app | G-1, NFR-28 |
 | Rust rewrite | G-1, Section 16 |
 | Monorepo with one authoritative core | G-1, G-19, FR-127A to FR-127D, NFR-38 to NFR-40 |
-| CLI, Ratatui TUI, and Tauri GUI | G-20, FR-127B to FR-127K, Section 9, IT-21 to IT-22, E2E-20 to E2E-21 |
+| CLI, iocraft TUI, and iced GUI | G-20, FR-127B to FR-127N, Section 9, IT-21 to IT-22, E2E-20 to E2E-21 |
+| CLI automation contract | G-6, FR-127E, FR-127O to FR-127S, Section 9.8, Section 12.3 |
+| Linux desktop integration | FR-127I, FR-127T to FR-127Y, SEC-20, Section 14.1 |
+| GUI accessibility | FR-127L, Section 9.10 accessibility amendment, M-21 |
 | ProTUN protocol engine | G-2, NG-8, Section 6.5, FR-24 to FR-32J |
 | Muon API/auth engine | G-2, FR-7K to FR-7O, FR-13A, ER-12, ER-14 |
 | No hard network manager | G-16, NG-2, Section 6.6, NFR-25 to NFR-25B |
@@ -3561,7 +3682,7 @@ The project is considered v1 complete when:
 12. Split tunneling supports official include/exclude app and IP/CIDR behavior plus Veilport process, UID, GID, cgroup, domain, port/protocol, and best-effort running-process attachment while preserving kill-switch guarantees.
 13. Human and JSON status plus the shared client API expose connection state, server/route, ProTUN state/statistics, requested/applied features, port forwarding, integration adapter, restrictions, and stable errors.
 14. Network-conflict detection, bounded opt-in FD-based packet capture, redacted debug bundles, and opt-in crash reports pass privacy and permission tests. Connection feedback is unavailable unless its upstream gate is cleared.
-15. The CLI, Ratatui TUI, and Tauri GUI ship from the same monorepo, use only the shared client SDK, pass the generated capability matrix, and expose every applicable core capability without root access, ProTUN/Muon linking, duplicated behavior, or a second network stack.
+15. The CLI, iocraft TUI, and iced GUI ship from the same monorepo, use only the shared client SDK, pass the generated capability matrix, and expose every applicable core capability without root access, ProTUN/Muon linking, duplicated behavior, or a second network stack.
 16. The full conformance suite passes in `native`, `network-manager`, and `networkd` modes; NetworkManager and systemd-networkd remain optional and never own `veilport0` or privacy policy.
 17. CLI, TUI, GUI, daemon, credential agent, early firewall helper, systemd, Debian, Fedora, Arch, Nix, and NixOS flake artifacts build from the single root lockfile; headless packages do not pull GUI dependencies, and the NixOS module supports interactive login and read-only systemd-credential provisioning without secrets in the Nix store.
 18. `docs/official-parity.yaml` validates and every applicable `required` capability is `verified`; all exceptions are explicitly `blocked-upstream`, `not-applicable`, or `legacy-excluded` with current evidence.

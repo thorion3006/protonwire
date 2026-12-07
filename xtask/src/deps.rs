@@ -1,8 +1,11 @@
 //! `cargo xtask dep-graph` — enforces the monorepo dependency rules
 //! (PRD T-23 / NFR-39): frontends only talk to `veilport-client`, core-side
-//! crates stay frontend-agnostic, `ratatui`/`tauri` stay inside their apps,
-//! exactly one workspace `Cargo.lock` exists, and no dependency uses a
-//! wildcard version.
+//! crates stay frontend-agnostic, each UI toolkit stays inside its app
+//! (`iocraft` in the TUI; `iced`, its renderer/windowing crates and the
+//! desktop-integration crates in the GUI; `ratatui`, removed from the TUI in
+//! slice 6, and `tauri` stay accepted by the gates until slice 9 drops
+//! them), exactly one workspace `Cargo.lock` exists, and no dependency uses
+//! a wildcard version.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -54,16 +57,85 @@ const CORE_SIDE: &[&str] = &[
     "veilport-ipc",
     "veilport-frontend-api",
 ];
+/// Frontend applications and the presentation/desktop technology they use.
+/// The 2026-12-06 toolkit amendment to ADR-0001 moves the TUI to `iocraft`
+/// and the GUI to `iced` (with the `ksni` tray, `ashpd` portals and
+/// `notify-rust` notifications); the outgoing toolkits (`ratatui`, removed
+/// from the TUI in slice 6, and `tauri`) stay listed until slice 9 drops
+/// them from the gates. `veilport-design-tokens` is frontend-only (PRD
+/// §6.1, NFR-39). `zbus` is deliberately NOT here: a core-side
+/// adapter may one day need D-Bus (systemd-resolved, NetworkManager), and
+/// that is a placement decision, not a frontend-agnosticism one — see
+/// `UI_PLACEMENT`.
 const FRONTEND_TECH: &[&str] = &[
     "veilport-cli",
     "veilport-tui",
     "veilport-gui",
     "veilport-client",
     "clap",
+    // Target toolkits (ADR-0001 amendment, 2026-12-06).
+    "iocraft",
+    "iced",
+    // iced's renderer and windowing crates (PRD §6.1, NFR-39, SEC-22).
+    "winit",
+    "wgpu",
+    "tiny-skia",
+    "cosmic-text",
+    "ksni",
+    "ashpd",
+    "notify-rust",
+    "crossterm",
+    // Presentation tokens shared by the TUI and GUI (crate created in slice 3).
+    "veilport-design-tokens",
+    // Outgoing toolkits: ratatui leaves the TUI in slice 6; the gates keep
+    // accepting both until slice 9 drops them.
     "ratatui",
     "tauri",
     "tauri-build",
+    "wry",
 ];
+
+/// UI technology confined to one app directory: `(crate, allowed manifest
+/// prefix)`. A direct dependency on the crate from a manifest outside the
+/// prefix is a violation. `apps/gui/` covers both today's
+/// `apps/gui/src-tauri/Cargo.toml` and the iced crate's future
+/// `apps/gui/Cargo.toml`. During the toolkit transition (slices 2-9) BOTH
+/// the outgoing and the target toolkits are accepted in their app.
+const UI_PLACEMENT: &[(&str, &str)] = &[
+    // TUI — target toolkit.
+    ("iocraft", "apps/tui/"),
+    // Terminal backend shared by both TUI toolkits.
+    ("crossterm", "apps/tui/"),
+    // TUI — outgoing toolkit: slice 6 removes it from the TUI; the gate
+    // accepts it until slice 9.
+    ("ratatui", "apps/tui/"),
+    // GUI — target toolkit and desktop integration.
+    ("iced", "apps/gui/"),
+    // iced's renderer and windowing crates, if ever declared directly.
+    ("winit", "apps/gui/"),
+    ("wgpu", "apps/gui/"),
+    ("tiny-skia", "apps/gui/"),
+    ("cosmic-text", "apps/gui/"),
+    ("ksni", "apps/gui/"),
+    ("ashpd", "apps/gui/"),
+    ("notify-rust", "apps/gui/"),
+    // Our own D-Bus code (single instance). Widening this to the daemon
+    // or a core-side adapter needs an explicit, recorded decision.
+    ("zbus", "apps/gui/"),
+    // GUI — outgoing toolkit, until slice 9 removes it.
+    ("tauri", "apps/gui/"),
+    ("tauri-build", "apps/gui/"),
+    ("wry", "apps/gui/"),
+];
+
+/// iced's sub-crates (`iced_widget`, `iced_core`, ...) are held to the
+/// facade's placement, so the rule cannot be sidestepped by naming a
+/// sub-crate directly.
+const UI_PLACEMENT_PREFIXES: &[(&str, &str)] = &[("iced_", "apps/gui/")];
+
+/// Name prefixes that count as frontend technology for core-side crates,
+/// so naming an `iced_*` sub-crate cannot sidestep `FRONTEND_TECH`.
+const FRONTEND_TECH_PREFIXES: &[&str] = &["iced_"];
 
 pub fn run(root: &Path) -> Result<bool> {
     let metadata = cargo_metadata(root)?;
@@ -241,7 +313,11 @@ pub(crate) fn forbidden_edges(member: &str, deps: &[&str]) -> Vec<String> {
     }
     if CORE_SIDE.contains(&member) {
         for dep in deps {
-            if FRONTEND_TECH.contains(dep) {
+            if FRONTEND_TECH.contains(dep)
+                || FRONTEND_TECH_PREFIXES
+                    .iter()
+                    .any(|prefix| dep.starts_with(prefix))
+            {
                 violations.push(format!(
                     "{member} -> {dep} is forbidden: core-side crates stay frontend-agnostic (NFR-39)"
                 ));
@@ -251,20 +327,24 @@ pub(crate) fn forbidden_edges(member: &str, deps: &[&str]) -> Vec<String> {
     violations
 }
 
-/// UI technology is confined to its app directory.
+/// UI technology is confined to its app directory (`UI_PLACEMENT`).
 pub(crate) fn ui_crate_placement(manifest_rel: &str, deps: &[&str]) -> Vec<String> {
     let rel = manifest_rel.replace('\\', "/");
     let mut violations = Vec::new();
-    if deps.contains(&"ratatui") && !rel.starts_with("apps/tui/") {
-        violations.push(format!(
-            "ratatui is only allowed under apps/tui/ (found {rel})"
-        ));
-    }
-    for crate_name in ["tauri", "tauri-build"] {
-        if deps.contains(&crate_name) && !rel.starts_with("apps/gui/") {
-            violations.push(format!(
-                "{crate_name} is only allowed under apps/gui/ (found {rel})"
-            ));
+    for dep in deps {
+        let allowed = UI_PLACEMENT
+            .iter()
+            .find(|(crate_name, _)| crate_name == dep)
+            .or_else(|| {
+                UI_PLACEMENT_PREFIXES
+                    .iter()
+                    .find(|(prefix, _)| dep.starts_with(prefix))
+            })
+            .map(|(_, dir)| *dir);
+        if let Some(dir) = allowed
+            && !rel.starts_with(dir)
+        {
+            violations.push(format!("{dep} is only allowed under {dir} (found {rel})"));
         }
     }
     violations
@@ -759,6 +839,30 @@ mod tests {
     fn core_side_cannot_depend_on_frontend_tech() {
         assert!(!forbidden_edges("veilport-core", &["veilport-client", "clap"]).is_empty());
         assert!(!forbidden_edges("veilport-frontend-api", &["ratatui"]).is_empty());
+        for toolkit in [
+            "iocraft",
+            "iced",
+            "ksni",
+            "ashpd",
+            "notify-rust",
+            "crossterm",
+            "winit",
+            "wgpu",
+            "tiny-skia",
+            "cosmic-text",
+            "iced_widget",
+            "veilport-design-tokens",
+            "tauri",
+            "wry",
+        ] {
+            assert!(
+                !forbidden_edges("veilport-frontend-api", &[toolkit]).is_empty(),
+                "{toolkit} must count as frontend tech"
+            );
+            assert!(!forbidden_edges("veilport-core", &[toolkit]).is_empty());
+        }
+        // zbus is a placement question, not frontend tech (see FRONTEND_TECH).
+        assert!(forbidden_edges("veilport-store", &["zbus"]).is_empty());
         assert!(!forbidden_edges("veilport-store", &["veilport-gui"]).is_empty());
         assert!(forbidden_edges("veilport-core", &["serde", "protun"]).is_empty());
     }
@@ -773,6 +877,59 @@ mod tests {
         assert!(!ui_crate_placement("apps/cli/Cargo.toml", &["clap", "ratatui"]).is_empty());
         assert!(!ui_crate_placement("crates/core/Cargo.toml", &["tauri"]).is_empty());
         assert!(ui_crate_placement("apps/cli/Cargo.toml", &["clap"]).is_empty());
+    }
+
+    /// Slice 2 (toolkit transition): the target toolkits are accepted in
+    /// their own app and nowhere else, while the outgoing ones keep
+    /// passing in the gates until slice 9 drops them (ratatui already
+    /// leaves the TUI in slice 6).
+    #[test]
+    fn target_toolkits_are_confined() {
+        assert!(ui_crate_placement("apps/tui/Cargo.toml", &["iocraft", "crossterm"]).is_empty());
+        assert!(
+            ui_crate_placement(
+                "apps/gui/Cargo.toml",
+                &[
+                    "iced",
+                    "ksni",
+                    "ashpd",
+                    "notify-rust",
+                    "zbus",
+                    "iced_widget"
+                ]
+            )
+            .is_empty()
+        );
+        // Both toolkits side by side during the transition (the gates
+        // accept the outgoing ones until slice 9).
+        assert!(ui_crate_placement("apps/tui/Cargo.toml", &["ratatui", "iocraft"]).is_empty());
+        assert!(
+            ui_crate_placement("apps/gui/src-tauri/Cargo.toml", &["tauri", "wry", "iced"])
+                .is_empty()
+        );
+
+        assert!(!ui_crate_placement("apps/tui/Cargo.toml", &["iced"]).is_empty());
+        assert!(!ui_crate_placement("apps/tui/Cargo.toml", &["iced_widget"]).is_empty());
+        assert!(!ui_crate_placement("apps/tui/Cargo.toml", &["ksni"]).is_empty());
+        assert!(!ui_crate_placement("apps/gui/Cargo.toml", &["iocraft"]).is_empty());
+        assert!(!ui_crate_placement("apps/gui/Cargo.toml", &["crossterm"]).is_empty());
+        let renderers = ["winit", "wgpu", "tiny-skia", "cosmic-text"];
+        assert!(ui_crate_placement("apps/gui/Cargo.toml", &renderers).is_empty());
+        for renderer in renderers {
+            assert!(!ui_crate_placement("apps/tui/Cargo.toml", &[renderer]).is_empty());
+            assert!(!ui_crate_placement("crates/core/Cargo.toml", &[renderer]).is_empty());
+        }
+        assert!(!ui_crate_placement("apps/cli/Cargo.toml", &["zbus"]).is_empty());
+        assert!(!ui_crate_placement("apps/daemon/Cargo.toml", &["zbus"]).is_empty());
+        assert!(!ui_crate_placement("crates/frontend-api/Cargo.toml", &["iocraft"]).is_empty());
+        assert!(!ui_crate_placement("crates/frontend-api/Cargo.toml", &["iced"]).is_empty());
+        assert!(!ui_crate_placement("crates/core/Cargo.toml", &["notify-rust"]).is_empty());
+
+        let violations = ui_crate_placement("apps/cli/Cargo.toml", &["clap", "ashpd", "serde"]);
+        assert_eq!(
+            violations,
+            ["ashpd is only allowed under apps/gui/ (found apps/cli/Cargo.toml)"]
+        );
     }
 
     #[test]
