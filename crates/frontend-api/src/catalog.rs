@@ -51,7 +51,8 @@ pub struct ServerFilter {
     /// alpha-2; anything else refuses typed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub country: Option<String>,
-    /// Only servers in this city (exact catalog spelling).
+    /// Only servers in this city (the catalog spelling, ASCII
+    /// case-insensitive, as the `city` connect target matches).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub city: Option<String>,
     /// Required features: every one must hold.

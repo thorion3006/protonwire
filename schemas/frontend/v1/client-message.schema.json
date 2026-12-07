@@ -1252,7 +1252,7 @@
       "type": "object",
       "properties": {
         "city": {
-          "description": "Only servers in this city (exact catalog spelling).",
+          "description": "Only servers in this city (the catalog spelling, ASCII\ncase-insensitive, as the `city` connect target matches).",
           "type": [
             "string",
             "null"
