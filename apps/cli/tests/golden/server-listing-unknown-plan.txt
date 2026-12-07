@@ -1,0 +1,7 @@
+2 servers · catalog fetched 2026-12-06 10:40 UTC · plan: unknown (locks not marked)
+GB  2 servers, min load 12%
+  London  1 server
+    UK#42         12%
+  Manchester  1 server
+    UK#44         40%
+Fastest: UK#42 (London, GB)

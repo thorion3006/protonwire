@@ -1,0 +1,57 @@
+{
+  "filter": {
+    "country": "GB",
+    "include_offline": true
+  },
+  "revision": {
+    "etag": "\"etag-1\"",
+    "fetched_unix": 1796553600
+  },
+  "entitlement_known": true,
+  "total": 1,
+  "fastest_refusal": {
+    "code": "NO_ELIGIBLE_SERVER",
+    "exit": 5,
+    "message": "No server satisfied all requested constraints.",
+    "details": {
+      "eliminated": {
+        "offline": 1
+      }
+    }
+  },
+  "countries": [
+    {
+      "code": "GB",
+      "server_count": 1,
+      "min_load": 70,
+      "all_locked": false,
+      "cities": [
+        {
+          "name": "London",
+          "server_count": 1,
+          "min_load": 70,
+          "servers": [
+            {
+              "id": "id-UK#43",
+              "name": "UK#43",
+              "entry_country": "GB",
+              "exit_country": "GB",
+              "city": "London",
+              "load": 70,
+              "tier": 2,
+              "features": {
+                "secure_core": false,
+                "tor": false,
+                "p2p": false,
+                "streaming": false,
+                "ipv6": false,
+                "restricted": false
+              },
+              "status": "maintenance"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

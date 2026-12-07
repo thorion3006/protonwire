@@ -1,3 +1,4 @@
+Protected
 State:                connected
 Network integration:  auto
 Connection owner UID: 1000

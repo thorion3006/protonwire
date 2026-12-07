@@ -1,0 +1,1218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StatusWatchItem",
+  "description": "One item of the `veilport status --watch` stream (FR-127R): one NDJSON\nline with `--output json`, one `---`-separated document with\n`--output yaml`.\n\nThe stream opens with a `snapshot` (the full status document) once the\ndaemon answers, then carries every daemon `event` in order, each\nstate-changing event followed by a fresh `snapshot`. When the link to\nthe daemon drops, an `unlinked` item says when the next attempt is;\nwhen it comes back, a `linked` item and a snapshot marked `resync`\nfollow. Nothing is invented between items: each one reports something\nthe daemon said or a link change the client saw.",
+  "oneOf": [
+    {
+      "description": "The link to the daemon is up again after an `unlinked` item.",
+      "type": "object",
+      "properties": {
+        "daemon_version": {
+          "description": "The daemon's version from the handshake.",
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "linked"
+        },
+        "link": {
+          "description": "The link generation: 1 for the first link, one more for each\nrelink. Event sequence numbers restart when the daemon\nrestarts, so they compare only within one link.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "link",
+        "daemon_version"
+      ]
+    },
+    {
+      "description": "The daemon's full status.",
+      "type": "object",
+      "properties": {
+        "cause": {
+          "description": "Why the status was read.",
+          "$ref": "#/$defs/WatchCause"
+        },
+        "gap": {
+          "description": "Which events were missed, when `resync` is true.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WatchGap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "snapshot"
+        },
+        "link": {
+          "description": "The link generation (see `linked`).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "resync": {
+          "description": "Whether this status replaces events the stream did not carry:\na gap in the daemon's event sequence, or the time the link\nwas down.",
+          "type": "boolean"
+        },
+        "seq": {
+          "description": "The newest event sequence number this status reflects, when\nthe daemon reports it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "status": {
+          "description": "The status document, as `veilport status` prints it (boxed: it\nis much larger than the other items).",
+          "$ref": "#/$defs/StatusDocument"
+        }
+      },
+      "required": [
+        "kind",
+        "link",
+        "cause",
+        "resync",
+        "status"
+      ]
+    },
+    {
+      "description": "One daemon event, in sequence order.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "description": "The event.",
+          "$ref": "#/$defs/Event"
+        },
+        "kind": {
+          "type": "string",
+          "const": "event"
+        },
+        "link": {
+          "description": "The link generation (see `linked`).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "seq": {
+          "description": "The event's sequence number on this link.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "link",
+        "seq",
+        "event"
+      ]
+    },
+    {
+      "description": "The link to the daemon is down or could not be made; the client\ntries again after `retry_in_ms`.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "unlinked"
+        },
+        "link": {
+          "description": "The link generation that went down (0 when no link was made\nyet).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reason": {
+          "description": "What went wrong.",
+          "type": "string"
+        },
+        "retry_in_ms": {
+          "description": "Milliseconds until the next attempt.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "link",
+        "reason",
+        "retry_in_ms"
+      ]
+    }
+  ],
+  "$defs": {
+    "AgentFeatures": {
+      "description": "The LocalAgent feature request/applied set (the wire mirror of\nthe engine's agent settings for status rendering). `None` fields\nare \"no preference\" — never reported as active (T-20's rule).",
+      "type": "object",
+      "properties": {
+        "circumvention_routing": {
+          "description": "Censorship circumvention routing.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "netshield_level": {
+          "description": "The NetShield level.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetshieldLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port_forwarding": {
+          "description": "NAT-PMP port forwarding.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "random_nat": {
+          "description": "Moderate NAT.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "soft_jail": {
+          "description": "Safe mode (soft jail).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "split_tcp": {
+          "description": "VPN Accelerator (split TCP).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "AgentJail": {
+      "description": "One hard-jail entry the server reported.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The server's numeric code.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "message": {
+          "description": "The server's message: an untrusted display string, bounded and\nstripped of control characters by the daemon.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "The jail category.",
+          "$ref": "#/$defs/AgentJailReason"
+        }
+      },
+      "required": [
+        "reason",
+        "code",
+        "message"
+      ]
+    },
+    "AgentJailReason": {
+      "description": "The jail category (FR-7M).",
+      "oneOf": [
+        {
+          "description": "Bad user behavior.",
+          "type": "string",
+          "const": "bad-user-behavior"
+        },
+        {
+          "description": "The user is disabled.",
+          "type": "string",
+          "const": "disabled-user"
+        },
+        {
+          "description": "The plan tier is too low.",
+          "type": "string",
+          "const": "low-plan"
+        },
+        {
+          "description": "VPN 2FA is required.",
+          "type": "string",
+          "const": "need2fa"
+        },
+        {
+          "description": "An invoice is pending.",
+          "type": "string",
+          "const": "pending-invoice"
+        },
+        {
+          "description": "Too many simultaneous sessions.",
+          "type": "string",
+          "const": "session-over-limit"
+        },
+        {
+          "description": "The server waits for a client-challenge reply.",
+          "type": "string",
+          "const": "waiting-client-challenge-reply"
+        },
+        {
+          "description": "An internal server-side jail.",
+          "type": "string",
+          "const": "internal"
+        },
+        {
+          "description": "Any other jail reason.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "AgentWaitState": {
+      "description": "Why the LocalAgent session is waiting (FR-7M).",
+      "oneOf": [
+        {
+          "description": "Soft-jailed: features are restricted until the cause resolves.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "soft-jailed"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Hard-jailed: one entry per reason the server gave.",
+          "type": "object",
+          "properties": {
+            "jails": {
+              "description": "The server's jail entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AgentJail"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "hard-jailed"
+            }
+          },
+          "required": [
+            "kind",
+            "jails"
+          ]
+        }
+      ]
+    },
+    "CatalogRefreshResult": {
+      "description": "Outcome summary carried by [`Event::CatalogRefreshed`] (M2 S2):\nmirrors the S0 catalog seam's `fetch(etag) → Changed | NotModified`\nplus the stable refusal code on failure.",
+      "oneOf": [
+        {
+          "description": "The refresh fetched and committed a new catalog revision.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "changed"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "The upstream reported no change since the last fetch (an ETag\nmatch); the existing catalog stays authoritative.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "not-modified"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "The refresh was refused or failed; `code` is the stable\nmachine-readable reason (for example a persisted ER-16\nsuppression surfacing as [`crate::RpcErrorCode::RateLimited`]).",
+          "type": "object",
+          "properties": {
+            "code": {
+              "description": "Stable refusal code.",
+              "$ref": "#/$defs/RpcErrorCode"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "outcome",
+            "code"
+          ]
+        }
+      ]
+    },
+    "ConnectedServer": {
+      "description": "The server an active connection was opened to: the selection\nwinner recorded when the lane accepted the connect.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "The city, when the catalog exposes one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry_country": {
+          "description": "The route's entry country (equals the exit outside Secure Core).",
+          "type": "string"
+        },
+        "exit_country": {
+          "description": "The exit country.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The logical server ID.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The display name (`UK#42`, `CH-SE#1`, ...).",
+          "type": "string"
+        },
+        "tier": {
+          "description": "The minimum plan tier (0 free .. 3 PM).",
+          "type": "integer",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "entry_country",
+        "exit_country",
+        "tier"
+      ]
+    },
+    "ConnectionInfo": {
+      "description": "The active connection's details (FR-127M). Every field the daemon\ncannot fill truthfully yet is absent, never guessed.",
+      "type": "object",
+      "properties": {
+        "connected_since_unix": {
+          "description": "When the connection last reached the connected state (Unix\nseconds); absent while it is not connected. An engine-internal\nreconnect restarts it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "entry_ip": {
+          "description": "The entry address in use; absent until the engine reports the\nselected peer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_ips": {
+          "description": "The server's exit addresses, when the LocalAgent reported them;\nempty when unknown.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "port": {
+          "description": "The port in use, once a peer is selected.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "protocol": {
+          "description": "The transport in use, once a peer is selected.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SelectionProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server": {
+          "description": "The server the connection was opened to.",
+          "$ref": "#/$defs/ConnectedServer"
+        },
+        "started_unix": {
+          "description": "When the lane accepted the connect (Unix seconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stats": {
+          "description": "The newest traffic counters; absent until the engine reports a\nsample.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrafficStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "server",
+        "started_unix"
+      ]
+    },
+    "Event": {
+      "description": "Daemon events. Milestone 1 carries state transitions and notices;\nMilestone 2 adds the catalog-refresh summary, the account-change\nsignal, and the scheduler notice (S2). Richer events remain additive\nvariants in later milestones.",
+      "oneOf": [
+        {
+          "description": "The VPN state machine transitioned.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "Previous state.",
+              "$ref": "#/$defs/VpnState"
+            },
+            "kind": {
+              "type": "string",
+              "const": "state-changed"
+            },
+            "to": {
+              "description": "New state.",
+              "$ref": "#/$defs/VpnState"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "An informational or warning notice worth surfacing in clients.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notice"
+            },
+            "level": {
+              "description": "Severity of the notice.",
+              "$ref": "#/$defs/NoticeLevel"
+            },
+            "message": {
+              "description": "Already-redacted human-readable text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "level",
+            "message"
+          ]
+        },
+        {
+          "description": "A server-catalog refresh finished; the result summary lets\nstatus surfaces report the last refresh outcome (FR-123) and\ntells clients when server data changed (FR-9).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "catalog-refreshed"
+            },
+            "result": {
+              "description": "Outcome summary of the finished refresh.",
+              "$ref": "#/$defs/CatalogRefreshResult"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ]
+        },
+        {
+          "description": "The authenticated account changed — login, logout, session\nrefresh or import, or a stored-credential mutation. A bare\nsignal: clients re-query account state (FR-7H) on receipt.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "account-changed"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The single-flight metadata scheduler surfaced a condition worth\ndisplaying: the FR-11/FR-13I manual-refresh warning or an\nER-16 suppression notice. Same level+message shape as\n[`Event::Notice`], attributable to the scheduler so clients can\nroute it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "scheduler-notice"
+            },
+            "level": {
+              "description": "Severity of the notice.",
+              "$ref": "#/$defs/NoticeLevel"
+            },
+            "message": {
+              "description": "Already-redacted human-readable text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "level",
+            "message"
+          ]
+        },
+        {
+          "description": "The forwarded port changed (FR-93): one was assigned, it changed,\nor it was lost. A bare signal by design — the bus fans every\nevent out to EVERY local session, so the port itself is never\ncarried here; clients re-query [`crate::Request::GetState`],\nwhose `forwarded_port` is shown only to the connection owner\nand root.",
+          "type": "object",
+          "properties": {
+            "available": {
+              "description": "Whether a forwarded port is available after the change.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "forwarded-port-changed"
+            }
+          },
+          "required": [
+            "kind",
+            "available"
+          ]
+        }
+      ]
+    },
+    "FeatureSetting": {
+      "description": "One refusable LocalAgent feature setting's identity.",
+      "oneOf": [
+        {
+          "description": "NetShield level.",
+          "type": "string",
+          "const": "netshield"
+        },
+        {
+          "description": "VPN Accelerator (split TCP).",
+          "type": "string",
+          "const": "split-tcp"
+        },
+        {
+          "description": "Moderate NAT.",
+          "type": "string",
+          "const": "random-nat"
+        },
+        {
+          "description": "NAT-PMP port forwarding.",
+          "type": "string",
+          "const": "port-forwarding"
+        },
+        {
+          "description": "Safe mode (soft jail).",
+          "type": "string",
+          "const": "safe-mode"
+        },
+        {
+          "description": "Censorship circumvention routing.",
+          "type": "string",
+          "const": "circumvention-routing"
+        },
+        {
+          "description": "Secure-Core bounce.",
+          "type": "string",
+          "const": "bouncing"
+        }
+      ]
+    },
+    "FeaturesState": {
+      "description": "T-39's status block: the requested set, what the server APPLIED\n(`None` = unconfirmed — the negotiation is still running or the\nconnection left the confirmed state), and the settings the server\nexplicitly REFUSED. Refusals and the applied set are\ncomplementary answers to the current request.",
+      "type": "object",
+      "properties": {
+        "applied": {
+          "description": "What the server applied, once confirmed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentFeatures"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refused": {
+          "description": "The settings the server explicitly refused. Omitted from the wire\nwhen empty, so a missing key deserializes as \"nothing refused\".",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FeatureSetting"
+          }
+        },
+        "requested": {
+          "description": "What the daemon requests: the connect-time set, or the latest\nmid-session change (`UpdateFeatures`).",
+          "$ref": "#/$defs/AgentFeatures"
+        }
+      },
+      "required": [
+        "requested"
+      ]
+    },
+    "ForwardedPortPhase": {
+      "description": "The lease phase of a forwarded port (FR-92).",
+      "oneOf": [
+        {
+          "description": "No port yet: the mapping request is in flight or backing off.",
+          "type": "string",
+          "const": "requesting"
+        },
+        {
+          "description": "A port is forwarded and its lease is current.",
+          "type": "string",
+          "const": "active"
+        },
+        {
+          "description": "A port is forwarded but renewals are failing; it is lost at\n`expires_at_unix` unless a renewal succeeds.",
+          "type": "string",
+          "const": "expiring"
+        }
+      ]
+    },
+    "ForwardedPortState": {
+      "description": "The forwarded-port lease as status shows it (FR-92).",
+      "type": "object",
+      "properties": {
+        "expires_at_unix": {
+          "description": "When the gateway drops the mapping unless renewed (Unix seconds).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "failures": {
+          "description": "Consecutive failures: requests while requesting, renewals while\nexpiring; 0 while active.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "phase": {
+          "description": "The lease phase.",
+          "$ref": "#/$defs/ForwardedPortPhase"
+        },
+        "port": {
+          "description": "The forwarded external port (UDP and TCP); absent while\nrequesting.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "renew_at_unix": {
+          "description": "When the next renewal is due (Unix seconds).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "phase",
+        "failures"
+      ]
+    },
+    "KillSwitchMode": {
+      "description": "A kill-switch mode, in the config section's vocabulary.",
+      "oneOf": [
+        {
+          "description": "No kill switch.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Armed per connection; removed on teardown.",
+          "type": "string",
+          "const": "on"
+        },
+        {
+          "description": "Armed per connection and kept through every teardown until an\nexplicit authorized disable (FR-63).",
+          "type": "string",
+          "const": "permanent"
+        }
+      ]
+    },
+    "KillSwitchState": {
+      "description": "The host's kill switch: its configured mode and whether a switch of\nthe daemon's is installed right now (blocking non-tunnel traffic).",
+      "type": "object",
+      "properties": {
+        "engaged": {
+          "description": "Whether a switch is installed now.",
+          "type": "boolean"
+        },
+        "mode": {
+          "description": "The configured mode (host-wide).",
+          "$ref": "#/$defs/KillSwitchMode"
+        }
+      },
+      "required": [
+        "mode",
+        "engaged"
+      ]
+    },
+    "NetshieldLevel": {
+      "description": "A NetShield filtering level (the wire mirror of the engine's\nenum, in the config section's vocabulary).",
+      "oneOf": [
+        {
+          "description": "No filtering.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Malware only.",
+          "type": "string",
+          "const": "malware"
+        },
+        {
+          "description": "Ads, trackers, malware.",
+          "type": "string",
+          "const": "ads-trackers-malware"
+        },
+        {
+          "description": "Adult content plus ads, trackers, malware.",
+          "type": "string",
+          "const": "adult-ads-trackers-malware"
+        }
+      ]
+    },
+    "NetworkIntegration": {
+      "description": "Host network integration mode (PRD 6.6). Veilport always owns the tunnel\nand privacy policy; the mode only controls uplink observation and DNS\ncooperation.",
+      "oneOf": [
+        {
+          "description": "Pick NetworkManager or systemd-networkd when either owns the default\nuplink, otherwise native.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Observe netlink directly.",
+          "type": "string",
+          "const": "native"
+        },
+        {
+          "description": "Cooperate with NetworkManager.",
+          "type": "string",
+          "const": "network-manager"
+        },
+        {
+          "description": "Cooperate with systemd-networkd.",
+          "type": "string",
+          "const": "networkd"
+        }
+      ]
+    },
+    "NoticeLevel": {
+      "description": "Severity for [`Event::Notice`].",
+      "oneOf": [
+        {
+          "description": "Informational.",
+          "type": "string",
+          "const": "info"
+        },
+        {
+          "description": "Warning.",
+          "type": "string",
+          "const": "warning"
+        },
+        {
+          "description": "Error.",
+          "type": "string",
+          "const": "error"
+        }
+      ]
+    },
+    "RpcErrorCode": {
+      "description": "Machine-readable error taxonomy crossing the IPC boundary. Codes align\nwith the PRD 9.8 exit codes where one exists; clients map them directly.",
+      "oneOf": [
+        {
+          "description": "The requested capability is planned but not implemented yet.",
+          "type": "string",
+          "const": "not-implemented"
+        },
+        {
+          "description": "The request parameters failed validation.",
+          "type": "string",
+          "const": "invalid-params"
+        },
+        {
+          "description": "The client requested an unsupported protocol version.",
+          "type": "string",
+          "const": "unsupported-protocol"
+        },
+        {
+          "description": "The authenticated peer is not allowed to perform the request.",
+          "type": "string",
+          "const": "permission-denied"
+        },
+        {
+          "description": "No authenticated session exists for the peer's UID.",
+          "type": "string",
+          "const": "not-authenticated"
+        },
+        {
+          "description": "The account is not entitled to the requested capability.",
+          "type": "string",
+          "const": "entitlement-missing"
+        },
+        {
+          "description": "No server satisfies the requested constraints.",
+          "type": "string",
+          "const": "no-eligible-server"
+        },
+        {
+          "description": "The network is unavailable.",
+          "type": "string",
+          "const": "network-unavailable"
+        },
+        {
+          "description": "The tunnel failed to establish or broke down.",
+          "type": "string",
+          "const": "tunnel-failed"
+        },
+        {
+          "description": "The kill switch could not be enforced.",
+          "type": "string",
+          "const": "kill-switch-failed"
+        },
+        {
+          "description": "DNS could not be configured as requested.",
+          "type": "string",
+          "const": "dns-config-failed"
+        },
+        {
+          "description": "Firewall (nftables) configuration failed.",
+          "type": "string",
+          "const": "firewall-failed"
+        },
+        {
+          "description": "Split-tunnel policy could not be applied.",
+          "type": "string",
+          "const": "split-tunnel-failed"
+        },
+        {
+          "description": "Port forwarding failed.",
+          "type": "string",
+          "const": "port-forwarding-failed"
+        },
+        {
+          "description": "The daemon is busy and the request was not queued.",
+          "type": "string",
+          "const": "daemon-busy"
+        },
+        {
+          "description": "The configuration failed validation.",
+          "type": "string",
+          "const": "config-invalid"
+        },
+        {
+          "description": "The configured credential backend is unavailable.",
+          "type": "string",
+          "const": "credential-backend-unavailable"
+        },
+        {
+          "description": "No Secure Core route satisfies the request.",
+          "type": "string",
+          "const": "secure-core-unavailable"
+        },
+        {
+          "description": "The requested protocol is unavailable.",
+          "type": "string",
+          "const": "protocol-unavailable"
+        },
+        {
+          "description": "The requested capability has no verified public upstream flow\n(human verification, organization SSO, guest mode, feedback):\nfail closed with a stable code and remediation, never an\nautomatic retry or an undocumented endpoint (ER-17).",
+          "type": "string",
+          "const": "upstream-capability-blocked"
+        },
+        {
+          "description": "The upstream presented an authentication challenge this daemon\ncannot continue — an unknown 2FA or verification shape (PRD §7).\nFail closed: no retry, no untrusted URL, no approximation.",
+          "type": "string",
+          "const": "unsupported-challenge"
+        },
+        {
+          "description": "The request requires explicit user confirmation before it may\nproceed — the FR-11 early manual catalog refresh now, the FR-7D\nraw-password-storage and FR-7EA none-store confirmations later.\n`details` carries the typed [`ConfirmationRequirement`]\nenvelope; a confirmed retry echoes its single-use token.",
+          "type": "string",
+          "const": "confirmation-required"
+        },
+        {
+          "description": "The request was refused by a local suppression deadline or an\nupstream rate limit; the carried eligibility time governs the\nnext attempt and no path may bypass it (ER-16).",
+          "type": "string",
+          "const": "rate-limited"
+        },
+        {
+          "description": "The writable credential store failed its health check: restart\npersistence is at risk and operations that require durable\nlogin must fail (ER-18).",
+          "type": "string",
+          "const": "credential-persistence-unhealthy"
+        },
+        {
+          "description": "An internal daemon error without a more specific code.",
+          "type": "string",
+          "const": "internal"
+        }
+      ]
+    },
+    "SelectionProtocol": {
+      "description": "A required protocol as a selection constraint (§9.4's vocabulary;\nFR-23P's protocol-compatibility stage). `smart` is deliberately\nabsent — smart-protocol resolution is the connection plane's (M4).",
+      "oneOf": [
+        {
+          "description": "WireGuard over UDP.",
+          "type": "string",
+          "const": "wireguard-udp"
+        },
+        {
+          "description": "WireGuard over TCP.",
+          "type": "string",
+          "const": "wireguard-tcp"
+        },
+        {
+          "description": "TLS-based Stealth.",
+          "type": "string",
+          "const": "stealth"
+        }
+      ]
+    },
+    "StatusDocument": {
+      "description": "`veilport status` (FR-118, FR-127O), and the `status` of each\n`status --watch` snapshot.\n\nOptional sections are absent, never `null`, when the daemon does not\nreport them (no connection, or a caller who is not the connection\nowner).",
+      "type": "object",
+      "properties": {
+        "active_owner_uid": {
+          "description": "UID of the connection owner, if any.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "agent_wait": {
+          "description": "Why the server is holding the connection (FR-7M).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentWaitState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connection": {
+          "description": "The connection card (FR-127M): server, location, protocol and\nport, addresses, connected time and traffic. The daemon shows it\nonly to the connection owner and root, so it is absent for\neveryone else.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectionInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "daemon_version": {
+          "description": "The daemon build version.",
+          "type": "string"
+        },
+        "features": {
+          "description": "Requested, applied and refused connection features.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FeaturesState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "forwarded_port": {
+          "description": "The forwarded-port lease.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForwardedPortState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kill_switch": {
+          "description": "The host's kill-switch mode and whether a switch is installed now.\nA host fact every caller sees.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KillSwitchState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "network_integration": {
+          "description": "The network integration mode.",
+          "$ref": "#/$defs/NetworkIntegration"
+        },
+        "protocol_version": {
+          "description": "The IPC protocol version the daemon speaks.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "state": {
+          "description": "The VPN state.",
+          "$ref": "#/$defs/VpnState"
+        }
+      },
+      "required": [
+        "state",
+        "network_integration",
+        "daemon_version",
+        "protocol_version"
+      ]
+    },
+    "TrafficStats": {
+      "description": "WireGuard traffic counters for the active connection, as the engine\nlast reported them. Only as fresh as the engine's newest sample.",
+      "type": "object",
+      "properties": {
+        "last_handshake_age_secs": {
+          "description": "Seconds since the last WireGuard handshake.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "loss_ratio": {
+          "description": "The engine's estimated loss ratio (0.0 to 1.0); absent when the\nengine's estimate is not a number (JSON has no NaN).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "rtt_ms": {
+          "description": "The engine's estimated round-trip time (milliseconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rx_bytes": {
+          "description": "Bytes received through the tunnel.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tx_bytes": {
+          "description": "Bytes sent through the tunnel.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "rx_bytes",
+        "tx_bytes",
+        "last_handshake_age_secs",
+        "rtt_ms"
+      ]
+    },
+    "VpnState": {
+      "description": "High-level VPN state machine states.",
+      "oneOf": [
+        {
+          "description": "No tunnel exists.",
+          "type": "string",
+          "const": "disconnected"
+        },
+        {
+          "description": "A connection attempt is in progress.",
+          "type": "string",
+          "const": "connecting"
+        },
+        {
+          "description": "A tunnel is up.",
+          "type": "string",
+          "const": "connected"
+        },
+        {
+          "description": "A teardown is in progress.",
+          "type": "string",
+          "const": "disconnecting"
+        }
+      ]
+    },
+    "WatchCause": {
+      "description": "Why a `status --watch` snapshot was read.",
+      "oneOf": [
+        {
+          "description": "The first status after a link.",
+          "type": "string",
+          "const": "initial"
+        },
+        {
+          "description": "An event changed the daemon's state.",
+          "type": "string",
+          "const": "after-event"
+        },
+        {
+          "description": "A periodic refresh.",
+          "type": "string",
+          "const": "refresh"
+        },
+        {
+          "description": "Events were missed on a live link; this status replaces them.",
+          "type": "string",
+          "const": "resynchronized"
+        }
+      ]
+    },
+    "WatchGap": {
+      "description": "The events a resynchronized `status --watch` snapshot replaces.",
+      "type": "object",
+      "properties": {
+        "last_seen_seq": {
+          "description": "The newest event sequence number the stream reflected before the\ngap (on the previous link, after a relink); absent when none was\nknown.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "resumed_at_seq": {
+          "description": "The event sequence number the stream resumes at; absent when the\ndaemon does not report one.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

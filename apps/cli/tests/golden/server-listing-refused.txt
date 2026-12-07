@@ -1,0 +1,6 @@
+1 server · catalog fetched 2026-12-06 10:40 UTC (etag "etag-1") · plan: known
+Filter: country GB, including offline
+GB  1 server, min load 70%
+  London  1 server
+    UK#43         70%  maintenance
+Fastest: none — NO_ELIGIBLE_SERVER: No server satisfied all requested constraints.

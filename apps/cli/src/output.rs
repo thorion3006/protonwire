@@ -13,17 +13,18 @@ use serde::Serialize;
 use veilport_client::ClientError;
 use veilport_frontend_api::cli::{CliErrorBody, CliErrorCode, CliErrorDocument, OutputFormat};
 
-use crate::style::{Style, paint};
+use crate::style::{TermStyle, clean};
 
 /// What one invocation may print and ask.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Ctx {
     /// The `--output` format.
     pub format: OutputFormat,
-    /// Colour on stdout (a TTY and no `NO_COLOR`).
-    pub color: bool,
-    /// Colour on stderr (a TTY and no `NO_COLOR`).
-    pub color_err: bool,
+    /// How stdout is styled (colour only on a capable TTY without
+    /// `NO_COLOR`).
+    pub out: TermStyle,
+    /// How stderr is styled.
+    pub err: TermStyle,
     /// The input rules.
     pub interaction: Interaction,
 }
@@ -34,8 +35,8 @@ impl Ctx {
     pub(crate) fn plain() -> Self {
         Self {
             format: OutputFormat::Text,
-            color: false,
-            color_err: false,
+            out: TermStyle::plain(),
+            err: TermStyle::plain(),
             interaction: Interaction {
                 no_input: true,
                 yes: false,
@@ -49,12 +50,14 @@ impl Ctx {
         self.format != OutputFormat::Text
     }
 
-    /// Writes `warning: {message}` to stderr, in every format.
+    /// Writes `warning: {message}` to stderr, in every format. The
+    /// message may carry daemon text, so it is cleaned.
     pub(crate) fn warn(&self, message: &str) {
         let _ = writeln!(
             io::stderr().lock(),
-            "{} {message}",
-            paint("warning:", Style::Yellow, self.color_err)
+            "{} {}",
+            self.err.warning_prefix(),
+            clean(message)
         );
     }
 }
@@ -213,7 +216,8 @@ pub(crate) fn emit<T: Serialize>(
     match format {
         OutputFormat::Text => text(out, document),
         OutputFormat::Json => {
-            serde_json::to_writer_pretty(&mut *out, document).map_err(io::Error::other)?;
+            let json = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
+            out.write_all(&escape_c1(json))?;
             writeln!(out)
         }
         OutputFormat::Yaml => {
@@ -223,9 +227,42 @@ pub(crate) fn emit<T: Serialize>(
     }
 }
 
+/// Serialized JSON with DEL (U+007F) and the C1 controls (U+0080–U+009F)
+/// written as `\u00XX` escapes. serde_json escapes only U+0000–U+001F,
+/// so a server name carrying U+009B (CSI) or U+009D (OSC) would otherwise
+/// reach a terminal that acts on decoded C1 controls (`servers --json`
+/// read on a terminal). The result is the same JSON value.
+///
+/// Every byte outside ASCII in serde_json's output is inside a string, and
+/// in valid UTF-8 the pair `0xC2 0x80..=0x9F` is exactly U+0080–U+009F
+/// (`0xC2` is always a lead byte), so a byte scan is exact.
+pub(crate) fn escape_c1(json: Vec<u8>) -> Vec<u8> {
+    if !json.iter().any(|&b| b == 0x7f || b == 0xc2) {
+        return json;
+    }
+    let mut escaped = Vec::with_capacity(json.len() + 16);
+    let mut bytes = json.iter().copied().peekable();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            0x7f => escaped.extend_from_slice(b"\\u007f"),
+            0xc2 if bytes
+                .peek()
+                .is_some_and(|next| (0x80..=0x9f).contains(next)) =>
+            {
+                let code = bytes.next().unwrap_or_default();
+                escaped.extend_from_slice(format!("\\u{code:04x}").as_bytes());
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 /// Writes one item of a stream: a compact JSON line (NDJSON), or one YAML
 /// document opened by `---`. Flushes, so a reader sees each item as it
-/// happens.
+/// happens. A machine item is serialized before anything is written, so
+/// a write error (a closed pipe) keeps its own kind and a serialization
+/// error writes nothing.
 pub(crate) fn emit_stream_item<T: Serialize>(
     format: OutputFormat,
     out: &mut dyn Write,
@@ -235,8 +272,9 @@ pub(crate) fn emit_stream_item<T: Serialize>(
     match format {
         OutputFormat::Text => text(out, document)?,
         OutputFormat::Json => {
-            serde_json::to_writer(&mut *out, document).map_err(io::Error::other)?;
-            writeln!(out)?;
+            let mut line = escape_c1(serde_json::to_vec(document).map_err(io::Error::other)?);
+            line.push(b'\n');
+            out.write_all(&line)?;
         }
         OutputFormat::Yaml => {
             let yaml = serde_norway::to_string(document).map_err(io::Error::other)?;
@@ -248,10 +286,11 @@ pub(crate) fn emit_stream_item<T: Serialize>(
 }
 
 /// Writes `error` to `err`: `veilport: {message}` in text mode, the error
-/// document in json and yaml mode.
+/// document in json and yaml mode. The text line is cleaned of control
+/// characters: an RPC message is daemon text.
 pub(crate) fn report_error(
     format: OutputFormat,
-    color_err: bool,
+    style: TermStyle,
     error: &CliError,
     err: &mut dyn Write,
 ) -> io::Result<()> {
@@ -263,7 +302,7 @@ pub(crate) fn report_error(
                 CliError::Client(ClientError::DaemonUnavailable(_)) => error.message(),
                 other => other.to_string(),
             };
-            writeln!(err, "{} {text}", paint("veilport:", Style::Red, color_err))
+            writeln!(err, "{} {}", style.error_prefix(), clean(&text))
         }
         structured => emit(structured, err, &error.document(), |_, _| Ok(())),
     }
@@ -447,15 +486,76 @@ mod tests {
     fn the_text_error_is_one_prefixed_line() {
         let error = CliError::InputRequired("needs input".into());
         let mut err = Vec::new();
-        report_error(OutputFormat::Text, false, &error, &mut err).unwrap();
+        report_error(OutputFormat::Text, TermStyle::plain(), &error, &mut err).unwrap();
         assert_eq!(String::from_utf8(err).unwrap(), "veilport: needs input\n");
         let mut err = Vec::new();
-        report_error(OutputFormat::Text, true, &error, &mut err).unwrap();
+        let ansi16 = TermStyle::with_depth(veilport_design_tokens::ColorDepth::Ansi16);
+        report_error(OutputFormat::Text, ansi16, &error, &mut err).unwrap();
         assert!(
             String::from_utf8(err)
                 .unwrap()
                 .starts_with("\x1b[31mveilport:")
         );
+    }
+
+    /// An RPC message is daemon text: the text line carries no control
+    /// characters and stays one line, while the json document keeps the
+    /// message as sent (serde escapes it).
+    #[test]
+    fn the_text_error_line_is_cleaned_of_daemon_controls() {
+        let error = CliError::from(ClientError::Rpc(RpcError::new(
+            RpcErrorCode::NoEligibleServer,
+            "no \x1b[2Jserver\nveilport: spoofed",
+        )));
+        let mut err = Vec::new();
+        report_error(OutputFormat::Text, TermStyle::plain(), &error, &mut err).unwrap();
+        let line = String::from_utf8(err).unwrap();
+        assert_eq!(line.matches('\n').count(), 1, "{line:?}");
+        assert!(!line.contains('\x1b'), "{line:?}");
+        let mut err = Vec::new();
+        report_error(OutputFormat::Json, TermStyle::plain(), &error, &mut err).unwrap();
+        assert!(!err.contains(&0x1b), "json escapes control characters");
+        let document: serde_json::Value = serde_json::from_slice(&err).unwrap();
+        assert_eq!(
+            document["error"]["message"],
+            "no \x1b[2Jserver\nveilport: spoofed"
+        );
+    }
+
+    /// Review finding: serde_json writes DEL and the C1 controls raw, so
+    /// U+009B (CSI) or U+009D (OSC) in a server name reached a terminal
+    /// reading `servers --json` or a watch stream. JSON now escapes them
+    /// (the value is unchanged); YAML already does.
+    #[test]
+    fn machine_output_escapes_del_and_c1_controls() {
+        let value = serde_json::json!({
+            "name": "UK#1\u{9b}31m\u{9d}0;t\u{7f}",
+            "city": "Zürich ¡ \u{80}\u{9f}\u{a0}",
+        });
+        let raw_c1 = |bytes: &[u8]| {
+            bytes.contains(&0x7f)
+                || bytes
+                    .windows(2)
+                    .any(|w| w[0] == 0xc2 && (0x80..=0x9f).contains(&w[1]))
+        };
+        for format in [OutputFormat::Json, OutputFormat::Yaml] {
+            let mut document = Vec::new();
+            emit(format, &mut document, &value, |_, _| Ok(())).unwrap();
+            let mut item = Vec::new();
+            emit_stream_item(format, &mut item, &value, |_, _| Ok(())).unwrap();
+            for out in [&document, &item] {
+                assert!(!raw_c1(out), "{format:?}: {}", String::from_utf8_lossy(out));
+            }
+            if format == OutputFormat::Json {
+                let back: serde_json::Value = serde_json::from_slice(&document).unwrap();
+                assert_eq!(back, value, "the same JSON value");
+                let back: serde_json::Value = serde_json::from_slice(&item).unwrap();
+                assert_eq!(back, value);
+                let text = String::from_utf8(item).unwrap();
+                assert!(text.contains(r"UK#1\u009b31m\u009d0;t\u007f"), "{text}");
+                assert!(text.contains("Zürich ¡ \\u0080\\u009f\u{a0}"), "{text}");
+            }
+        }
     }
 
     #[test]

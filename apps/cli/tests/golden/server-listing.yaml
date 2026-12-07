@@ -1,0 +1,116 @@
+filter:
+  include_offline: true
+revision:
+  etag: '"etag-1"'
+  fetched_unix: 1796553600
+entitlement_known: true
+total: 5
+fastest:
+  id: id-UK#42
+  name: UK#42
+  entry_country: GB
+  exit_country: GB
+  city: London
+  tier: 2
+  signals:
+    provenance: catalog-only
+    proton_score: 1.23
+    load: 12
+countries:
+- code: CH
+  server_count: 1
+  min_load: 8
+  all_locked: true
+  cities:
+  - name: Zurich
+    server_count: 1
+    min_load: 8
+    servers:
+    - id: id-CH#1
+      name: CH#1
+      entry_country: CH
+      exit_country: CH
+      city: Zurich
+      load: 8
+      tier: 2
+      features:
+        secure_core: false
+        tor: true
+        p2p: false
+        streaming: false
+        ipv6: false
+        restricted: false
+      status: online
+      locked: account-tier
+- code: GB
+  server_count: 4
+  min_load: 12
+  all_locked: false
+  cities:
+  - name: London
+    server_count: 3
+    min_load: 12
+    servers:
+    - id: id-UK#42
+      name: UK#42
+      entry_country: GB
+      exit_country: GB
+      city: London
+      load: 12
+      tier: 2
+      features:
+        secure_core: false
+        tor: false
+        p2p: true
+        streaming: true
+        ipv6: true
+        restricted: false
+      status: online
+    - id: id-CH-UK#1
+      name: CH-UK#1
+      entry_country: CH
+      exit_country: GB
+      city: London
+      load: 30
+      tier: 2
+      features:
+        secure_core: true
+        tor: false
+        p2p: false
+        streaming: false
+        ipv6: false
+        restricted: false
+      status: online
+      locked: plan-feature
+    - id: id-UK#43
+      name: UK#43
+      entry_country: GB
+      exit_country: GB
+      city: London
+      tier: 2
+      features:
+        secure_core: false
+        tor: false
+        p2p: false
+        streaming: false
+        ipv6: false
+        restricted: false
+      status: maintenance
+  - server_count: 1
+    min_load: 20
+    servers:
+    - id: id-UK#50
+      name: UK#50
+      entry_country: GB
+      exit_country: GB
+      load: 20
+      tier: 3
+      features:
+        secure_core: false
+        tor: false
+        p2p: false
+        streaming: false
+        ipv6: false
+        restricted: false
+      status: online
+      locked: account-tier

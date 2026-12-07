@@ -12,14 +12,18 @@
 //! Documents the CLI prints that already exist as wire types are reused as
 //! they are: [`AccountStatus`], [`SelectionResult`], [`GroupsCatalog`],
 //! [`GroupDetails`] and [`ServersRefreshReport`].
+//!
+//! `veilport status --watch` prints a stream of [`StatusWatchItem`]s, one
+//! per NDJSON line or `---`-separated YAML document (FR-127R).
 
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AccountStatus, AgentWaitState, DaemonState, FeaturesState, ForwardedPortState, GroupDetails,
-    GroupsCatalog, NetworkIntegration, RpcErrorCode, SelectionResult, ServersRefreshReport,
-    VpnState,
+    AccountStatus, AgentWaitState, CatalogRevision, ConnectionInfo, CountryNode, DaemonState,
+    Event, FeaturesState, ForwardedPortState, GroupDetails, GroupsCatalog, KillSwitchState,
+    NetworkIntegration, RpcErrorCode, SelectedServer, SelectionResult, ServerFilter,
+    ServersRefreshReport, VpnState,
 };
 
 /// The global `--output` format (FR-127O).
@@ -35,12 +39,13 @@ pub enum OutputFormat {
     Yaml,
 }
 
-/// `veilport status` (FR-118, FR-127O).
+/// `veilport status` (FR-118, FR-127O), and the `status` of each
+/// `status --watch` snapshot.
 ///
 /// Optional sections are absent, never `null`, when the daemon does not
 /// report them (no connection, or a caller who is not the connection
 /// owner).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatusDocument {
     /// The VPN state.
     pub state: VpnState,
@@ -62,6 +67,16 @@ pub struct StatusDocument {
     /// Why the server is holding the connection (FR-7M).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_wait: Option<AgentWaitState>,
+    /// The connection card (FR-127M): server, location, protocol and
+    /// port, addresses, connected time and traffic. The daemon shows it
+    /// only to the connection owner and root, so it is absent for
+    /// everyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<ConnectionInfo>,
+    /// The host's kill-switch mode and whether a switch is installed now.
+    /// A host fact every caller sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kill_switch: Option<KillSwitchState>,
 }
 
 impl From<&DaemonState> for StatusDocument {
@@ -75,21 +90,153 @@ impl From<&DaemonState> for StatusDocument {
             features: state.features.clone(),
             forwarded_port: state.forwarded_port.clone(),
             agent_wait: state.agent_wait.clone(),
+            connection: state.connection.as_deref().cloned(),
+            kill_switch: state.kill_switch,
         }
     }
 }
 
-/// `veilport servers`: a summary of the cached catalog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ServersDocument {
-    /// Logical servers in the cached catalog (0 when nothing is cached).
-    pub logical_servers: usize,
-    /// The cached revision's `ETag`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub etag: Option<String>,
-    /// When the cached revision was fetched (Unix seconds).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fetched_unix: Option<u64>,
+/// `veilport servers` in list mode (FR-127RA): the filtered catalog as a
+/// country → city → server tree, with the server core would pick as
+/// fastest under the same filters, or why it picks none.
+///
+/// Locked servers stay listed with their lock. An empty listing is not an
+/// error.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerListingDocument {
+    /// The filters the daemon applied, as requested.
+    pub filter: ServerFilter,
+    /// The cached catalog revision the listing comes from; absent when
+    /// nothing is cached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<CatalogRevision>,
+    /// Whether the account's plan was known when the locks were marked.
+    /// `false` means no server carries a lock because the plan is
+    /// unknown, not because every server is usable.
+    pub entitlement_known: bool,
+    /// How many servers the listing has.
+    pub total: u64,
+    /// The server core would pick as fastest under the same filters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fastest: Option<SelectedServer>,
+    /// Why core picks no fastest server: the error `servers --fastest`
+    /// and `select fastest` would fail with, as an error-document body
+    /// (its `exit` is the code those commands would exit with; the
+    /// listing itself still exits 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fastest_refusal: Option<CliErrorBody>,
+    /// The countries, by code.
+    pub countries: Vec<CountryNode>,
+}
+
+/// `veilport servers --fastest` (FR-127RA): the single server core would
+/// pick as fastest under the filters, without connecting. It is the same
+/// pick `veilport select fastest` makes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerPickDocument {
+    /// The pick.
+    pub server: SelectedServer,
+    /// The filters the daemon applied, as requested.
+    pub filter: ServerFilter,
+    /// The cached catalog revision the pick comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<CatalogRevision>,
+    /// Whether the account's plan was known when the pick was made.
+    pub entitlement_known: bool,
+}
+
+/// One item of the `veilport status --watch` stream (FR-127R): one NDJSON
+/// line with `--output json`, one `---`-separated document with
+/// `--output yaml`.
+///
+/// The stream opens with a `snapshot` (the full status document) once the
+/// daemon answers, then carries every daemon `event` in order, each
+/// state-changing event followed by a fresh `snapshot`. When the link to
+/// the daemon drops, an `unlinked` item says when the next attempt is;
+/// when it comes back, a `linked` item and a snapshot marked `resync`
+/// follow. Nothing is invented between items: each one reports something
+/// the daemon said or a link change the client saw.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum StatusWatchItem {
+    /// The link to the daemon is up again after an `unlinked` item.
+    Linked {
+        /// The link generation: 1 for the first link, one more for each
+        /// relink. Event sequence numbers restart when the daemon
+        /// restarts, so they compare only within one link.
+        link: u32,
+        /// The daemon's version from the handshake.
+        daemon_version: String,
+    },
+    /// The daemon's full status.
+    Snapshot {
+        /// The link generation (see `linked`).
+        link: u32,
+        /// Why the status was read.
+        cause: WatchCause,
+        /// Whether this status replaces events the stream did not carry:
+        /// a gap in the daemon's event sequence, or the time the link
+        /// was down.
+        resync: bool,
+        /// Which events were missed, when `resync` is true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gap: Option<WatchGap>,
+        /// The newest event sequence number this status reflects, when
+        /// the daemon reports it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+        /// The status document, as `veilport status` prints it (boxed: it
+        /// is much larger than the other items).
+        status: Box<StatusDocument>,
+    },
+    /// One daemon event, in sequence order.
+    Event {
+        /// The link generation (see `linked`).
+        link: u32,
+        /// The event's sequence number on this link.
+        seq: u64,
+        /// The event.
+        event: Event,
+    },
+    /// The link to the daemon is down or could not be made; the client
+    /// tries again after `retry_in_ms`.
+    Unlinked {
+        /// The link generation that went down (0 when no link was made
+        /// yet).
+        link: u32,
+        /// What went wrong.
+        reason: String,
+        /// Milliseconds until the next attempt.
+        retry_in_ms: u64,
+    },
+}
+
+/// Why a `status --watch` snapshot was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum WatchCause {
+    /// The first status after a link.
+    Initial,
+    /// An event changed the daemon's state.
+    AfterEvent,
+    /// A periodic refresh.
+    Refresh,
+    /// Events were missed on a live link; this status replaces them.
+    Resynchronized,
+}
+
+/// The events a resynchronized `status --watch` snapshot replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WatchGap {
+    /// The newest event sequence number the stream reflected before the
+    /// gap (on the previous link, after a relink); absent when none was
+    /// known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_seq: Option<u64>,
+    /// The event sequence number the stream resumes at; absent when the
+    /// daemon does not report one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_at_seq: Option<u64>,
 }
 
 /// `veilport daemon status`.
@@ -315,12 +462,14 @@ pub fn root_schemas() -> Vec<(&'static str, schemars::Schema)> {
         ("selection", schema_for!(SelectionResult)),
         ("groups-catalog", schema_for!(GroupsCatalog)),
         ("group-details", schema_for!(GroupDetails)),
-        ("servers", schema_for!(ServersDocument)),
+        ("server-listing", schema_for!(ServerListingDocument)),
+        ("server-pick", schema_for!(ServerPickDocument)),
         ("servers-refresh-report", schema_for!(ServersRefreshReport)),
         ("forwarded-port", schema_for!(ForwardedPortDocument)),
         ("daemon-status", schema_for!(DaemonStatusDocument)),
         ("login", schema_for!(LoginDocument)),
         ("error", schema_for!(CliErrorDocument)),
+        ("status-watch", schema_for!(StatusWatchItem)),
     ]
 }
 
@@ -360,11 +509,18 @@ mod tests {
     #[test]
     fn every_root_schema_generates() {
         let schemas = root_schemas();
-        assert_eq!(schemas.len(), 11);
+        assert_eq!(schemas.len(), 13);
         let mut names: Vec<&str> = schemas.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 11, "schema names must be unique");
+        assert_eq!(names.len(), 13, "schema names must be unique");
+        for name in ["server-listing", "server-pick", "status-watch"] {
+            assert!(names.contains(&name), "{name} is published");
+        }
+        assert!(
+            !names.contains(&"servers"),
+            "the slice-5 summary document is replaced by server-listing"
+        );
         for (name, schema) in schemas {
             assert!(
                 serde_json::to_value(&schema).is_ok(),
@@ -438,6 +594,167 @@ mod tests {
             state.network_integration.as_str(),
             document["network_integration"]
         );
+    }
+
+    fn card() -> ConnectionInfo {
+        ConnectionInfo {
+            server: crate::ConnectedServer {
+                id: "srv-42".into(),
+                name: "UK#42".into(),
+                entry_country: "CH".into(),
+                exit_country: "GB".into(),
+                city: Some("London".into()),
+                tier: 2,
+            },
+            entry_ip: Some("185.0.0.1".into()),
+            exit_ips: vec!["185.0.0.2".into()],
+            protocol: Some(crate::SelectionProtocol::WireguardUdp),
+            port: Some(51820),
+            started_unix: 1_000,
+            connected_since_unix: Some(1_005),
+            stats: Some(crate::TrafficStats {
+                rx_bytes: 2048,
+                tx_bytes: 1024,
+                last_handshake_age_secs: 3,
+                rtt_ms: 20,
+                loss_ratio: Some(0.0),
+            }),
+        }
+    }
+
+    /// Slice 5b: the card and the kill switch are additive keys; every
+    /// key the slice-5 document had keeps its name and value.
+    #[test]
+    fn the_status_document_carries_the_card_and_kill_switch() {
+        let mut state = state();
+        state.connection = Some(Box::new(card()));
+        state.kill_switch = Some(KillSwitchState {
+            mode: crate::KillSwitchMode::Permanent,
+            engaged: true,
+        });
+        let document = serde_json::to_value(StatusDocument::from(&state)).unwrap();
+        assert_eq!(document["connection"]["server"]["name"], "UK#42");
+        assert_eq!(document["connection"]["protocol"], "wireguard-udp");
+        assert_eq!(document["connection"]["stats"]["rx_bytes"], 2048);
+        assert_eq!(
+            document["kill_switch"],
+            serde_json::json!({"mode": "permanent", "engaged": true})
+        );
+        let without = serde_json::to_value(StatusDocument::from(&self::state())).unwrap();
+        let mut stripped = document.as_object().unwrap().clone();
+        stripped.remove("connection");
+        stripped.remove("kill_switch");
+        assert_eq!(serde_json::Value::Object(stripped), without);
+        let back: StatusDocument = serde_json::from_value(document).unwrap();
+        assert_eq!(back, StatusDocument::from(&state));
+    }
+
+    #[test]
+    fn the_listing_document_carries_a_refusal_body() {
+        let document = ServerListingDocument {
+            filter: ServerFilter {
+                country: Some("GB".into()),
+                ..ServerFilter::default()
+            },
+            revision: Some(CatalogRevision {
+                etag: Some("\"e\"".into()),
+                fetched_unix: 1_000,
+            }),
+            entitlement_known: true,
+            total: 0,
+            fastest: None,
+            fastest_refusal: Some(CliErrorBody {
+                code: CliErrorCode::NoEligibleServer,
+                exit: 5,
+                message: "no server".into(),
+                details: None,
+            }),
+            countries: Vec::new(),
+        };
+        let value = serde_json::to_value(&document).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "filter": {"country": "GB"},
+                "revision": {"etag": "\"e\"", "fetched_unix": 1000},
+                "entitlement_known": true,
+                "total": 0,
+                "fastest_refusal": {"code": "NO_ELIGIBLE_SERVER", "exit": 5, "message": "no server"},
+                "countries": [],
+            })
+        );
+        let back: ServerListingDocument = serde_json::from_value(value).unwrap();
+        assert_eq!(back, document);
+    }
+
+    /// Each watch item is tagged by `kind`, and optional keys are absent,
+    /// never `null`.
+    #[test]
+    fn watch_items_serialize_tagged_by_kind() {
+        let linked = StatusWatchItem::Linked {
+            link: 2,
+            daemon_version: "0.1.0".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&linked).unwrap(),
+            serde_json::json!({"kind": "linked", "link": 2, "daemon_version": "0.1.0"})
+        );
+        let snapshot = StatusWatchItem::Snapshot {
+            link: 1,
+            cause: WatchCause::Resynchronized,
+            resync: true,
+            gap: Some(WatchGap {
+                last_seen_seq: Some(17),
+                resumed_at_seq: Some(23),
+            }),
+            seq: Some(23),
+            status: Box::new(StatusDocument::from(&state())),
+        };
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["kind"], "snapshot");
+        assert_eq!(value["cause"], "resynchronized");
+        assert_eq!(value["resync"], true);
+        assert_eq!(
+            value["gap"],
+            serde_json::json!({"last_seen_seq": 17, "resumed_at_seq": 23})
+        );
+        assert_eq!(value["status"]["state"], "connected");
+        let plain = StatusWatchItem::Snapshot {
+            link: 1,
+            cause: WatchCause::AfterEvent,
+            resync: false,
+            gap: None,
+            seq: None,
+            status: Box::new(StatusDocument::from(&state())),
+        };
+        let value = serde_json::to_value(&plain).unwrap();
+        assert_eq!(value["cause"], "after-event");
+        assert!(value.get("gap").is_none() && value.get("seq").is_none());
+        let event = StatusWatchItem::Event {
+            link: 1,
+            seq: 18,
+            event: Event::StateChanged {
+                from: VpnState::Connecting,
+                to: VpnState::Connected,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({"kind": "event", "link": 1, "seq": 18,
+                "event": {"kind": "state-changed", "from": "connecting", "to": "connected"}})
+        );
+        let unlinked = StatusWatchItem::Unlinked {
+            link: 1,
+            reason: "eof".into(),
+            retry_in_ms: 250,
+        };
+        let value = serde_json::to_value(&unlinked).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"kind": "unlinked", "link": 1, "reason": "eof", "retry_in_ms": 250})
+        );
+        let back: StatusWatchItem = serde_json::from_value(value).unwrap();
+        assert!(matches!(back, StatusWatchItem::Unlinked { link: 1, .. }));
     }
 
     #[test]

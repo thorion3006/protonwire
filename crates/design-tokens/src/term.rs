@@ -284,15 +284,40 @@ pub fn to_term(color: Rgb, depth: ColorDepth) -> Option<TermColor> {
     }
 }
 
-/// `text` with every control character except `\n` and `\t` removed.
+/// `text` with every control character except `\n` and `\t` removed,
+/// along with the invisible formatting characters that change how a line
+/// reads: the bidi marks, embeddings, overrides and isolates (U+061C,
+/// U+200E/F, U+202A–U+202E, U+2066–U+2069), the zero-width characters
+/// (U+200B–U+200D, U+2060) and the byte-order mark (U+FEFF). The line
+/// and paragraph separators U+2028/U+2029 become `\n`.
 ///
 /// Server, city and logical names and daemon messages are untrusted; an
 /// embedded `ESC`/CSI/OSC sequence could clear or spoof the screen, set the
-/// window title, or end a status colour early.
+/// window title, or end a status colour early, and a right-to-left
+/// override or a zero-width character could reverse the rest of a line or
+/// make one server's name pass for another's.
 pub fn strip_controls(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .filter_map(|c| match c {
+            '\n' | '\t' => Some(c),
+            '\u{2028}' | '\u{2029}' => Some('\n'),
+            c if c.is_control() || is_invisible_format(c) => None,
+            c => Some(c),
+        })
         .collect()
+}
+
+/// The invisible formatting characters [`strip_controls`] drops.
+const fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 /// `text` in the foreground colour, followed by a reset. Control
@@ -601,5 +626,30 @@ mod tests {
         // Newlines and tabs survive.
         assert_eq!(paint_fg("a\tb\nc\r", None), "a\tb\nc");
         assert_eq!(strip_controls("Zürich\u{7f}#1"), "Zürich#1");
+    }
+
+    /// Bidi overrides and isolates, zero-width characters and the BOM are
+    /// dropped (a name cannot reverse or hide the rest of its line);
+    /// U+2028/U+2029 become `\n`, so a caller that flattens lines
+    /// flattens them too. Ordinary non-ASCII text is untouched.
+    #[test]
+    fn strip_controls_drops_invisible_formatting() {
+        let hostile =
+            "CH#1\u{202e}%05 daol\u{202c} UK\u{200b}#2\u{2066}x\u{2069}\u{feff}\u{61c}\u{200e}";
+        assert_eq!(strip_controls(hostile), "CH#1%05 daol UK#2x");
+        assert_eq!(strip_controls("a\u{2028}b\u{2029}c"), "a\nb\nc");
+        for c in [
+            '\u{202a}', '\u{202d}', '\u{2067}', '\u{2068}', '\u{200c}', '\u{200d}', '\u{200f}',
+            '\u{2060}',
+        ] {
+            assert_eq!(
+                strip_controls(&format!("a{c}b")),
+                "ab",
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        assert_eq!(strip_controls("São Paulo · Zürich"), "São Paulo · Zürich");
+        assert_eq!(paint_fg("x\u{202e}y", None), "xy");
     }
 }

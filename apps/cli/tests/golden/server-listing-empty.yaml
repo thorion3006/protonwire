@@ -1,0 +1,14 @@
+filter:
+  country: IS
+  city: Reykjavik
+  max_load: 10
+revision:
+  etag: '"etag-1"'
+  fetched_unix: 1796553600
+entitlement_known: true
+total: 0
+fastest_refusal:
+  code: NO_ELIGIBLE_SERVER
+  exit: 5
+  message: No server satisfied all requested constraints.
+countries: []
