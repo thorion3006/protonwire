@@ -1,0 +1,372 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UserLists",
+  "description": "The requesting user's recent and pinned targets.",
+  "type": "object",
+  "properties": {
+    "pinned": {
+      "description": "Pinned targets in the order they were pinned, at most\n[`PINS_MAX`].",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ConnectTarget"
+      }
+    },
+    "recents": {
+      "description": "Recent targets, newest first, one entry per target, at most\n[`RECENTS_MAX`].",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RecentEntry"
+      }
+    }
+  },
+  "required": [
+    "recents",
+    "pinned"
+  ],
+  "$defs": {
+    "ConnectTarget": {
+      "description": "The connection target grammar (PRD 9.2). The daemon validates and resolves\nit; clients only construct it.",
+      "oneOf": [
+        {
+          "description": "`veilport connect fastest`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fastest"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "`veilport connect random`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "random"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "`connect country <ISO-3166-1-alpha-2>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "country"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "country": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "country"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect state <STATE_OR_REGION>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "state"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "state_or_region": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state_or_region"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect city <CITY_NAME>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "city"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect server <SERVER_NAME>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "server"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "server": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "server"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect p2p` / `connect tor`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "special"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "class": {
+                  "$ref": "#/$defs/SpecialClass"
+                }
+              },
+              "required": [
+                "class"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect gateway <GATEWAY_NAME>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "gateway"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "gateway": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "gateway"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect secure-core` with optional entry/exit country constraints.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "secure-core"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "entry_country": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "exit_country": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect group <namespaced-group-id>` (for example `proton:fastest-country`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "group"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "group_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group_id"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "`connect profile <PROFILE_NAME>`",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "profile"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "profile": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "profile"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
+      ]
+    },
+    "ConnectedServer": {
+      "description": "The server an active connection was opened to: the selection\nwinner recorded when the lane accepted the connect.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "The city, when the catalog exposes one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry_country": {
+          "description": "The route's entry country (equals the exit outside Secure Core).",
+          "type": "string"
+        },
+        "exit_country": {
+          "description": "The exit country.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The logical server ID.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The display name (`UK#42`, `CH-SE#1`, ...).",
+          "type": "string"
+        },
+        "tier": {
+          "description": "The minimum plan tier (0 free .. 3 PM).",
+          "type": "integer",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "entry_country",
+        "exit_country",
+        "tier"
+      ]
+    },
+    "RecentEntry": {
+      "description": "One recently used connection target: a connect becomes a recent only\nonce its connection first reaches Connected (a connect that never\nconnected is not offered as \"last used\").",
+      "type": "object",
+      "properties": {
+        "at_unix": {
+          "description": "When the connection first reached Connected (Unix seconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "server": {
+          "description": "The server that target resolved to last time.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectedServer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "description": "The target as the user asked for it (connecting to it again\nre-runs selection).",
+          "$ref": "#/$defs/ConnectTarget"
+        }
+      },
+      "required": [
+        "target",
+        "at_unix"
+      ]
+    },
+    "SpecialClass": {
+      "description": "Special server classes addressed without a name (PRD 9.2).",
+      "type": "string",
+      "enum": [
+        "p2p",
+        "tor"
+      ]
+    }
+  }
+}

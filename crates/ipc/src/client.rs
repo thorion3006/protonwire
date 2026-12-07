@@ -451,6 +451,17 @@ impl IpcClient {
     /// instead of blocking for the socket timeout or consuming a stranded
     /// late response.
     pub fn next_event(&mut self) -> io::Result<EventEnvelope> {
+        self.next_event_within(self.timeout)
+    }
+
+    /// [`IpcClient::next_event`] with its own wait instead of the request
+    /// timeout (redesign slice 4): an event loop that must also notice a
+    /// shutdown request polls in short slices. Expiry is the same
+    /// [`io::ErrorKind::TimedOut`] "no event yet", a partial frame is
+    /// kept for the next call, and a zero wait is raised to one
+    /// millisecond (a zero socket timeout would block forever).
+    pub fn next_event_within(&mut self, wait: Duration) -> io::Result<EventEnvelope> {
+        let wait = wait.max(Duration::from_millis(1));
         if self.poisoned {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
@@ -461,10 +472,8 @@ impl IpcClient {
         if let Some(envelope) = self.pending_events.pop_front() {
             return Ok(envelope);
         }
-        let deadline = Instant::now() + self.timeout;
-        let _ = self
-            .stream
-            .set_read_timeout(Some(READ_POLL.min(self.timeout)));
+        let deadline = Instant::now() + wait;
+        let _ = self.stream.set_read_timeout(Some(READ_POLL.min(wait)));
         let outcome = loop {
             match self.reader.read_msg_within::<ServerMessage>(deadline) {
                 Ok(message) => break Ok(message),
@@ -477,7 +486,7 @@ impl IpcClient {
                     if Instant::now() >= deadline {
                         break Err(io::Error::new(
                             io::ErrorKind::TimedOut,
-                            format!("no event within {:?}", self.timeout),
+                            format!("no event within {wait:?}"),
                         ));
                     }
                     continue; // partial frame retained; retry the poll
@@ -616,6 +625,8 @@ mod tests {
                 )),
                 Request::GetState => Ok(RequestResult::State {
                     state: veilport_frontend_api::DaemonState {
+                        connection: None,
+                        kill_switch: None,
                         forwarded_port: None,
                         agent_wait: None,
                         protocol_version: PROTOCOL_VERSION,

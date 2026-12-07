@@ -213,6 +213,31 @@ impl UserOverlay {
         Ok(Some(overlay))
     }
 
+    /// Writes this overlay as `uid`'s document under the daemon-owned
+    /// `base` (the typed write path, redesign slice 4): validated first,
+    /// then replaced atomically with mode 0600 under directories of mode
+    /// 0700, so a reader sees either
+    /// the previous document or this one, never a torn write. The
+    /// caller validates the MERGED configuration
+    /// ([`Self::merged_over`]) before saving; this method refuses only
+    /// what is wrong with the document itself. Absent fields are left
+    /// out of the YAML, and the result reloads through the hardened
+    /// loader ([`Self::load_for_uid`]).
+    pub fn save_for_uid(&self, base: &Path, uid: u32) -> Result<(), OverlayError> {
+        self.validate()?;
+        let yaml = serde_norway::to_string(self).map_err(|error| OverlayError::Validation {
+            violations: vec![format!("the overlay does not serialize: {error}")],
+        })?;
+        let path = overlay_path(base, uid);
+        // Both directories are the daemon's (0700): another local user
+        // cannot list which UIDs keep settings here.
+        let uid_dir = path.parent().unwrap_or(base);
+        crate::atomic::create_private_dir(base)
+            .and_then(|()| crate::atomic::create_private_dir(uid_dir))
+            .and_then(|()| crate::atomic::write_atomic(&path, yaml.as_bytes(), 0o600))
+            .map_err(|source| OverlayError::Io { path, source })
+    }
+
     /// Merges this overlay over `system` per the S3 authority classes
     /// (S11): each PRESENT per-user field replaces the system value
     /// (per-field overwrite depth); absent fields keep it; system fields
@@ -220,10 +245,16 @@ impl UserOverlay {
     ///
     /// Administrator floors (SEC-27 / acceptance list #26): a system
     /// document that pins `features.kill_switch: permanent` keeps it —
-    /// the PRD's named "permanent kill-switch floor". That is the only
-    /// floor: with the shipped default (`on`) a user may still lower the
-    /// switch, because `config set kill-switch off` is FR-56's grammar
-    /// and only the administrator's explicit `permanent` is a floor.
+    /// the PRD's named "permanent kill-switch floor": with the shipped
+    /// default (`on`) a user may still lower the switch, because
+    /// `config set kill-switch off` is FR-56's grammar and only the
+    /// administrator's explicit `permanent` is a floor.
+    ///
+    /// Administrator ceiling (redesign slice 4): port forwarding opens an
+    /// inbound port on the tunnel every user of the host shares, so a
+    /// system document with `features.port_forwarding: false` keeps it
+    /// off whatever an overlay requests. With the administrator's `true`,
+    /// an overlay may still turn it off.
     ///
     /// The merged document is re-validated: the cross-field rules
     /// (`validate`) bind the EFFECTIVE configuration, so an overlay that
@@ -251,7 +282,9 @@ impl UserOverlay {
             effective.features.netshield = value;
         }
         if let Some(value) = features.port_forwarding {
-            effective.features.port_forwarding = value;
+            // The administrator's off is a ceiling: an overlay may only
+            // lower port forwarding, never raise it (it exposes the host).
+            effective.features.port_forwarding = value && system.features.port_forwarding;
         }
         if let Some(value) = features.nat {
             effective.features.nat = value;
@@ -298,6 +331,7 @@ impl UserOverlay {
 #[serde(deny_unknown_fields, default)]
 pub struct UserPresentation {
     /// Default CLI output format.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_output: Option<OutputFormat>,
 }
 
@@ -310,18 +344,25 @@ pub struct UserPresentation {
 #[serde(deny_unknown_fields, default)]
 pub struct OverlayFeatures {
     /// Secure Core requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub secure_core: Option<bool>,
     /// Kill switch mode (subject to the permanent kill-switch floor).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub kill_switch: Option<KillSwitchMode>,
     /// Split tunnel mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub split_tunnel: Option<SplitTunnelMode>,
     /// NetShield level.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub netshield: Option<NetShieldLevel>,
     /// Port forwarding requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub port_forwarding: Option<bool>,
     /// NAT mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nat: Option<NatMode>,
     /// VPN Accelerator requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub vpn_accelerator: Option<bool>,
 }
 
@@ -338,8 +379,10 @@ pub struct OverlayProfiles {
 #[serde(deny_unknown_fields, default)]
 pub struct OverlayProfileDefault {
     /// Profile connection type.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_type: Option<ConnectionType>,
     /// Protocol.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<ProtocolMode>,
     /// Selection defaults.
     pub selection: OverlayProfileSelection,
@@ -350,12 +393,16 @@ pub struct OverlayProfileDefault {
 #[serde(deny_unknown_fields, default)]
 pub struct OverlayProfileSelection {
     /// Selection mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Ranking policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<ProfileRanking>,
     /// Excluded countries.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exclude_countries: Option<Vec<String>>,
     /// Required features.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub require: Option<Vec<String>>,
 }
 
@@ -857,7 +904,7 @@ mod tests {
         system.features.kill_switch = KillSwitchMode::On;
         system.features.split_tunnel = SplitTunnelMode::Off;
         system.features.netshield = NetShieldLevel::AdsTrackersMalware;
-        system.features.port_forwarding = false;
+        system.features.port_forwarding = true;
         system.features.nat = NatMode::Strict;
         system.features.vpn_accelerator = true;
         system.profiles.default.connection_type = ConnectionType::Standard;
@@ -869,7 +916,7 @@ mod tests {
 
         let overlay = crate::yaml::from_str::<UserOverlay>(
             "schema_version: 2\nfeatures:\n  secure_core: true\n  kill_switch: permanent\n  \
-             split_tunnel: include\n  netshield: off\n  port_forwarding: true\n  nat: strict\n  \
+             split_tunnel: include\n  netshield: off\n  port_forwarding: false\n  nat: strict\n  \
              vpn_accelerator: false\nprofiles:\n  default:\n    connection_type: tor\n    \
              protocol: stealth\n    selection:\n      mode: random\n      by: load\n      \
              exclude_countries: [US]\n      require: [secure-core]\n",
@@ -881,7 +928,7 @@ mod tests {
         assert_eq!(merged.features.kill_switch, KillSwitchMode::Permanent);
         assert_eq!(merged.features.split_tunnel, SplitTunnelMode::Include);
         assert_eq!(merged.features.netshield, NetShieldLevel::Off);
-        assert!(merged.features.port_forwarding);
+        assert!(!merged.features.port_forwarding);
         assert_eq!(merged.features.nat, NatMode::Strict);
         assert!(!merged.features.vpn_accelerator);
         assert_eq!(merged.profiles.default.connection_type, ConnectionType::Tor);
@@ -1018,7 +1065,9 @@ mod tests {
     #[test]
     fn merged_over_refuses_a_cross_field_violation() {
         use crate::SystemConfig;
-        let system = SystemConfig::default(); // nat: strict (default)
+        // nat: strict (default); the administrator allows port forwarding.
+        let mut system = SystemConfig::default();
+        system.features.port_forwarding = true;
         let overlay = crate::yaml::from_str::<UserOverlay>(
             "schema_version: 2\nfeatures:\n  port_forwarding: true\n  nat: moderate\n",
         )
@@ -1099,5 +1148,102 @@ mod tests {
             }
             _ => out.push(prefix.to_owned()),
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Redesign slice 4: the typed write path.
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn a_saved_overlay_reloads_identically_through_the_hardened_loader() {
+        let dir = tempfile::tempdir().unwrap();
+        let overlay = UserOverlay {
+            schema_version: SystemConfig::EXPECTED_SCHEMA_VERSION,
+            features: OverlayFeatures {
+                netshield: Some(NetShieldLevel::Malware),
+                nat: Some(NatMode::Moderate),
+                vpn_accelerator: Some(false),
+                ..OverlayFeatures::default()
+            },
+            presentation: UserPresentation {
+                default_output: Some(OutputFormat::Json),
+            },
+            ..UserOverlay::default()
+        };
+        overlay.save_for_uid(dir.path(), 1000).unwrap();
+        let path = overlay_path(dir.path(), 1000);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("null"), "absent fields stay out: {text}");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "mode {mode:o}");
+        let back = UserOverlay::load_for_uid(dir.path(), 1000)
+            .unwrap()
+            .expect("saved");
+        assert_eq!(back.features.netshield, Some(NetShieldLevel::Malware));
+        assert_eq!(back.features.nat, Some(NatMode::Moderate));
+        assert_eq!(back.features.vpn_accelerator, Some(false));
+        assert_eq!(back.features.port_forwarding, None);
+        assert_eq!(back.presentation.default_output, Some(OutputFormat::Json));
+        // Another uid is untouched.
+        assert!(
+            UserOverlay::load_for_uid(dir.path(), 1001)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn saving_refuses_an_invalid_overlay_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let overlay = UserOverlay {
+            schema_version: 1,
+            ..UserOverlay::default()
+        };
+        let error = overlay.save_for_uid(dir.path(), 1000).unwrap_err();
+        assert!(matches!(error, OverlayError::Validation { .. }), "{error}");
+        assert!(!overlay_path(dir.path(), 1000).exists());
+    }
+
+    /// The overlay base and each uid's directory are the daemon's
+    /// (0700), even when the base already existed wider: another local
+    /// user cannot list which UIDs keep settings.
+    #[test]
+    fn saving_keeps_the_overlay_directories_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("overlays");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let overlay = UserOverlay {
+            schema_version: SystemConfig::EXPECTED_SCHEMA_VERSION,
+            ..UserOverlay::default()
+        };
+        overlay.save_for_uid(&base, 1000).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&base), 0o700);
+        assert_eq!(mode(&base.join("1000")), 0o700);
+    }
+
+    /// The administrator's `port_forwarding: false` is a ceiling: an
+    /// overlay cannot raise it (port forwarding exposes the host's
+    /// shared tunnel). Under the administrator's `true` an overlay may
+    /// lower it.
+    #[test]
+    fn merged_over_keeps_the_administrators_port_forwarding_ceiling() {
+        let on = crate::yaml::from_str::<UserOverlay>(
+            "schema_version: 2\nfeatures:\n  port_forwarding: true\n",
+        )
+        .unwrap();
+        let off = crate::yaml::from_str::<UserOverlay>(
+            "schema_version: 2\nfeatures:\n  port_forwarding: false\n",
+        )
+        .unwrap();
+        let mut system = SystemConfig::default();
+        system.features.port_forwarding = false;
+        assert!(!on.merged_over(&system).unwrap().features.port_forwarding);
+        system.features.port_forwarding = true;
+        assert!(on.merged_over(&system).unwrap().features.port_forwarding);
+        assert!(!off.merged_over(&system).unwrap().features.port_forwarding);
     }
 }

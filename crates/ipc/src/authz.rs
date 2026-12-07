@@ -50,7 +50,18 @@ pub fn required_role(request: &Request) -> IpcRole {
         // limits, shortlist cap), not a privileged action.
         | Request::Select { .. }
         | Request::GroupsList
-        | Request::GroupShow { .. } => IpcRole::AnyUser,
+        | Request::GroupShow { .. }
+        // Redesign slice 4: the typed server listing is the same
+        // read-only query family as Select; settings, recents and pins
+        // are scoped to the requesting peer's kernel UID by the daemon
+        // (SEC-27: no client-supplied uid exists on this wire), so any
+        // user may manage their own.
+        | Request::ListServers { .. }
+        | Request::GetSettings
+        | Request::SetSettings { .. }
+        | Request::ListRecents
+        | Request::Pin { .. }
+        | Request::Unpin { .. } => IpcRole::AnyUser,
         Request::Shutdown => IpcRole::Admin,
     }
 }
@@ -155,5 +166,31 @@ mod tests {
             assert_eq!(required_role(&req), IpcRole::AnyUser, "{req:?}");
         }
         assert!(authorize(IpcRole::AnyUser, &peer(1000)).is_ok());
+    }
+
+    /// Slice 4: the listing and the per-user data requests are
+    /// user-level; the daemon scopes the data to the peer's UID.
+    #[test]
+    fn user_data_requests_allow_any_user() {
+        let target = veilport_frontend_api::ConnectTarget::Fastest;
+        for req in [
+            Request::ListServers {
+                filter: Default::default(),
+                offset: 0,
+                revision: None,
+                fastest: true,
+            },
+            Request::GetSettings,
+            Request::SetSettings {
+                patch: Default::default(),
+            },
+            Request::ListRecents,
+            Request::Pin {
+                target: target.clone(),
+            },
+            Request::Unpin { target },
+        ] {
+            assert_eq!(required_role(&req), IpcRole::AnyUser, "{req:?}");
+        }
     }
 }

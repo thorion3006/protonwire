@@ -16,6 +16,9 @@ use veilport_frontend_api::{
 };
 use veilport_ipc::{ConnectError, IpcClient, RequestError, SecurityChecks};
 
+pub mod bridge;
+#[cfg(feature = "tokio")]
+pub mod bridge_tokio;
 pub mod legacy;
 
 /// Re-export so clients never need a direct veilport-ipc dependency.
@@ -556,6 +559,157 @@ impl VeilportClient {
         }
     }
 
+    // --- Redesign slice 4: the typed listing, settings, recents and
+    // pins -----------------------------------------------------------
+
+    /// One page of the typed server listing (NFR-40). Most callers want
+    /// [`VeilportClient::list_servers`], which pages for them.
+    pub fn list_servers_page(
+        &mut self,
+        filter: veilport_frontend_api::ServerFilter,
+        offset: u64,
+        revision: Option<veilport_frontend_api::CatalogRevision>,
+        fastest: bool,
+    ) -> Result<Box<veilport_frontend_api::ServerCatalogPage>, ClientError> {
+        match self.ipc.request(Request::ListServers {
+            filter,
+            offset,
+            revision,
+            fastest,
+        }) {
+            Ok(RequestResult::ServerPage { page }) => Ok(page),
+            Ok(other) => Err(unexpected_result("server listing", other)),
+            Err(error) => Err(map_request_error(error)),
+        }
+    }
+
+    /// The whole filtered server listing as a country → city → server
+    /// tree (NFR-40). The daemon filters, sorts and marks the rows;
+    /// this reads every page and builds the tree with
+    /// [`veilport_frontend_api::ServerCatalog::from_rows`], so every
+    /// client groups servers the same way. A refresh that lands
+    /// mid-read restarts the read, at most [`SERVERS_LIST_MAX_RESTARTS`]
+    /// times. `fastest` asks for the server `select` would pick under
+    /// the same filters; the pick is best-effort: when selection refuses
+    /// it, the rows still come back and `fastest_refusal` says why.
+    pub fn list_servers(
+        &mut self,
+        filter: veilport_frontend_api::ServerFilter,
+        fastest: bool,
+    ) -> Result<veilport_frontend_api::ServerCatalog, ClientError> {
+        let protocol = |detail: &str| {
+            ClientError::Rpc(RpcError::new(
+                RpcErrorCode::Internal,
+                format!("server listing paging: {detail}"),
+            ))
+        };
+        'restart: for _ in 0..SERVERS_LIST_MAX_RESTARTS {
+            let first = self.list_servers_page(filter.clone(), 0, None, fastest)?;
+            let revision = first.revision.clone();
+            let entitlement_known = first.entitlement_known;
+            let pick = first.fastest.clone();
+            let refusal = first.fastest_refusal.clone();
+            let total = first.total_rows;
+            let mut next = first.next_offset;
+            let mut rows = first.rows;
+            while let Some(offset) = next {
+                if offset != rows.len() as u64 {
+                    return Err(protocol("a page did not continue where the last ended"));
+                }
+                let page =
+                    match self.list_servers_page(filter.clone(), offset, revision.clone(), false) {
+                        Ok(page) => page,
+                        Err(ClientError::Rpc(error)) if is_revision_change(&error) => {
+                            continue 'restart;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                if page.revision != revision {
+                    continue 'restart;
+                }
+                if page.rows.is_empty() && page.next_offset.is_some() {
+                    return Err(protocol("an empty page that is not the last"));
+                }
+                rows.extend(page.rows);
+                next = page.next_offset;
+            }
+            if rows.len() as u64 != total {
+                return Err(protocol("the pages do not add up to the listing"));
+            }
+            let mut catalog = veilport_frontend_api::ServerCatalog::from_rows(
+                revision,
+                entitlement_known,
+                pick,
+                rows,
+            );
+            catalog.fastest_refusal = refusal;
+            return Ok(catalog);
+        }
+        Err(protocol(
+            "the catalog kept changing while it was read; try again",
+        ))
+    }
+
+    /// The caller's persistent defaults: each with its effective value,
+    /// the caller's own override and any lock.
+    pub fn get_settings(&mut self) -> Result<veilport_frontend_api::UserSettings, ClientError> {
+        self.settings(Request::GetSettings)
+    }
+
+    /// Changes the caller's persistent defaults and answers with the
+    /// result. Only the named settings change; a refused patch changes
+    /// nothing.
+    pub fn set_settings(
+        &mut self,
+        patch: veilport_frontend_api::SettingsPatch,
+    ) -> Result<veilport_frontend_api::UserSettings, ClientError> {
+        self.settings(Request::SetSettings { patch })
+    }
+
+    fn settings(
+        &mut self,
+        request: Request,
+    ) -> Result<veilport_frontend_api::UserSettings, ClientError> {
+        match self.ipc.request(request) {
+            Ok(RequestResult::Settings { settings }) => Ok(settings),
+            Ok(other) => Err(unexpected_result("settings", other)),
+            Err(error) => Err(map_request_error(error)),
+        }
+    }
+
+    /// The caller's recent connections (newest first) and pins.
+    pub fn list_recents(&mut self) -> Result<veilport_frontend_api::UserLists, ClientError> {
+        self.user_lists(Request::ListRecents)
+    }
+
+    /// Pins a target for the caller; pinning it again changes nothing.
+    pub fn pin(
+        &mut self,
+        target: ConnectTarget,
+    ) -> Result<veilport_frontend_api::UserLists, ClientError> {
+        self.user_lists(Request::Pin { target })
+    }
+
+    /// Unpins a target; unpinning one that is not pinned changes
+    /// nothing.
+    pub fn unpin(
+        &mut self,
+        target: ConnectTarget,
+    ) -> Result<veilport_frontend_api::UserLists, ClientError> {
+        self.user_lists(Request::Unpin { target })
+    }
+
+    fn user_lists(
+        &mut self,
+        request: Request,
+    ) -> Result<veilport_frontend_api::UserLists, ClientError> {
+        match self.ipc.request(request) {
+            Ok(RequestResult::UserLists { lists }) => Ok(lists),
+            Ok(other) => Err(unexpected_result("recents", other)),
+            Err(error) => Err(map_request_error(error)),
+        }
+    }
+
     /// The login family's shared result mapping.
     fn login_step(
         &mut self,
@@ -627,56 +781,87 @@ impl VeilportClient {
     pub fn next_event(&mut self) -> Result<ClientEvent, ClientError> {
         loop {
             let envelope = self.ipc.next_event()?;
-            if envelope.seq == EVENT_SEQ_RESYNC_NOW {
-                // No gap seq exists for the marker — the daemon did not
-                // say WHICH events were dropped, only that some were. The
-                // snapshot's stamp is the cursor (the fallback keeps the
-                // current cursor on an unstamped daemon instead of
-                // rewinding it into a spurious-gap state).
-                return self.resynchronize(None);
+            if let Some(event) = self.classify(envelope)? {
+                return Ok(event);
             }
-            let expected = match self.last_seq {
-                Some(last) => match last.checked_add(1) {
-                    Some(next) => next,
-                    // checked_add (rust-review round 8): a pre-signal SDK
-                    // that stored the reserved marker's seq sits at
-                    // u64::MAX; overflow means resynchronize — no SDK
-                    // build panics on cursor arithmetic.
-                    None => return self.resynchronize(None),
-                },
-                None => {
-                    // S14 deliver-then-advance: the first delivery
-                    // initializes the cursor, whatever its seq — the
-                    // hello stamp is a floor, not a delivery, so a
-                    // pre-hello-buffered event at or below it is
-                    // delivered instead of classified stale. Only a
-                    // first seq beyond the floor (stamp + 1, checked —
-                    // a stamp AT the reserved marker value cannot be
-                    // exceeded by any real seq, so overflow means the
-                    // gap branch is vacuously false) resynchronizes.
-                    if self
-                        .hello_seq
-                        .checked_add(1)
-                        .is_some_and(|floor| envelope.seq > floor)
-                    {
-                        return self.resynchronize(Some(envelope.seq));
-                    }
-                    self.last_seq = Some(envelope.seq);
-                    return Ok(ClientEvent::Event(envelope));
-                }
-            };
-            if envelope.seq > expected {
-                return self.resynchronize(Some(envelope.seq));
-            }
-            if envelope.seq < expected {
-                // Already seen: drop it and keep waiting. Delivering it
-                // would rewind the cursor and make the next genuine event
-                // look like a gap.
-                continue;
-            }
-            self.last_seq = Some(envelope.seq);
-            return Ok(ClientEvent::Event(envelope));
         }
+    }
+
+    /// [`VeilportClient::next_event`] bounded by `wait` (redesign slice
+    /// 4): `Ok(None)` when no event arrived in time, so an event loop
+    /// can also notice a shutdown request. The gap detection,
+    /// resynchronization and marker handling are exactly
+    /// [`VeilportClient::next_event`]'s. A stale event is skipped and
+    /// the wait starts again.
+    pub fn poll_event(
+        &mut self,
+        wait: std::time::Duration,
+    ) -> Result<Option<ClientEvent>, ClientError> {
+        loop {
+            let envelope = match self.ipc.next_event_within(wait) {
+                Ok(envelope) => envelope,
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(event) = self.classify(envelope)? {
+                return Ok(Some(event));
+            }
+        }
+    }
+
+    /// The cursor logic [`VeilportClient::next_event`] documents: the
+    /// event to hand over, a resynchronization, or `None` for a stale
+    /// or duplicate seq the caller skips.
+    fn classify(&mut self, envelope: EventEnvelope) -> Result<Option<ClientEvent>, ClientError> {
+        if envelope.seq == EVENT_SEQ_RESYNC_NOW {
+            // No gap seq exists for the marker — the daemon did not
+            // say WHICH events were dropped, only that some were. The
+            // snapshot's stamp is the cursor (the fallback keeps the
+            // current cursor on an unstamped daemon instead of
+            // rewinding it into a spurious-gap state).
+            return self.resynchronize(None).map(Some);
+        }
+        let expected = match self.last_seq {
+            Some(last) => match last.checked_add(1) {
+                Some(next) => next,
+                // checked_add (rust-review round 8): a pre-signal SDK
+                // that stored the reserved marker's seq sits at
+                // u64::MAX; overflow means resynchronize — no SDK
+                // build panics on cursor arithmetic.
+                None => return self.resynchronize(None).map(Some),
+            },
+            None => {
+                // S14 deliver-then-advance: the first delivery
+                // initializes the cursor, whatever its seq — the
+                // hello stamp is a floor, not a delivery, so a
+                // pre-hello-buffered event at or below it is
+                // delivered instead of classified stale. Only a
+                // first seq beyond the floor (stamp + 1, checked —
+                // a stamp AT the reserved marker value cannot be
+                // exceeded by any real seq, so overflow means the
+                // gap branch is vacuously false) resynchronizes.
+                if self
+                    .hello_seq
+                    .checked_add(1)
+                    .is_some_and(|floor| envelope.seq > floor)
+                {
+                    return self.resynchronize(Some(envelope.seq)).map(Some);
+                }
+                self.last_seq = Some(envelope.seq);
+                return Ok(Some(ClientEvent::Event(envelope)));
+            }
+        };
+        if envelope.seq > expected {
+            return self.resynchronize(Some(envelope.seq)).map(Some);
+        }
+        if envelope.seq < expected {
+            // Already seen: drop it and keep waiting. Delivering it
+            // would rewind the cursor and make the next genuine event
+            // look like a gap.
+            return Ok(None);
+        }
+        self.last_seq = Some(envelope.seq);
+        Ok(Some(ClientEvent::Event(envelope)))
     }
 
     /// The shared resynchronization tail (PRD FR-127D): fetch a fresh
@@ -705,6 +890,13 @@ impl VeilportClient {
     pub fn client_identity(&self) -> (&'static str, &'static str, ClientSurface) {
         (self.name, self.version, self.surface)
     }
+}
+
+/// Whether a listing refusal says the catalog changed between pages
+/// (the contract's [`veilport_frontend_api::CATALOG_REVISION_CHANGED`]),
+/// so the read restarts.
+fn is_revision_change(error: &RpcError) -> bool {
+    veilport_frontend_api::is_catalog_revision_changed(error)
 }
 
 fn client_identity() -> (&'static str, &'static str) {
@@ -952,6 +1144,8 @@ mod tests {
                 Request::Ping { nonce } => Ok(RequestResult::Pong { nonce }),
                 Request::GetState => Ok(RequestResult::State {
                     state: DaemonState {
+                        connection: None,
+                        kill_switch: None,
                         forwarded_port: None,
                         agent_wait: None,
                         protocol_version: PROTOCOL_VERSION,
@@ -1367,6 +1561,7 @@ mod tests {
                     required_features: vec![SelectionFeature::PortForwarding],
                     optional_features: vec![SelectionFeature::P2p],
                     required_protocol: Some(SelectionProtocol::Stealth),
+                    max_load: None,
                 },
             )
             .unwrap();
@@ -1802,6 +1997,8 @@ mod tests {
                 Request::Ping { nonce } => Ok(RequestResult::Pong { nonce }),
                 Request::GetState => Ok(RequestResult::State {
                     state: DaemonState {
+                        connection: None,
+                        kill_switch: None,
                         forwarded_port: None,
                         agent_wait: None,
                         protocol_version: PROTOCOL_VERSION,
@@ -2018,6 +2215,8 @@ mod tests {
                         }
                         Ok(RequestResult::State {
                             state: DaemonState {
+                                connection: None,
+                                kill_switch: None,
                                 forwarded_port: None,
                                 agent_wait: None,
                                 protocol_version: PROTOCOL_VERSION,
@@ -2125,6 +2324,8 @@ mod tests {
                     Request::Ping { nonce } => Ok(RequestResult::Pong { nonce }),
                     Request::GetState => Ok(RequestResult::State {
                         state: DaemonState {
+                            connection: None,
+                            kill_switch: None,
                             forwarded_port: None,
                             agent_wait: None,
                             protocol_version: PROTOCOL_VERSION,
@@ -2243,6 +2444,8 @@ mod tests {
                         }));
                         Ok(RequestResult::State {
                             state: DaemonState {
+                                connection: None,
+                                kill_switch: None,
                                 forwarded_port: None,
                                 agent_wait: None,
                                 protocol_version: PROTOCOL_VERSION,
@@ -2699,6 +2902,277 @@ mod socket_resolution_tests {
         ] {
             let after = resolved.clone().with_legacy_default_fallback(&only_legacy);
             assert_eq!(after, resolved);
+        }
+    }
+}
+
+/// Redesign slice 4: the listing, recents and pins wrappers, and the
+/// bounded event poll, against a scripted daemon.
+#[cfg(test)]
+mod slice4_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::time::Duration;
+    use veilport_frontend_api::{
+        CatalogRevision, ServerCatalogPage, ServerEntry, ServerFeatureFlags, ServerFilter,
+        ServerStatus, UserLists,
+    };
+    use veilport_ipc::EventBus;
+
+    fn row(name: &str, country: &str, load: u8) -> ServerEntry {
+        ServerEntry {
+            id: format!("id-{name}"),
+            name: name.into(),
+            entry_country: country.into(),
+            exit_country: country.into(),
+            city: Some("City".into()),
+            state: None,
+            load: Some(load),
+            tier: 0,
+            features: ServerFeatureFlags::default(),
+            status: ServerStatus::Online,
+            locked: None,
+        }
+    }
+
+    /// Serves five rows two per page. The first `revision_changes`
+    /// later-page reads refuse with `catalog-revision-changed`.
+    struct Lister {
+        bus: EventBus,
+        revision_changes: AtomicUsize,
+        first_pages: AtomicUsize,
+        pinned: std::sync::Mutex<Vec<ConnectTarget>>,
+        seq: AtomicU64,
+    }
+
+    impl Lister {
+        fn new(revision_changes: usize) -> Arc<Self> {
+            Arc::new(Self {
+                bus: EventBus::new(),
+                revision_changes: AtomicUsize::new(revision_changes),
+                first_pages: AtomicUsize::new(0),
+                pinned: std::sync::Mutex::new(Vec::new()),
+                seq: AtomicU64::new(0),
+            })
+        }
+    }
+
+    fn rows() -> Vec<ServerEntry> {
+        vec![
+            row("SE#1", "SE", 5),
+            row("CH#2", "CH", 40),
+            row("CH#1", "CH", 10),
+            row("GB#1", "GB", 20),
+            row("GB#2", "GB", 30),
+        ]
+    }
+
+    impl veilport_ipc::RequestHandler for Lister {
+        fn daemon_version(&self) -> &str {
+            "lister"
+        }
+        fn latest_event_seq(&self) -> u64 {
+            self.seq.load(Ordering::SeqCst)
+        }
+        fn event_bus(&self) -> &EventBus {
+            &self.bus
+        }
+        fn handle(
+            &self,
+            _ctx: &veilport_ipc::SessionContext,
+            request: Request,
+        ) -> Result<RequestResult, RpcError> {
+            match request {
+                Request::ListServers {
+                    offset,
+                    revision,
+                    fastest,
+                    ..
+                } => {
+                    let current = CatalogRevision {
+                        etag: Some("\"r\"".into()),
+                        fetched_unix: 7,
+                    };
+                    if offset == 0 {
+                        self.first_pages.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        assert_eq!(revision.as_ref(), Some(&current), "later pages name it");
+                        let left = self.revision_changes.load(Ordering::SeqCst);
+                        if left > 0 {
+                            self.revision_changes.store(left - 1, Ordering::SeqCst);
+                            return Err(veilport_frontend_api::catalog_revision_changed());
+                        }
+                    }
+                    let all = rows();
+                    let start = usize::try_from(offset).unwrap();
+                    let end = (start + 2).min(all.len());
+                    Ok(RequestResult::ServerPage {
+                        page: Box::new(ServerCatalogPage {
+                            revision: Some(current),
+                            entitlement_known: true,
+                            rows: all[start..end].to_vec(),
+                            next_offset: (end < all.len()).then_some(end as u64),
+                            total_rows: all.len() as u64,
+                            fastest: None,
+                            // The pick is refused here, as for a
+                            // free plan in a paid-only country.
+                            fastest_refusal: fastest.then(|| {
+                                RpcError::new(RpcErrorCode::NoEligibleServer, "nothing eligible")
+                            }),
+                        }),
+                    })
+                }
+                Request::ListRecents => Ok(RequestResult::UserLists {
+                    lists: UserLists {
+                        recents: Vec::new(),
+                        pinned: self.pinned.lock().unwrap().clone(),
+                    },
+                }),
+                Request::Pin { target } => {
+                    let mut pinned = self.pinned.lock().unwrap();
+                    if !pinned.contains(&target) {
+                        pinned.push(target);
+                    }
+                    Ok(RequestResult::UserLists {
+                        lists: UserLists {
+                            recents: Vec::new(),
+                            pinned: pinned.clone(),
+                        },
+                    })
+                }
+                Request::Unpin { target } => {
+                    let mut pinned = self.pinned.lock().unwrap();
+                    pinned.retain(|kept| *kept != target);
+                    Ok(RequestResult::UserLists {
+                        lists: UserLists {
+                            recents: Vec::new(),
+                            pinned: pinned.clone(),
+                        },
+                    })
+                }
+                Request::GetSettings => Err(RpcError::new(
+                    RpcErrorCode::ConfigInvalid,
+                    "the stored overlay is invalid",
+                )),
+                other => Err(RpcError::new(
+                    RpcErrorCode::NotImplemented,
+                    format!("{other:?}"),
+                )),
+            }
+        }
+    }
+
+    fn linked(
+        handler: Arc<Lister>,
+    ) -> (
+        tempfile::TempDir,
+        veilport_ipc::test_util::TestServer,
+        VeilportClient,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            veilport_ipc::test_util::TestServer::start(dir.path(), "s.sock", handler).unwrap();
+        let client = VeilportClient::connect_to(
+            server.socket_path(),
+            ClientSurface::Other,
+            IpcSecurityChecks::dev_unchecked(),
+        )
+        .unwrap();
+        (dir, server, client)
+    }
+
+    #[test]
+    fn list_servers_reads_every_page_into_the_tree() {
+        let (_dir, _server, mut client) = linked(Lister::new(0));
+        let catalog = client.list_servers(ServerFilter::default(), false).unwrap();
+        let codes: Vec<&str> = catalog.countries.iter().map(|c| c.code.as_str()).collect();
+        assert_eq!(codes, ["CH", "GB", "SE"]);
+        assert_eq!(catalog.servers().count(), 5);
+        let ch = &catalog.countries[0];
+        assert_eq!(ch.server_count, 2);
+        assert_eq!(ch.min_load, Some(10));
+        assert_eq!(ch.cities[0].servers[0].name, "CH#1", "lowest load first");
+        assert!(catalog.entitlement_known);
+        assert_eq!(catalog.revision.unwrap().fetched_unix, 7);
+    }
+
+    /// A refused fastest pick does not cost the rows: the listing
+    /// comes back with the typed refusal beside it.
+    #[test]
+    fn list_servers_keeps_the_rows_when_the_fastest_pick_is_refused() {
+        let (_dir, _server, mut client) = linked(Lister::new(0));
+        let catalog = client.list_servers(ServerFilter::default(), true).unwrap();
+        assert_eq!(catalog.servers().count(), 5);
+        assert_eq!(catalog.fastest, None);
+        assert_eq!(
+            catalog.fastest_refusal.map(|refusal| refusal.code),
+            Some(RpcErrorCode::NoEligibleServer)
+        );
+        let plain = client.list_servers(ServerFilter::default(), false).unwrap();
+        assert_eq!(plain.fastest_refusal, None);
+    }
+
+    #[test]
+    fn list_servers_restarts_when_the_catalog_changes_mid_read() {
+        let handler = Lister::new(1);
+        let (_dir, _server, mut client) = linked(Arc::clone(&handler));
+        let catalog = client.list_servers(ServerFilter::default(), false).unwrap();
+        assert_eq!(catalog.servers().count(), 5);
+        assert_eq!(handler.first_pages.load(Ordering::SeqCst), 2, "one restart");
+
+        let handler = Lister::new(usize::MAX);
+        let (_dir, _server, mut client) = linked(Arc::clone(&handler));
+        let error = client
+            .list_servers(ServerFilter::default(), false)
+            .unwrap_err();
+        assert!(error.to_string().contains("kept changing"), "{error}");
+        assert_eq!(
+            handler.first_pages.load(Ordering::SeqCst),
+            SERVERS_LIST_MAX_RESTARTS
+        );
+    }
+
+    #[test]
+    fn pins_and_settings_map_their_replies() {
+        let (_dir, _server, mut client) = linked(Lister::new(0));
+        let target = ConnectTarget::Country {
+            country: "CH".into(),
+        };
+        assert_eq!(
+            client.pin(target.clone()).unwrap().pinned,
+            vec![target.clone()]
+        );
+        assert_eq!(client.list_recents().unwrap().pinned, vec![target.clone()]);
+        assert!(client.unpin(target).unwrap().pinned.is_empty());
+        let error = client.get_settings().unwrap_err();
+        assert_eq!(
+            error.exit_code(),
+            15,
+            "ConfigInvalid is the config exit code"
+        );
+    }
+
+    #[test]
+    fn poll_event_times_out_with_none_and_delivers_events() {
+        let handler = Lister::new(0);
+        let (_dir, _server, mut client) = linked(Arc::clone(&handler));
+        assert!(
+            client
+                .poll_event(Duration::from_millis(30))
+                .unwrap()
+                .is_none()
+        );
+        handler.seq.store(1, Ordering::SeqCst);
+        handler
+            .bus
+            .publish(veilport_frontend_api::ServerMessage::Event(EventEnvelope {
+                seq: 1,
+                event: veilport_frontend_api::Event::AccountChanged,
+            }));
+        match client.poll_event(Duration::from_secs(5)).unwrap() {
+            Some(ClientEvent::Event(envelope)) => assert_eq!(envelope.seq, 1),
+            other => panic!("expected the event, got {other:?}"),
         }
     }
 }

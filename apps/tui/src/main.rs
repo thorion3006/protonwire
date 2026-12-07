@@ -928,6 +928,8 @@ mod tests {
 
     fn test_state() -> super::DaemonState {
         super::DaemonState {
+            connection: None,
+            kill_switch: None,
             forwarded_port: None,
             agent_wait: None,
             protocol_version: PROTOCOL_VERSION,

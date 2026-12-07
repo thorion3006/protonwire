@@ -453,6 +453,7 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
             // every modifier but --by/--protocol before this path).
             if *dry_run {
                 let modifiers = SelectionModifiers {
+                    max_load: None,
                     by: by.clone(),
                     physical_country: physical_country.clone(),
                     excluded_countries: exclude_countries.clone(),
@@ -551,6 +552,7 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
         } => {
             let target = ConnectTargetArgs::parse(target)?;
             let modifiers = SelectionModifiers {
+                max_load: None,
                 by: by.clone(),
                 physical_country: physical_country.clone(),
                 excluded_countries: exclude_countries.clone(),
@@ -1644,6 +1646,8 @@ mod tests {
     #[test]
     fn status_json_shape_matches_prd_118_subset() {
         let state = DaemonState {
+            connection: None,
+            kill_switch: None,
             forwarded_port: None,
             agent_wait: None,
             protocol_version: 1,
@@ -1678,6 +1682,8 @@ mod tests {
             AgentFeatures, FeatureSetting, FeaturesState, NetshieldLevel, VpnState,
         };
         let state = DaemonState {
+            connection: None,
+            kill_switch: None,
             forwarded_port: None,
             agent_wait: None,
             protocol_version: 1,

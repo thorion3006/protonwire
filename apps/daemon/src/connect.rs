@@ -173,6 +173,10 @@ struct ActiveLane {
     /// Every teardown CLOSES it before the net session reverts: a user
     /// teardown releases the mapping while the tunnel still routes.
     pf: Arc<PfCell>,
+    /// What the lane recorded when it accepted the connect (slice 4):
+    /// the selected server, when it started, and when the pump last
+    /// saw it reach Connected (the status card's source).
+    meta: Arc<ConnectionMeta>,
 }
 
 impl ActiveLane {
@@ -206,6 +210,256 @@ impl ActiveLane {
     ) {
         let taken = self.connection.lock().map(|mut slot| slot.take());
         (taken.ok().flatten(), self.session, self.pump, self.pf)
+    }
+}
+
+/// The current wall-clock time in Unix seconds (0 before the epoch).
+pub fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// What the lane records about one connection when it accepts the
+/// connect (redesign slice 4, FR-127M's connection card): the server
+/// the selection picked, when the connect started, and when the
+/// connection last reached the Connected state. The pump keeps
+/// `connected_since` current: stamped the first time it sees
+/// Connected, cleared when the state leaves it (an engine-internal
+/// reconnect restarts the clock). A status read stamps it too, from the
+/// same engine state, so a snapshot fetched the moment Connected is
+/// published never shows a connected card without its clock.
+pub struct ConnectionMeta {
+    server: veilport_frontend_api::ConnectedServer,
+    started_unix: u64,
+    connected_since: Mutex<Option<u64>>,
+    /// Runs once, the first time the connection reaches Connected
+    /// (the recents record: a connect that never connected is not
+    /// a recent).
+    on_first_connected: Mutex<Option<FirstConnectedHook>>,
+}
+
+/// What runs when a connection first reaches Connected, given the
+/// time it did.
+type FirstConnectedHook = Box<dyn FnOnce(u64) + Send>;
+
+impl std::fmt::Debug for ConnectionMeta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionMeta")
+            .field("server", &self.server)
+            .field("started_unix", &self.started_unix)
+            .field("connected_since", &self.connected_since())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConnectionMeta {
+    /// The record for a connect to `server` accepted at `started_unix`.
+    pub fn new(server: veilport_frontend_api::ConnectedServer, started_unix: u64) -> Self {
+        Self {
+            server,
+            started_unix,
+            connected_since: Mutex::new(None),
+            on_first_connected: Mutex::new(None),
+        }
+    }
+
+    /// Runs `hook` once, with the time, the first time the connection
+    /// reaches Connected (never for a connect that does not get
+    /// there; not again after an engine-internal reconnect).
+    #[must_use]
+    pub fn on_first_connected(self, hook: impl FnOnce(u64) + Send + 'static) -> Self {
+        *self
+            .on_first_connected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+        self
+    }
+
+    /// The convenience lanes' record ([`ConnectionLane::connect`]): no
+    /// selection ran, so only the first peer's id is known — it names
+    /// the server and the countries stay empty. Production dispatch
+    /// always passes the selection winner instead.
+    fn from_params(params: &TunnelParams) -> Self {
+        let id = params
+            .peers
+            .first()
+            .map(|peer| peer.id.clone())
+            .unwrap_or_default();
+        Self::new(
+            veilport_frontend_api::ConnectedServer {
+                id: id.clone(),
+                name: id,
+                entry_country: String::new(),
+                exit_country: String::new(),
+                city: None,
+                tier: 0,
+            },
+            now_unix(),
+        )
+    }
+
+    /// When the connection last reached Connected, if it is connected.
+    pub fn connected_since(&self) -> Option<u64> {
+        *self
+            .connected_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Records the connection's state as observed at `now` (by the
+    /// pump or a status read). The first-connected hook runs outside
+    /// the lock.
+    pub(crate) fn observe(&self, connected: bool, now: u64) {
+        let reached = {
+            let mut since = self
+                .connected_since
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match (connected, *since) {
+                (true, None) => {
+                    *since = Some(now);
+                    true
+                }
+                (false, Some(_)) => {
+                    *since = None;
+                    false
+                }
+                _ => false,
+            }
+        };
+        if reached {
+            let hook = self
+                .on_first_connected
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(hook) = hook {
+                hook(now);
+            }
+        }
+    }
+}
+
+/// The wire transport for the engine's (a live connection is never
+/// Smart).
+fn transport_to_wire(
+    transport: veilport_protocol::engine::EngineTransport,
+) -> veilport_frontend_api::SelectionProtocol {
+    use veilport_frontend_api::SelectionProtocol;
+    use veilport_protocol::engine::EngineTransport;
+    match transport {
+        EngineTransport::WireGuardUdp => SelectionProtocol::WireguardUdp,
+        EngineTransport::WireGuardTcp => SelectionProtocol::WireguardTcp,
+        EngineTransport::Stealth => SelectionProtocol::Stealth,
+    }
+}
+
+/// The connection card from what the lane recorded and what the engine
+/// last reported (pure, so the mapping is unit-pinned without an
+/// engine): the entry endpoint once a peer is selected, the exit IPs
+/// once the LocalAgent reported them, the WireGuard counters once a
+/// sample arrived. Every unknown stays absent.
+pub fn connection_info_from(
+    meta: &ConnectionMeta,
+    state: Option<&EngineVpnState>,
+    stats: Option<veilport_protocol::engine::EngineStats>,
+) -> veilport_frontend_api::ConnectionInfo {
+    let (peer, agent) = match state.map(|state| &state.connection) {
+        Some(EngineConnectionState::ConnectingToAgent { peer, .. }) => (Some(peer), None),
+        Some(EngineConnectionState::Connected { peer, agent }) => (Some(peer), agent.as_ref()),
+        _ => (None, None),
+    };
+    let exit_ips = agent
+        .map(|agent| {
+            [agent.server_exit_v4, agent.server_exit_v6]
+                .into_iter()
+                .flatten()
+                .map(|ip| ip.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    veilport_frontend_api::ConnectionInfo {
+        server: meta.server.clone(),
+        entry_ip: peer.map(|peer| peer.entry_ip.to_string()),
+        exit_ips,
+        protocol: peer.map(|peer| transport_to_wire(peer.protocol)),
+        port: peer.map(|peer| peer.port),
+        started_unix: meta.started_unix,
+        connected_since_unix: meta.connected_since(),
+        stats: stats.map(|stats| veilport_frontend_api::TrafficStats {
+            rx_bytes: stats.received_bytes,
+            tx_bytes: stats.sent_bytes,
+            last_handshake_age_secs: stats.time_since_last_handshake.as_secs(),
+            rtt_ms: u64::try_from(stats.estimated_round_trip_time.as_millis()).unwrap_or(u64::MAX),
+            loss_ratio: loss_ratio(stats.estimated_loss),
+        }),
+    }
+}
+
+/// [`connection_info_from`] after recording the engine state it reads
+/// (`connected_since` is stamped from the same state the card shows):
+/// the pump stamps the clock only after it publishes Connected, and a
+/// status read racing that publish would otherwise show a connected
+/// card with no clock until the next state change.
+fn observed_connection_info(
+    meta: &ConnectionMeta,
+    state: Option<&EngineVpnState>,
+    stats: Option<veilport_protocol::engine::EngineStats>,
+    now: u64,
+) -> veilport_frontend_api::ConnectionInfo {
+    if let Some(state) = state {
+        meta.observe(
+            matches!(state.connection, EngineConnectionState::Connected { .. }),
+            now,
+        );
+    }
+    connection_info_from(meta, state, stats)
+}
+
+/// The loss estimate for the wire: a ratio in 0.0..=1.0, or absent when
+/// the engine's estimate is not a finite number (JSON cannot carry NaN or
+/// infinity, and a status reply that does not parse would cut every
+/// client's link).
+fn loss_ratio(estimate: f32) -> Option<f32> {
+    estimate.is_finite().then(|| estimate.clamp(0.0, 1.0))
+}
+
+/// The host's kill switch for status: the configured posture and
+/// whether a switch of ours is on record as installed (pure over the
+/// two facts, so the mapping is unit-pinned).
+pub fn kill_switch_state_from(
+    posture: veilport_net::session::KillSwitchPosture,
+    installed: bool,
+) -> veilport_frontend_api::KillSwitchState {
+    use veilport_frontend_api::KillSwitchMode;
+    use veilport_net::session::KillSwitchPosture;
+    veilport_frontend_api::KillSwitchState {
+        mode: match posture {
+            KillSwitchPosture::Off => KillSwitchMode::Off,
+            KillSwitchPosture::On => KillSwitchMode::On,
+            KillSwitchPosture::Permanent => KillSwitchMode::Permanent,
+        },
+        engaged: installed,
+    }
+}
+
+/// Keeps the connection's `connected_since` current from the engine's
+/// authoritative state (the pump calls it after every event and every
+/// quiet cadence, like the NAT-PMP sync). A retired slot changes
+/// nothing.
+fn sync_connected_since<C: PumpConnection>(slot: &Slot<C>, meta: &ConnectionMeta) {
+    let connected = slot
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(C::latest_state))
+        .map(|state| {
+            state.is_some_and(|state| {
+                matches!(state.connection, EngineConnectionState::Connected { .. })
+            })
+        });
+    if let Some(connected) = connected {
+        meta.observe(connected, now_unix());
     }
 }
 
@@ -673,6 +927,62 @@ impl ConnectionLane {
         }
     }
 
+    /// The active connection's slot and record, cloned under the lane
+    /// guard (the guard drops before the slot locks — the lane's
+    /// no-nesting discipline).
+    fn active_slot(&self) -> Option<(ConnectionSlot, Arc<ConnectionMeta>)> {
+        let lane = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lane.active
+            .as_ref()
+            .map(|active| (Arc::clone(&active.connection), Arc::clone(&active.meta)))
+    }
+
+    /// The active connection's card (redesign slice 4, FR-127M):
+    /// the selected server, the engine's peer endpoint and the
+    /// LocalAgent's exit IPs as last reported, and the newest WireGuard
+    /// counters. `None` with no connection. The counters are only as
+    /// fresh as the engine's last sample ([`Self::request_stats`] asks
+    /// for a new one).
+    pub fn connection_info(&self) -> Option<veilport_frontend_api::ConnectionInfo> {
+        let (slot, meta) = self.active_slot()?;
+        let (state, stats) = {
+            let guard = slot.lock().ok()?;
+            let connection = guard.as_ref()?;
+            (connection.latest_state(), connection.latest_stats().wg)
+        };
+        Some(observed_connection_info(
+            &meta,
+            state.as_ref(),
+            stats,
+            now_unix(),
+        ))
+    }
+
+    /// Asks the engine for a fresh statistics sample (non-blocking;
+    /// the next [`Self::connection_info`] reads it once it arrives). A
+    /// no-op with no connection.
+    pub fn request_stats(&self) {
+        if let Some((slot, _)) = self.active_slot()
+            && let Ok(guard) = slot.lock()
+            && let Some(connection) = guard.as_ref()
+        {
+            connection.request_stats();
+        }
+    }
+
+    /// The host's kill switch: the configured posture and whether a
+    /// switch of the daemon's is installed now (a permanent switch
+    /// stays installed after its connection ends).
+    pub fn kill_switch_state(&self) -> veilport_frontend_api::KillSwitchState {
+        kill_switch_state_from(
+            self.net.kill_switch_posture,
+            self.net.kill_switch.installed().is_some(),
+        )
+    }
+
     /// Starts one connection for `uid` (the IPC-authenticated peer)
     /// with the engine's configured agent request. Convenience form:
     /// NO feature validation happens here — the T-18 front door is
@@ -700,7 +1010,13 @@ impl ConnectionLane {
         params: &TunnelParams,
         agent_settings: veilport_protocol::engine::EngineAgentSettings,
     ) -> Result<(), LaneError> {
-        self.connect_approved(uid, params, agent_settings, None)
+        self.connect_approved(
+            uid,
+            params,
+            agent_settings,
+            None,
+            ConnectionMeta::from_params(params),
+        )
     }
 
     /// [`Self::connect_with_settings`] under a certificate APPROVAL (M6
@@ -708,12 +1024,16 @@ impl ConnectionLane {
     /// checked. The engine's cache is fenced to THAT session, and a
     /// session change before the routes are installed refuses the
     /// connect (the certificate it was approved for may be gone).
+    ///
+    /// `meta` is what status reports about the connection (the
+    /// selected server and the start time, slice 4).
     pub fn connect_approved(
         &self,
         uid: u32,
         params: &TunnelParams,
         agent_settings: veilport_protocol::engine::EngineAgentSettings,
         approval: Option<crate::certificate::Fence>,
+        meta: ConnectionMeta,
     ) -> Result<(), LaneError> {
         // M6 3b: the port-forwarding owner resolves HERE, before any
         // lane lock (an NSS lookup may block) — only when the request
@@ -888,6 +1208,8 @@ impl ConnectionLane {
         // Bound to the account session current as the connection
         // starts: its fork requests die with that session.
         let pump_forks = self.forks.ticket();
+        let meta = Arc::new(meta);
+        let pump_meta = Arc::clone(&meta);
         let pump = std::thread::spawn(move || {
             pump_events(
                 &pump_slot,
@@ -896,6 +1218,7 @@ impl ConnectionLane {
                 &pump_net,
                 &pump_pf,
                 &pump_forks,
+                &pump_meta,
             );
         });
         lane.active = Some(ActiveLane {
@@ -903,6 +1226,7 @@ impl ConnectionLane {
             pump,
             session: Some(composed),
             pf,
+            meta,
         });
         lane.owner = Some(uid);
         // The window closes HERE (the bot round-30 P2): the result is
@@ -1233,6 +1557,7 @@ fn pump_events<C: PumpConnection>(
     net: &NetContext,
     pf: &PfCell,
     forks: &crate::fork::ForkTicket,
+    meta: &ConnectionMeta,
 ) {
     let mut last: Option<VpnState> = None;
     let mut dropped_watermark: u64 = 0;
@@ -1339,6 +1664,7 @@ fn pump_events<C: PumpConnection>(
                     _ => {}
                 }
                 sync_port_forwarding(slot, pf);
+                sync_connected_since(slot, meta);
                 continue;
             }
             // SPLIT ARMS (the refactor pass's P1): engine death
@@ -1469,6 +1795,7 @@ fn pump_events<C: PumpConnection>(
             break;
         }
         sync_port_forwarding(slot, pf);
+        sync_connected_since(slot, meta);
     }
 }
 
@@ -1609,6 +1936,224 @@ mod tests {
     use super::*;
     use veilport_net::session::KillSwitchPosture;
 
+    fn test_server() -> veilport_frontend_api::ConnectedServer {
+        veilport_frontend_api::ConnectedServer {
+            id: "id-CH#1".into(),
+            name: "CH#1".into(),
+            entry_country: "CH".into(),
+            exit_country: "CH".into(),
+            city: Some("Zurich".into()),
+            tier: 2,
+        }
+    }
+
+    fn peer() -> veilport_protocol::engine::EnginePeerRef {
+        veilport_protocol::engine::EnginePeerRef {
+            peer_id: "CH#1".into(),
+            entry_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+            protocol: veilport_protocol::engine::EngineTransport::WireGuardTcp,
+            port: 443,
+        }
+    }
+
+    fn vpn_state(connection: EngineConnectionState) -> EngineVpnState {
+        EngineVpnState {
+            interface_up: true,
+            interface_error: None,
+            connection,
+        }
+    }
+
+    /// Slice 4: the connection card maps what the engine reported and
+    /// leaves every unknown absent — no peer while cycling, the entry
+    /// endpoint once negotiating, the exit IPs only from the agent's
+    /// report, the counters only from a sample.
+    #[test]
+    fn the_connection_card_maps_only_what_the_engine_reported() {
+        let meta = ConnectionMeta::new(test_server(), 1_000);
+        let cycling = vpn_state(EngineConnectionState::Connecting {
+            peer_ids: vec!["CH#1".into()],
+            waiting_for_network: false,
+        });
+        let info = connection_info_from(&meta, Some(&cycling), None);
+        assert_eq!(info.server, test_server());
+        assert_eq!(info.started_unix, 1_000);
+        assert_eq!(
+            (info.entry_ip, info.protocol, info.port),
+            (None, None, None)
+        );
+        assert!(info.exit_ips.is_empty());
+        assert_eq!(info.connected_since_unix, None);
+        assert_eq!(info.stats, None);
+        assert_eq!(connection_info_from(&meta, None, None).entry_ip, None);
+
+        let negotiating = vpn_state(EngineConnectionState::ConnectingToAgent {
+            peer: peer(),
+            wait: None,
+        });
+        let info = connection_info_from(&meta, Some(&negotiating), None);
+        assert_eq!(info.entry_ip.as_deref(), Some("192.0.2.1"));
+        assert_eq!(
+            info.protocol,
+            Some(veilport_frontend_api::SelectionProtocol::WireguardTcp)
+        );
+        assert_eq!(info.port, Some(443));
+        assert!(info.exit_ips.is_empty());
+
+        let agentless = vpn_state(EngineConnectionState::Connected {
+            peer: peer(),
+            agent: None,
+        });
+        assert!(
+            connection_info_from(&meta, Some(&agentless), None)
+                .exit_ips
+                .is_empty()
+        );
+
+        let connected = vpn_state(EngineConnectionState::Connected {
+            peer: peer(),
+            agent: Some(veilport_protocol::engine::EngineAgentInfo {
+                server_exit_v4: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+                    198, 51, 100, 7,
+                ))),
+                server_exit_v6: Some("2001:db8::7".parse().unwrap()),
+                server_mtu: None,
+                groups: Vec::new(),
+                restrictions: Vec::new(),
+                applied: Default::default(),
+            }),
+        });
+        meta.observe(true, 1_005);
+        let stats = veilport_protocol::engine::EngineStats {
+            received_bytes: 4096,
+            sent_bytes: 2048,
+            time_since_last_handshake: Duration::from_millis(12_900),
+            estimated_loss: 0.25,
+            estimated_round_trip_time: Duration::from_micros(31_700),
+        };
+        let info = connection_info_from(&meta, Some(&connected), Some(stats));
+        assert_eq!(info.exit_ips, ["198.51.100.7", "2001:db8::7"]);
+        assert_eq!(info.connected_since_unix, Some(1_005));
+        assert_eq!(
+            info.stats,
+            Some(veilport_frontend_api::TrafficStats {
+                rx_bytes: 4096,
+                tx_bytes: 2048,
+                last_handshake_age_secs: 12,
+                rtt_ms: 31,
+                loss_ratio: Some(0.25),
+            })
+        );
+    }
+
+    /// Slice 4: connected-since is stamped once on reaching Connected,
+    /// kept while it stays Connected, and cleared when it leaves (an
+    /// engine-internal reconnect restarts the clock).
+    #[test]
+    fn connected_since_is_stamped_once_and_cleared_on_leaving() {
+        let meta = ConnectionMeta::new(test_server(), 0);
+        meta.observe(false, 5);
+        assert_eq!(meta.connected_since(), None);
+        meta.observe(true, 10);
+        meta.observe(true, 20);
+        assert_eq!(meta.connected_since(), Some(10));
+        meta.observe(false, 30);
+        assert_eq!(meta.connected_since(), None);
+        meta.observe(true, 40);
+        assert_eq!(meta.connected_since(), Some(40));
+    }
+
+    /// The first-connected hook (the recents record) runs once, when
+    /// the connection first reaches Connected: not while it only
+    /// connects, and not again after an engine-internal reconnect.
+    #[test]
+    fn the_first_connected_hook_runs_once_on_reaching_connected() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let meta = ConnectionMeta::new(test_server(), 0).on_first_connected({
+            let calls = Arc::clone(&calls);
+            move |at| calls.lock().unwrap().push(at)
+        });
+        meta.observe(false, 5);
+        assert!(calls.lock().unwrap().is_empty(), "not connected yet");
+        meta.observe(true, 10);
+        meta.observe(true, 20);
+        meta.observe(false, 30);
+        meta.observe(true, 40);
+        assert_eq!(*calls.lock().unwrap(), [10]);
+    }
+
+    /// A status read stamps the clock from the engine state it shows:
+    /// a card read before the pump's own stamp (the snapshot a client
+    /// fetches on the Connected event) is never connected without a
+    /// clock. A non-connected state clears it.
+    #[test]
+    fn a_status_read_stamps_connected_since_from_the_engine_state() {
+        let meta = ConnectionMeta::new(test_server(), 1_000);
+        let connected = vpn_state(EngineConnectionState::Connected {
+            peer: peer(),
+            agent: None,
+        });
+        let info = observed_connection_info(&meta, Some(&connected), None, 1_003);
+        assert_eq!(info.connected_since_unix, Some(1_003));
+        let again = observed_connection_info(&meta, Some(&connected), None, 1_009);
+        assert_eq!(again.connected_since_unix, Some(1_003), "stamped once");
+        let cycling = vpn_state(EngineConnectionState::Connecting {
+            peer_ids: vec!["CH#1".into()],
+            waiting_for_network: false,
+        });
+        let info = observed_connection_info(&meta, Some(&cycling), None, 1_010);
+        assert_eq!(info.connected_since_unix, None);
+        let unknown = observed_connection_info(&meta, None, None, 1_011);
+        assert_eq!(unknown.connected_since_unix, None);
+    }
+
+    /// The loss estimate reaches the wire only as a finite ratio: NaN
+    /// or infinity would serialize as `null` and fail every client's
+    /// parse of the status reply.
+    #[test]
+    fn a_non_finite_loss_estimate_is_left_out() {
+        let meta = ConnectionMeta::new(test_server(), 0);
+        let stats = |loss| veilport_protocol::engine::EngineStats {
+            received_bytes: 1,
+            sent_bytes: 1,
+            time_since_last_handshake: Duration::ZERO,
+            estimated_loss: loss,
+            estimated_round_trip_time: Duration::ZERO,
+        };
+        for (estimate, wire) in [
+            (f32::NAN, None),
+            (f32::INFINITY, None),
+            (f32::NEG_INFINITY, None),
+            (1.5, Some(1.0)),
+            (-0.5, Some(0.0)),
+            (0.25, Some(0.25)),
+        ] {
+            let info = connection_info_from(&meta, None, Some(stats(estimate)));
+            let ratio = info.stats.expect("a sample").loss_ratio;
+            assert_eq!(ratio, wire, "{estimate}");
+            let json = serde_json::to_string(&info).unwrap();
+            let back: veilport_frontend_api::ConnectionInfo =
+                serde_json::from_str(&json).expect("the card parses back");
+            assert_eq!(back.stats.unwrap().loss_ratio, wire);
+        }
+    }
+
+    #[test]
+    fn the_kill_switch_state_maps_posture_and_record() {
+        use veilport_frontend_api::KillSwitchMode;
+        for (posture, mode) in [
+            (KillSwitchPosture::Off, KillSwitchMode::Off),
+            (KillSwitchPosture::On, KillSwitchMode::On),
+            (KillSwitchPosture::Permanent, KillSwitchMode::Permanent),
+        ] {
+            for installed in [false, true] {
+                let state = kill_switch_state_from(posture, installed);
+                assert_eq!(state.mode, mode);
+                assert_eq!(state.engaged, installed);
+            }
+        }
+    }
+
     /// The kill switch blocks exactly pvpnclient's local-service
     /// address, v4 AND v6, and never the client address itself.
     #[test]
@@ -1650,6 +2195,7 @@ mod tests {
                     pump,
                     session,
                     pf: Arc::new(PfCell::new(None)),
+                    meta: Arc::new(ConnectionMeta::new(test_server(), 0)),
                 },
                 slot,
             )
@@ -2103,6 +2649,7 @@ mod tests {
             pump: std::thread::spawn(|| ()),
             session: None,
             pf: Arc::clone(&pf),
+            meta: Arc::new(ConnectionMeta::new(test_server(), 0)),
         }
         .teardown(&net);
         let seen = env.seen();
@@ -2277,8 +2824,9 @@ mod tests {
                 ..
             } = &*rig;
             let ticket = forks.ticket();
+            let meta = ConnectionMeta::new(test_server(), 0);
             std::thread::scope(|scope| {
-                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf, &ticket));
+                let pump = scope.spawn(|| pump_events(slot, lane, core, &net, pf, &ticket, &meta));
                 env.wait_for(|w| w.seen.contains(&Seen::Published(41234)));
                 let _alive = trigger(sender, critical);
                 pump.join().expect("the pump exits");

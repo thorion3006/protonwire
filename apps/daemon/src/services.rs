@@ -551,6 +551,15 @@ pub struct DaemonServices {
     /// body): the cached-catalog read, the FR-23Q composition, the S8
     /// entitlement cell, and the bounded on-demand prober.
     pub selection: crate::selection::SelectionEngine,
+    /// The per-UID overlay base (redesign slice 4: the settings
+    /// write path and the connect-time consult) — `<state_dir>/overlays`,
+    /// the production overlay base.
+    pub overlay_base: std::path::PathBuf,
+    /// Serializes the settings read-modify-write (one overlay write at
+    /// a time, so two patches cannot lose each other's change).
+    pub settings_lock: std::sync::Mutex<()>,
+    /// The per-UID recents and pins (redesign slice 4).
+    pub user_data: Arc<crate::user_data::UserDataStore>,
 }
 
 impl DaemonServices {
@@ -648,6 +657,11 @@ impl DaemonServices {
                 Arc::clone(&catalog_memo),
             ),
             catalog_memo,
+            overlay_base: paths.overlay_base(),
+            settings_lock: std::sync::Mutex::new(()),
+            user_data: Arc::new(crate::user_data::UserDataStore::new(
+                paths.state_dir().join("users"),
+            )),
         })
     }
 

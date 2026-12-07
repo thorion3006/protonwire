@@ -471,6 +471,156 @@
                 "method",
                 "params"
               ]
+            },
+            {
+              "description": "The typed server listing (NFR-40, FR-127RA): the cached catalog\nfiltered by the daemon, with per-server status and entitlement\nlocks. PAGED like [`Request::ServersList`]: each reply carries\nrows from `offset` up to [`SERVER_PAGE_BYTES`]; later pages\nname the `revision` the first page reported, and a changed\ncatalog refuses them ([`RpcErrorCode::InvalidParams`]) so the\nreader starts again. With `fastest`, the first page also\ncarries the server core selection picks under the same filters\n(the same selection `select fastest` runs).",
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "const": "list-servers"
+                },
+                "params": {
+                  "type": "object",
+                  "properties": {
+                    "fastest": {
+                      "description": "Also pick the fastest server under the filters.",
+                      "type": "boolean"
+                    },
+                    "filter": {
+                      "description": "The filters.",
+                      "$ref": "#/$defs/ServerFilter",
+                      "default": {}
+                    },
+                    "offset": {
+                      "description": "The row offset (0 for the first page).",
+                      "type": "integer",
+                      "format": "uint64",
+                      "default": 0,
+                      "minimum": 0
+                    },
+                    "revision": {
+                      "description": "The revision the first page reported (later pages only).",
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/CatalogRevision"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "required": [
+                "method",
+                "params"
+              ]
+            },
+            {
+              "description": "The requesting user's persistent defaults (their per-UID\noverlay merged over the system configuration).",
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "const": "get-settings"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            {
+              "description": "Change the requesting user's persistent defaults. The whole\npatch applies or nothing does; it affects the next connection\n(a live change is [`Request::UpdateFeatures`]).",
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "const": "set-settings"
+                },
+                "params": {
+                  "type": "object",
+                  "properties": {
+                    "patch": {
+                      "description": "The changes.",
+                      "$ref": "#/$defs/SettingsPatch"
+                    }
+                  },
+                  "required": [
+                    "patch"
+                  ]
+                }
+              },
+              "required": [
+                "method",
+                "params"
+              ]
+            },
+            {
+              "description": "The requesting user's recent and pinned targets.",
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "const": "list-recents"
+                }
+              },
+              "required": [
+                "method"
+              ]
+            },
+            {
+              "description": "Pin a target for the requesting user (idempotent).",
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "const": "pin"
+                },
+                "params": {
+                  "type": "object",
+                  "properties": {
+                    "target": {
+                      "description": "The target to pin.",
+                      "$ref": "#/$defs/ConnectTarget"
+                    }
+                  },
+                  "required": [
+                    "target"
+                  ]
+                }
+              },
+              "required": [
+                "method",
+                "params"
+              ]
+            },
+            {
+              "description": "Unpin a target for the requesting user (idempotent).",
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "const": "unpin"
+                },
+                "params": {
+                  "type": "object",
+                  "properties": {
+                    "target": {
+                      "description": "The target to unpin.",
+                      "$ref": "#/$defs/ConnectTarget"
+                    }
+                  },
+                  "required": [
+                    "target"
+                  ]
+                }
+              },
+              "required": [
+                "method",
+                "params"
+              ]
             }
           ],
           "required": [
@@ -489,6 +639,28 @@
     }
   ],
   "$defs": {
+    "CatalogRevision": {
+      "description": "The cached catalog revision a listing was read from.",
+      "type": "object",
+      "properties": {
+        "etag": {
+          "description": "The revision's `ETag`, when the upstream sent one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fetched_unix": {
+          "description": "When the revision was fetched (Unix seconds).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "fetched_unix"
+      ]
+    },
     "ClientInfo": {
       "description": "Information a client sends about itself during the hello handshake.",
       "type": "object",
@@ -834,6 +1006,26 @@
         }
       ]
     },
+    "KillSwitchMode": {
+      "description": "A kill-switch mode, in the config section's vocabulary.",
+      "oneOf": [
+        {
+          "description": "No kill switch.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Armed per connection; removed on teardown.",
+          "type": "string",
+          "const": "on"
+        },
+        {
+          "description": "Armed per connection and kept through every teardown until an\nexplicit authorized disable (FR-63).",
+          "type": "string",
+          "const": "permanent"
+        }
+      ]
+    },
     "NatMode": {
       "description": "The NAT mode (PRD 9.3's `--nat strict|moderate`).",
       "oneOf": [
@@ -871,6 +1063,21 @@
           "description": "Adult content plus ads, trackers, malware.",
           "type": "string",
           "const": "adult-ads-trackers-malware"
+        }
+      ]
+    },
+    "OutputPreference": {
+      "description": "The output format a CLI uses by default.",
+      "oneOf": [
+        {
+          "description": "Human-readable output.",
+          "type": "string",
+          "const": "human"
+        },
+        {
+          "description": "JSON output.",
+          "type": "string",
+          "const": "json"
         }
       ]
     },
@@ -966,6 +1173,16 @@
             "type": "string"
           }
         },
+        "max_load": {
+          "description": "Never select a server whose published load exceeds this\npercentage (FR-127RA's `--max-load`); a server with no published\nload is eliminated while this is set. Additive-optional.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
         "optional_features": {
           "description": "Optional features — never eliminate CANDIDATES; they feed the\nbalanced feature-match term. The plan-gated capabilities\n(p2p, tor, secure-core) are the exception at the REQUEST\nlevel: naming one optionally still refuses typed when the\naccount's plan lacks it (fail-closed without a composed\nsnapshot) — the same capability gate the required arm meets.",
           "type": "array",
@@ -1029,6 +1246,299 @@
           "const": "stealth"
         }
       ]
+    },
+    "ServerFilter": {
+      "description": "The filters a server listing applies (FR-127RA's `--country`,\n`--city`, `--feature` and `--max-load`). Every filter is applied by\nthe daemon, never by a client.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "description": "Only servers in this city (the catalog spelling, ASCII\ncase-insensitive, as the `city` connect target matches).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "country": {
+          "description": "Only servers exiting in this country (uppercase ISO 3166-1\nalpha-2; anything else refuses typed).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "features": {
+          "description": "Required features: every one must hold.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectionFeature"
+          }
+        },
+        "include_offline": {
+          "description": "Also list servers that are offline, in maintenance or of unknown\nstatus (default: online only).",
+          "type": "boolean"
+        },
+        "max_load": {
+          "description": "Only servers whose load is at most this percentage. A server\nwith no published load is excluded while this is set.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      }
+    },
+    "SettingChange": {
+      "description": "One change to one setting.",
+      "oneOf": [
+        {
+          "description": "Store the user's own value.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set"
+            },
+            "value": {
+              "description": "The value.",
+              "$ref": "#/$defs/NetshieldLevel"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ]
+        },
+        {
+          "description": "Remove the user's value so the system default applies again.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "reset"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      ]
+    },
+    "SettingChange2": {
+      "description": "One change to one setting.",
+      "oneOf": [
+        {
+          "description": "Store the user's own value.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set"
+            },
+            "value": {
+              "description": "The value.",
+              "$ref": "#/$defs/NatMode"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ]
+        },
+        {
+          "description": "Remove the user's value so the system default applies again.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "reset"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      ]
+    },
+    "SettingChange3": {
+      "description": "One change to one setting.",
+      "oneOf": [
+        {
+          "description": "Store the user's own value.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set"
+            },
+            "value": {
+              "description": "The value.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ]
+        },
+        {
+          "description": "Remove the user's value so the system default applies again.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "reset"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      ]
+    },
+    "SettingChange4": {
+      "description": "One change to one setting.",
+      "oneOf": [
+        {
+          "description": "Store the user's own value.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set"
+            },
+            "value": {
+              "description": "The value.",
+              "$ref": "#/$defs/KillSwitchMode"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ]
+        },
+        {
+          "description": "Remove the user's value so the system default applies again.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "reset"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      ]
+    },
+    "SettingChange5": {
+      "description": "One change to one setting.",
+      "oneOf": [
+        {
+          "description": "Store the user's own value.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set"
+            },
+            "value": {
+              "description": "The value.",
+              "$ref": "#/$defs/OutputPreference"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ]
+        },
+        {
+          "description": "Remove the user's value so the system default applies again.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "reset"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        }
+      ]
+    },
+    "SettingsPatch": {
+      "description": "A set of setting changes, applied together or not at all: the daemon\nvalidates the merged result and refuses the whole patch on any\nconflict. Absent fields are left as they are.",
+      "type": "object",
+      "properties": {
+        "default_output": {
+          "description": "The default CLI output format.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingChange5"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kill_switch": {
+          "description": "The kill switch. `Set` is always refused because the switch is\nhost-wide; `Reset` is accepted and only clears a stale per-user value.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingChange4"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nat": {
+          "description": "The NAT mode.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingChange2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "netshield": {
+          "description": "The NetShield level.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port_forwarding": {
+          "description": "Port forwarding.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingChange3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vpn_accelerator": {
+          "description": "VPN Accelerator.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingChange3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     },
     "SpecialClass": {
       "description": "Special server classes addressed without a name (PRD 9.2).",

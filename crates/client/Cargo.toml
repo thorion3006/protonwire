@@ -14,6 +14,16 @@ workspace = true
 veilport-frontend-api = { workspace = true }
 veilport-ipc = { workspace = true }
 thiserror = { workspace = true }
+# The optional async adapter (`bridge_tokio`). The default build pulls
+# no tokio; the root tokio declaration enables `macros`, so the SDK
+# names its own minimal set.
+tokio = { version = "1", default-features = false, features = ["rt", "sync"], optional = true }
+futures-core = { version = "0.3.34", optional = true }
+
+[features]
+# `bridge_tokio`: the event bridge as a `Stream` plus an async command
+# handle, for frontends that already run a tokio runtime.
+tokio = ["dep:tokio", "dep:futures-core"]
 
 [dev-dependencies]
 tempfile = "3"

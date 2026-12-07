@@ -33,6 +33,9 @@ jobs:
       # Default members exclude the GUI (needs webkit system libraries;
       # the gui job builds it with them installed).
       - run: cargo clippy --all-targets -- -D warnings
+      # The SDK's optional tokio adapter (the async event bridge) is
+      # outside the default feature set: lint it explicitly.
+      - run: cargo clippy -p veilport-client --features tokio --all-targets -- -D warnings
 
   test:
     runs-on: ubuntu-24.04
@@ -45,6 +48,9 @@ jobs:
       # --locked fails the job if Cargo.lock is missing or would change,
       # enforcing the single committed root lockfile (PRD FR-127A).
       - run: cargo test --locked
+      # The SDK's tokio adapter and its tests (not in the default
+      # feature set).
+      - run: cargo test --locked -p veilport-client --features tokio
 
   netns-it:
     runs-on: ubuntu-24.04

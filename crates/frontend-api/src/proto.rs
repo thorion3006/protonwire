@@ -16,6 +16,12 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// the envelope.
 pub const SERVERS_LIST_CHUNK_BYTES: usize = 384 * 1024;
 
+/// The most serialized row bytes one [`RequestResult::ServerPage`]
+/// carries (384 KiB, the same budget as [`SERVERS_LIST_CHUNK_BYTES`]):
+/// a page stays well under the 1 MiB IPC frame cap with room for the
+/// envelope and the fastest pick.
+pub const SERVER_PAGE_BYTES: usize = 384 * 1024;
+
 /// Identifies the kind of client at the other end of the socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -361,6 +367,51 @@ pub enum Request {
         /// The stable namespaced group id.
         id: String,
     },
+    /// The typed server listing (NFR-40, FR-127RA): the cached catalog
+    /// filtered by the daemon, with per-server status and entitlement
+    /// locks. PAGED like [`Request::ServersList`]: each reply carries
+    /// rows from `offset` up to [`SERVER_PAGE_BYTES`]; later pages
+    /// name the `revision` the first page reported, and a changed
+    /// catalog refuses them ([`RpcErrorCode::InvalidParams`]) so the
+    /// reader starts again. With `fastest`, the first page also
+    /// carries the server core selection picks under the same filters
+    /// (the same selection `select fastest` runs).
+    ListServers {
+        /// The filters.
+        #[serde(default)]
+        filter: crate::catalog::ServerFilter,
+        /// The row offset (0 for the first page).
+        #[serde(default)]
+        offset: u64,
+        /// The revision the first page reported (later pages only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<crate::catalog::CatalogRevision>,
+        /// Also pick the fastest server under the filters.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fastest: bool,
+    },
+    /// The requesting user's persistent defaults (their per-UID
+    /// overlay merged over the system configuration).
+    GetSettings,
+    /// Change the requesting user's persistent defaults. The whole
+    /// patch applies or nothing does; it affects the next connection
+    /// (a live change is [`Request::UpdateFeatures`]).
+    SetSettings {
+        /// The changes.
+        patch: crate::settings::SettingsPatch,
+    },
+    /// The requesting user's recent and pinned targets.
+    ListRecents,
+    /// Pin a target for the requesting user (idempotent).
+    Pin {
+        /// The target to pin.
+        target: ConnectTarget,
+    },
+    /// Unpin a target for the requesting user (idempotent).
+    Unpin {
+        /// The target to unpin.
+        target: ConnectTarget,
+    },
 }
 
 /// A secret value crossing the request boundary (a password, a TOTP
@@ -468,6 +519,24 @@ pub enum RequestResult {
     Group {
         /// The group's details.
         group: Box<GroupDetails>,
+    },
+    /// Reply to [`Request::ListServers`]: one page of the listing.
+    /// Boxed for the same reason as [`RequestResult::Selected`].
+    ServerPage {
+        /// The page.
+        page: Box<crate::catalog::ServerCatalogPage>,
+    },
+    /// Reply to [`Request::GetSettings`] and [`Request::SetSettings`]:
+    /// the user's settings after the request.
+    Settings {
+        /// The settings.
+        settings: crate::settings::UserSettings,
+    },
+    /// Reply to [`Request::ListRecents`], [`Request::Pin`] and
+    /// [`Request::Unpin`]: the user's lists after the request.
+    UserLists {
+        /// The lists.
+        lists: crate::recents::UserLists,
     },
 }
 
@@ -777,6 +846,11 @@ pub struct SelectionModifiers {
     /// Required protocol (FR-23P's protocol stage).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_protocol: Option<SelectionProtocol>,
+    /// Never select a server whose published load exceeds this
+    /// percentage (FR-127RA's `--max-load`); a server with no published
+    /// load is eliminated while this is set. Additive-optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_load: Option<u8>,
 }
 
 /// Which FR-23Q source supplied the physical country.
@@ -1168,7 +1242,7 @@ pub enum RpcErrorCode {
 }
 
 /// Structured RPC error payload.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RpcError {
     /// Machine-readable code; never localized.
     pub code: RpcErrorCode,
@@ -1883,6 +1957,7 @@ mod tests {
                 required_features: vec![SelectionFeature::PortForwarding],
                 optional_features: vec![SelectionFeature::P2p],
                 required_protocol: Some(SelectionProtocol::WireguardUdp),
+                max_load: None,
             }),
         })
         .unwrap();
@@ -2141,5 +2216,145 @@ mod tests {
         assert!(data.get("protocol_override").is_none());
         let back: RequestResult = serde_json::from_value(json).unwrap();
         assert!(matches!(back, RequestResult::Group { .. }));
+    }
+
+    /// Slice 4: every new request rides the flat request shape with a
+    /// pinned kebab-case method token and round-trips through
+    /// `ClientMessage`; absent optionals stay off the wire.
+    #[test]
+    fn slice4_requests_pin_their_method_tokens_and_round_trip() {
+        use crate::catalog::{CatalogRevision, ServerFilter};
+        use crate::settings::{SettingChange, SettingsPatch};
+        let cases = [
+            (
+                Request::ListServers {
+                    filter: ServerFilter::default(),
+                    offset: 0,
+                    revision: None,
+                    fastest: false,
+                },
+                "list-servers",
+            ),
+            (Request::GetSettings, "get-settings"),
+            (
+                Request::SetSettings {
+                    patch: SettingsPatch {
+                        vpn_accelerator: Some(SettingChange::Set { value: false }),
+                        ..SettingsPatch::default()
+                    },
+                },
+                "set-settings",
+            ),
+            (Request::ListRecents, "list-recents"),
+            (
+                Request::Pin {
+                    target: ConnectTarget::Fastest,
+                },
+                "pin",
+            ),
+            (
+                Request::Unpin {
+                    target: ConnectTarget::Fastest,
+                },
+                "unpin",
+            ),
+        ];
+        for (request, method) in cases {
+            let message = ClientMessage::Request { id: 3, request };
+            let json = serde_json::to_value(&message).unwrap();
+            assert_eq!(json["data"]["method"], method);
+            let back: ClientMessage = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&back).unwrap(), json);
+        }
+
+        let first_page = serde_json::to_value(Request::ListServers {
+            filter: ServerFilter::default(),
+            offset: 0,
+            revision: None,
+            fastest: false,
+        })
+        .unwrap();
+        assert_eq!(
+            first_page["params"],
+            serde_json::json!({"filter": {}, "offset": 0})
+        );
+        // A minimal document (no params beyond the method) parses.
+        let minimal: Request =
+            serde_json::from_value(serde_json::json!({"method": "list-servers", "params": {}}))
+                .unwrap();
+        assert!(matches!(
+            minimal,
+            Request::ListServers {
+                offset: 0,
+                fastest: false,
+                ..
+            }
+        ));
+        let later = serde_json::to_value(Request::ListServers {
+            filter: ServerFilter::default(),
+            offset: 40,
+            revision: Some(CatalogRevision {
+                etag: None,
+                fetched_unix: 9,
+            }),
+            fastest: true,
+        })
+        .unwrap();
+        assert_eq!(later["params"]["revision"]["fetched_unix"], 9);
+        assert_eq!(later["params"]["fastest"], true);
+    }
+
+    /// Slice 4: the new results carry pinned tags and round-trip
+    /// through `ServerMessage`.
+    #[test]
+    fn slice4_results_pin_their_tags_and_round_trip() {
+        use crate::catalog::ServerCatalogPage;
+        use crate::recents::UserLists;
+        let results = [
+            (
+                RequestResult::ServerPage {
+                    page: Box::new(ServerCatalogPage {
+                        revision: None,
+                        entitlement_known: false,
+                        rows: Vec::new(),
+                        next_offset: None,
+                        total_rows: 0,
+                        fastest: None,
+                        fastest_refusal: None,
+                    }),
+                },
+                "server-page",
+            ),
+            (
+                RequestResult::UserLists {
+                    lists: UserLists::default(),
+                },
+                "user-lists",
+            ),
+        ];
+        for (result, tag) in results {
+            let message = ServerMessage::Response(Response::Ok { id: 4, result });
+            let json = serde_json::to_value(&message).unwrap();
+            assert_eq!(json["data"]["result"]["result"], tag);
+            let back: ServerMessage = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&back).unwrap(), json);
+        }
+    }
+
+    /// `max_load` is additive-optional on the selection modifiers: an
+    /// older document without it parses, and an unset value stays off
+    /// the wire.
+    #[test]
+    fn selection_max_load_is_optional_on_the_wire() {
+        let modifiers = SelectionModifiers::default();
+        let json = serde_json::to_value(&modifiers).unwrap();
+        assert!(json.get("max_load").is_none());
+        let back: SelectionModifiers = serde_json::from_value(json).unwrap();
+        assert_eq!(back.max_load, None);
+        let with = SelectionModifiers {
+            max_load: Some(55),
+            ..SelectionModifiers::default()
+        };
+        assert_eq!(serde_json::to_value(&with).unwrap()["max_load"], 55);
     }
 }

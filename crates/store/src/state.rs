@@ -2,7 +2,6 @@
 //! persistence (PRD section 10).
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -39,11 +38,6 @@ pub struct OwnerRecord {
     /// When ownership was claimed (seconds since the Unix epoch).
     pub since_unix: u64,
 }
-
-/// Distinct temp-file counter: every save (in every thread) gets its own
-/// sibling temp file, so concurrent saves cannot truncate each other's
-/// inode or race the rename (Codex PR review finding 13).
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Failures of the state store.
 #[derive(Debug, thiserror::Error)]
@@ -98,22 +92,9 @@ impl StateStore {
                 "state document exceeds size cap".into(),
             ));
         }
-        let parent = self.path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(parent)?;
-        let tmp = parent.join(format!(
-            ".{}.tmp-{}-{}",
-            self.path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("state"),
-            std::process::id(),
-            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        use std::io::Write;
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &self.path)?;
+        // 0o666 before the umask: the same mode `File::create` used
+        // before the helper was extracted.
+        crate::atomic::write_atomic(&self.path, &bytes, 0o666)?;
         Ok(())
     }
 }
