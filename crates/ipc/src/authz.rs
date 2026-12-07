@@ -4,7 +4,7 @@
 //! checked against the authenticated peer credentials. Fine-grained ownership
 //! (the active connection owner) is enforced by core on top of these roles.
 
-use protonwire_frontend_api::{Request, RpcError, RpcErrorCode};
+use veilport_frontend_api::{Request, RpcError, RpcErrorCode};
 
 use crate::peer::PeerCredentials;
 
@@ -96,12 +96,12 @@ mod tests {
             Request::Ping { nonce: "n".into() },
             Request::GetState,
             Request::Connect {
-                target: protonwire_frontend_api::ConnectTarget::Fastest,
+                target: veilport_frontend_api::ConnectTarget::Fastest,
                 modifiers: None,
             },
             Request::Disconnect,
             Request::UpdateFeatures {
-                modifiers: protonwire_frontend_api::ConnectModifiers::default(),
+                modifiers: veilport_frontend_api::ConnectModifiers::default(),
             },
         ] {
             assert_eq!(required_role(&req), IpcRole::AnyUser);
@@ -121,30 +121,30 @@ mod tests {
                 confirmation_token: None,
             },
             Request::BeginLogin {
-                username: protonwire_frontend_api::SecretParam::new("u"),
-                password: protonwire_frontend_api::SecretParam::new("p"),
+                username: veilport_frontend_api::SecretParam::new("u"),
+                password: veilport_frontend_api::SecretParam::new("p"),
             },
             Request::SubmitTwoFactor {
-                code: protonwire_frontend_api::SecretParam::new("123456"),
+                code: veilport_frontend_api::SecretParam::new("123456"),
             },
             Request::SubmitFidoPayload {
-                client_data: protonwire_frontend_api::SecretParam::new("cd"),
-                authenticator_data: protonwire_frontend_api::SecretParam::new("ad"),
-                signature: protonwire_frontend_api::SecretParam::new("sig"),
+                client_data: veilport_frontend_api::SecretParam::new("cd"),
+                authenticator_data: veilport_frontend_api::SecretParam::new("ad"),
+                signature: veilport_frontend_api::SecretParam::new("sig"),
                 credential_id: vec![1, 2, 3],
             },
             Request::RefreshSession,
             Request::Logout,
             Request::SubmitCredential {
                 name: "session".into(),
-                value: protonwire_frontend_api::SecretParam::new("v"),
+                value: veilport_frontend_api::SecretParam::new("v"),
             },
             Request::GetAccount,
             // M3 U6: the selection/groups surface joins the user-level
             // read-only family (FR-23R — the listing paths perform no
             // upstream request; the query reads daemon-cached state).
             Request::Select {
-                target: protonwire_frontend_api::ConnectTarget::Fastest,
+                target: veilport_frontend_api::ConnectTarget::Fastest,
                 modifiers: Default::default(),
             },
             Request::GroupsList,

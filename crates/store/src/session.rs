@@ -1,6 +1,6 @@
 //! Versioned Muon session envelope with atomic persistence (FR-7C, M2 S4).
 //!
-//! This is the ProtonWire-owned persistence format for Muon session
+//! This is the Veilport-owned persistence format for Muon session
 //! credentials — deliberately a *distinct document* from anything a
 //! future ProTUN `ApiSession` cache would define (FR-7C): its schema is
 //! ours, its versioning is ours, and it never shares a file with
@@ -80,7 +80,7 @@ pub struct SessionEnvelope {
 }
 
 /// The redaction placeholder — same spelling as the S1/S4 contract's
-/// `[redacted]` (this crate cannot name `protonwire-core`'s constant:
+/// `[redacted]` (this crate cannot name `veilport-core`'s constant:
 /// core depends on store).
 const DEBUG_REDACTED: &str = "[redacted]";
 
@@ -702,7 +702,7 @@ mod tests {
     /// The canary-style arm of the same pin: an envelope LOADED from disk
     /// (the shape a daemon log line or panic would format) debug-renders
     /// without the token. The full T-32 canary harness (a real tracing
-    /// writer capture) lives in `protonwire-core`'s redact suite; this is
+    /// writer capture) lives in `veilport-core`'s redact suite; this is
     /// the store-side pin that the capture source — the `{:?}` of a
     /// loaded envelope — is clean by construction.
     #[test]
@@ -729,7 +729,7 @@ mod tests {
     /// The wrap-the-serialized-credentials contract (spike memo Q2): the
     /// envelope's embedded value is byte-for-byte Muon's PascalCase
     /// `SessionCredentials` serialization, produced by the adapter crate.
-    /// The adapter-side integration test (`protonwire-api`
+    /// The adapter-side integration test (`veilport-api`
     /// `tests/wire.rs`) round-trips a real Muon `Auth` through this
     /// envelope; this test pins the in-store shape so the two crates
     /// cannot drift: PascalCase keys, no extra wrapping object.

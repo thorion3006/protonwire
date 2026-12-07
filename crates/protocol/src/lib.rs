@@ -5,7 +5,7 @@
 //! the workspace lockfile governs resolution. The adapter arrives in
 //! Milestone 4:
 //!
-//! * TUN creation (`protonwire0`) and owned-FD hand-off to
+//! * TUN creation (`veilport0`) and owned-FD hand-off to
 //!   `Connection::unix_connect`
 //! * peer/port candidate translation for UDP, TCP (WireGuard), and TLS
 //!   (Stealth) endpoints

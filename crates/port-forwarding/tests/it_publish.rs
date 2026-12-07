@@ -13,9 +13,9 @@ use std::sync::Once;
 
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::unistd::{Gid, Uid};
-use protonwire_net::netns;
-use protonwire_pf::publish::force_openat2_fallback;
-use protonwire_pf::{PortFileOwner, PublishError, publish_port, unpublish_port};
+use veilport_net::netns;
+use veilport_pf::publish::force_openat2_fallback;
+use veilport_pf::{PortFileOwner, PublishError, publish_port, unpublish_port};
 
 const BASE: &str = "/run/user/0";
 

@@ -11,7 +11,7 @@
 //! namespace-identity nonce (`readlink /proc/self/ns/net`) is read
 //! INSIDE the namespace and exported alongside the gate flag — a
 //! leaked flag alone never arms the gated tests
-//! ([`protonwire_net::netns::MANAGED_NETNS_ID_ENV`]).
+//! ([`veilport_net::netns::MANAGED_NETNS_ID_ENV`]).
 //!
 //! When the environment cannot create user namespaces (hardened
 //! kernels, some containers), the runner DISCLOSES loudly (a GitHub
@@ -29,27 +29,30 @@ use crate::Reporter;
 /// The netns-gated integration test binaries, in execution order.
 /// M5's net-control suite appends its targets here.
 const GATED_TARGETS: &[(&str, &str)] = &[
-    ("protonwire-protocol", "it_tun_lifecycle"),
-    ("protonwire-protocol", "it_engine_lifecycle"),
-    ("protonwire-protocol", "it_m4_exit"),
-    ("protonwire-net", "it_route_transactions"),
-    ("protonwire-net", "it_kill_switch"),
-    ("protonwire-net", "it_dns_lifecycle"),
-    ("protonwire-net", "it_session"),
-    ("protonwire-net", "it_session_off"),
-    ("protonwire-net", "it_mark"),
+    ("veilport-protocol", "it_tun_lifecycle"),
+    ("veilport-protocol", "it_engine_lifecycle"),
+    ("veilport-protocol", "it_m4_exit"),
+    ("veilport-net", "it_route_transactions"),
+    ("veilport-net", "it_kill_switch"),
+    ("veilport-net", "it_dns_lifecycle"),
+    ("veilport-net", "it_session"),
+    ("veilport-net", "it_session_off"),
+    ("veilport-net", "it_mark"),
+    // The rename's upgrade path: the previous build's kill-switch table
+    // and TUN link are cleaned only with ownership proof.
+    ("veilport-net", "it_legacy"),
     // M6 3c (IT-34): the NAT-PMP exchange over the TUN-pinned socket and
     // the FR-94A publisher's production walk (a private tmpfs `/run`).
-    ("protonwire-pf", "it_nat_pmp"),
-    ("protonwire-pf", "it_publish"),
-    ("protonwire-daemon", "it_port_forward"),
+    ("veilport-pf", "it_nat_pmp"),
+    ("veilport-pf", "it_publish"),
+    ("veilport-daemon", "it_port_forward"),
     // M6 S3 follow-up: the daemon's API sockets take the bypass while
     // the tunnel owns the default route (kill switch armed).
-    ("protonwire-daemon", "it_api_bypass"),
+    ("veilport-daemon", "it_api_bypass"),
     // M6 S4 (IT-33): a mid-session feature change rides the T-20 epoch
     // on a live lane connection (no handshake needed, unlike IT-32).
-    ("protonwire-daemon", "it_features"),
-    // ("protonwire-daemon", "it_composition"), — M6 1b: WRITTEN but
+    ("veilport-daemon", "it_features"),
+    // ("veilport-daemon", "it_composition"), — M6 1b: WRITTEN but
     // PARKED (the mocked peer vs protun v3.0.5's connection probe:
     // ICMP echo implemented; the simultaneous-open retry exchange
     // still flakes — harness fidelity, tracked in PR #32's body; still
@@ -69,7 +72,7 @@ const UNSHARE_ARGS: &[&str] = &["--user", "--map-root-user", "--net", "--mount"]
 /// constants so a renamed variable cannot silently disarm the harness
 /// (both names are pinned on the net side).
 fn gate_shim() -> String {
-    use protonwire_net::netns::{MANAGED_MNTNS_ID_ENV, MANAGED_NETNS_ENV, MANAGED_NETNS_ID_ENV};
+    use veilport_net::netns::{MANAGED_MNTNS_ID_ENV, MANAGED_NETNS_ENV, MANAGED_NETNS_ID_ENV};
     // A fresh namespace starts with `lo` DOWN — loopback-dependent ITs
     // (the M4 exit's mocked peer) need it up. iproute2 is declared in
     // the devshell (shell.nix) and ships on CI images; the runner's

@@ -1,5 +1,5 @@
 //! Shared test support for the loopback wire seam (the M1
-//! `protonwire-ipc::test_util` precedent applied to the api crate's M2
+//! `veilport-ipc::test_util` precedent applied to the api crate's M2
 //! harnesses): the hand-written std HTTP/1.1 scripted responder and the
 //! loopback `Environment` pieces three harnesses had grown verbatim
 //! copies of (the S4 integration test, the S8 entitlements and S10
@@ -431,8 +431,7 @@ pub fn dead_port() -> u16 {
     port
 }
 
-/// The ProtonWire SDK identity for the tests.
+/// The Veilport SDK identity for the tests.
 pub fn test_sdk() -> muon::common::sdk::Sdk {
-    muon::common::sdk::Sdk::new("protonwire", env!("CARGO_PKG_VERSION"))
-        .expect("valid sdk identity")
+    muon::common::sdk::Sdk::new("veilport", env!("CARGO_PKG_VERSION")).expect("valid sdk identity")
 }

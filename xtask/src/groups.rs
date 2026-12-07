@@ -51,7 +51,7 @@ const EXPECTED_REGIONS: &[(&str, &[&str])] = &[
     ("oceania", &["009"]),
 ];
 
-const ALLOWED_DEFINITION_SOURCES: &[&str] = &["proton-api", "official-client-compat", "protonwire"];
+const ALLOWED_DEFINITION_SOURCES: &[&str] = &["proton-api", "official-client-compat", "veilport"];
 
 /// Bounded vocabulary for profile/group override keys.
 const ALLOWED_OVERRIDE_KEYS: &[&str] = &[
@@ -68,7 +68,7 @@ const ALLOWED_OVERRIDE_KEYS: &[&str] = &[
 const EXPECTED_GROUP_COUNT: usize = 14;
 
 /// The v1 catalog's canonical id set (docs/connection-groups.yaml): 8
-/// `proton:*` official groups plus 6 `protonwire:*` regional fastest groups.
+/// `proton:*` official groups plus 6 `veilport:*` regional fastest groups.
 /// The count check alone would let a renamed entry through, so the set
 /// itself is pinned against schema-version-1 documents. THE pin for the
 /// whole xtask crate: groups-gen's own tests assert against this array
@@ -82,12 +82,12 @@ pub(crate) const EXPECTED_GROUP_IDS: [&str; EXPECTED_GROUP_COUNT] = [
     "proton:random-country",
     "proton:streaming-us",
     "proton:work-school",
-    "protonwire:fastest-africa",
-    "protonwire:fastest-asia",
-    "protonwire:fastest-europe",
-    "protonwire:fastest-north-america",
-    "protonwire:fastest-oceania",
-    "protonwire:fastest-south-america",
+    "veilport:fastest-africa",
+    "veilport:fastest-asia",
+    "veilport:fastest-europe",
+    "veilport:fastest-north-america",
+    "veilport:fastest-oceania",
+    "veilport:fastest-south-america",
 ];
 
 /// The v1 catalog's `target.kind` vocabulary: exactly the kinds the
@@ -269,17 +269,17 @@ target:
 "#,
     ),
     (
-        "protonwire:fastest-africa",
+        "veilport:fastest-africa",
         r#"allowed_ranking_overrides:
 - balanced
 - load
 - latency
-definition_source: protonwire
+definition_source: veilport
 entitlement: paid-location-selection
-id: protonwire:fastest-africa
+id: veilport:fastest-africa
 immutable: true
 label: Fastest Africa
-origin: protonwire
+origin: veilport
 overrides: {}
 ranking_policy: proton-score
 sources:
@@ -290,17 +290,17 @@ target:
 "#,
     ),
     (
-        "protonwire:fastest-asia",
+        "veilport:fastest-asia",
         r#"allowed_ranking_overrides:
 - balanced
 - load
 - latency
-definition_source: protonwire
+definition_source: veilport
 entitlement: paid-location-selection
-id: protonwire:fastest-asia
+id: veilport:fastest-asia
 immutable: true
 label: Fastest Asia
-origin: protonwire
+origin: veilport
 overrides: {}
 ranking_policy: proton-score
 sources:
@@ -311,17 +311,17 @@ target:
 "#,
     ),
     (
-        "protonwire:fastest-europe",
+        "veilport:fastest-europe",
         r#"allowed_ranking_overrides:
 - balanced
 - load
 - latency
-definition_source: protonwire
+definition_source: veilport
 entitlement: paid-location-selection
-id: protonwire:fastest-europe
+id: veilport:fastest-europe
 immutable: true
 label: Fastest Europe
-origin: protonwire
+origin: veilport
 overrides: {}
 ranking_policy: proton-score
 sources:
@@ -332,17 +332,17 @@ target:
 "#,
     ),
     (
-        "protonwire:fastest-north-america",
+        "veilport:fastest-north-america",
         r#"allowed_ranking_overrides:
 - balanced
 - load
 - latency
-definition_source: protonwire
+definition_source: veilport
 entitlement: paid-location-selection
-id: protonwire:fastest-north-america
+id: veilport:fastest-north-america
 immutable: true
 label: Fastest North America
-origin: protonwire
+origin: veilport
 overrides: {}
 ranking_policy: proton-score
 sources:
@@ -353,17 +353,17 @@ target:
 "#,
     ),
     (
-        "protonwire:fastest-south-america",
+        "veilport:fastest-south-america",
         r#"allowed_ranking_overrides:
 - balanced
 - load
 - latency
-definition_source: protonwire
+definition_source: veilport
 entitlement: paid-location-selection
-id: protonwire:fastest-south-america
+id: veilport:fastest-south-america
 immutable: true
 label: Fastest South America
-origin: protonwire
+origin: veilport
 overrides: {}
 ranking_policy: proton-score
 sources:
@@ -374,17 +374,17 @@ target:
 "#,
     ),
     (
-        "protonwire:fastest-oceania",
+        "veilport:fastest-oceania",
         r#"allowed_ranking_overrides:
 - balanced
 - load
 - latency
-definition_source: protonwire
+definition_source: veilport
 entitlement: paid-location-selection
-id: protonwire:fastest-oceania
+id: veilport:fastest-oceania
 immutable: true
 label: Fastest Oceania
-origin: protonwire
+origin: veilport
 overrides: {}
 ranking_policy: proton-score
 sources:
@@ -558,7 +558,7 @@ fn check_contract(doc: &GroupsFile) -> Vec<String> {
 
     violations.extend(expect_value(
         contract.authoritative_owner.as_deref(),
-        "protonwire-core",
+        "veilport-core",
         "contract.authoritative_owner",
     ));
     violations.extend(expect_value(
@@ -895,10 +895,10 @@ fn check_group(
     let namespace = id
         .strip_prefix("proton:")
         .map(|_| "proton")
-        .or_else(|| id.strip_prefix("protonwire:").map(|_| "protonwire"));
+        .or_else(|| id.strip_prefix("veilport:").map(|_| "veilport"));
     let Some(namespace) = namespace else {
         violations.push(format!(
-            "{label}: id must start with `proton:` or `protonwire:`"
+            "{label}: id must start with `proton:` or `veilport:`"
         ));
         return violations;
     };
@@ -1053,7 +1053,7 @@ mod tests {
 schema_version: 1
 catalog_revision: \"2026-01-01\"
 contract:
-  authoritative_owner: protonwire-core
+  authoritative_owner: veilport-core
   required_client_surfaces: [cli, tui, gui]
   listing_network_requests: forbidden
   immutable_built_ins: true
@@ -1216,10 +1216,10 @@ groups:
       lan_access: block
     sources: [android_initial_profiles]
 
-  - id: \"protonwire:fastest-africa\"
+  - id: \"veilport:fastest-africa\"
     label: Fastest Africa
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -1230,10 +1230,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: \"protonwire:fastest-asia\"
+  - id: \"veilport:fastest-asia\"
     label: Fastest Asia
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -1244,10 +1244,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: \"protonwire:fastest-europe\"
+  - id: \"veilport:fastest-europe\"
     label: Fastest Europe
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -1258,10 +1258,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: \"protonwire:fastest-north-america\"
+  - id: \"veilport:fastest-north-america\"
     label: Fastest North America
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -1272,10 +1272,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: \"protonwire:fastest-south-america\"
+  - id: \"veilport:fastest-south-america\"
     label: Fastest South America
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -1286,10 +1286,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: \"protonwire:fastest-oceania\"
+  - id: \"veilport:fastest-oceania\"
     label: Fastest Oceania
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -1438,7 +1438,7 @@ groups:
     }
 
     #[test]
-    fn protonwire_group_with_out_of_contract_override_fails() {
+    fn veilport_group_with_out_of_contract_override_fails() {
         let yaml = good_groups_yaml().replacen(
             "allowed_ranking_overrides: [balanced, load, latency]",
             "allowed_ranking_overrides: [random-country-then-server]",
@@ -1515,7 +1515,7 @@ groups:
     #[test]
     fn group_count_is_locked() {
         let yaml = good_groups_yaml().replacen(
-            "  - id: \"protonwire:fastest-oceania\"\n    label: Fastest Oceania\n    origin: protonwire\n    definition_source: protonwire\n    immutable: true\n    entitlement: paid-location-selection\n    target:\n      kind: fastest-in-region\n      region: oceania\n    ranking_policy: proton-score\n    allowed_ranking_overrides: [balanced, load, latency]\n    overrides: {}\n    sources: [un_m49]\n",
+            "  - id: \"veilport:fastest-oceania\"\n    label: Fastest Oceania\n    origin: veilport\n    definition_source: veilport\n    immutable: true\n    entitlement: paid-location-selection\n    target:\n      kind: fastest-in-region\n      region: oceania\n    ranking_policy: proton-score\n    allowed_ranking_overrides: [balanced, load, latency]\n    overrides: {}\n    sources: [un_m49]\n",
             "",
             1,
         );
@@ -1672,8 +1672,8 @@ groups:
         // length would still compile and silently weaken the set check).
         for id in EXPECTED_GROUP_IDS {
             assert!(
-                id.starts_with("proton:") || id.starts_with("protonwire:"),
-                "`{id}` must live in the `proton:` or `protonwire:` namespace"
+                id.starts_with("proton:") || id.starts_with("veilport:"),
+                "`{id}` must live in the `proton:` or `veilport:` namespace"
             );
         }
         let unique: BTreeSet<&str> = EXPECTED_GROUP_IDS.iter().copied().collect();

@@ -32,13 +32,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use protonwire_core::state::DaemonCore;
-use protonwire_frontend_api::{ForwardedPortPhase, ForwardedPortState};
-use protonwire_pf::{
+use veilport_core::state::DaemonCore;
+use veilport_frontend_api::{ForwardedPortPhase, ForwardedPortState};
+use veilport_pf::{
     Event, GatewayStream, LeaseFsm, LeaseState, NAT_PMP_PORT, Owed, PortEvent, PortFileOwner,
     PublishError, RetryPlan, UdpGateway, map_proton_pair, release_proton_pair,
 };
-use protonwire_protocol::engine::{EngineConnectionState, EngineVpnState};
+use veilport_protocol::engine::{EngineConnectionState, EngineVpnState};
 
 /// Proton's in-tunnel NAT-PMP gateway (the tunnel's server-side
 /// address — also its DNS resolver; Proton's port-forwarding guide
@@ -249,7 +249,7 @@ impl PfOwnerRecord {
         self.sweep_with(|uid| {
             let raw = nix::unistd::Uid::from_raw(uid);
             match nix::unistd::User::from_uid(raw) {
-                Ok(Some(user)) => protonwire_pf::unpublish_port(PortFileOwner::new(raw, user.gid)),
+                Ok(Some(user)) => veilport_pf::unpublish_port(PortFileOwner::new(raw, user.gid)),
                 Ok(None) => Ok(()),
                 Err(error) => Err(PublishError::Io(format!("passwd lookup: {error}"))),
             }
@@ -305,7 +305,7 @@ impl ProductionPfEnv {
         let Some(owner) = Self::lookup(uid) else {
             return;
         };
-        match protonwire_pf::unpublish_port(owner) {
+        match veilport_pf::unpublish_port(owner) {
             Ok(()) => {
                 if let Some(record) = record {
                     record.forget(uid);
@@ -351,7 +351,7 @@ impl PfEnv for ProductionPfEnv {
                         record.note(owner.uid().as_raw());
                     }
                 },
-                || protonwire_pf::publish_port(owner, port),
+                || veilport_pf::publish_port(owner, port),
             ),
             None => Ok(()),
         }
@@ -360,7 +360,7 @@ impl PfEnv for ProductionPfEnv {
     fn unpublish(&self, abandoned: &AtomicBool) -> Result<(), PublishError> {
         match self.owner {
             Some(owner) => {
-                protonwire_pf::unpublish_port(owner)?;
+                veilport_pf::unpublish_port(owner)?;
                 if let Some(record) = &self.record {
                     record.forget_unless_abandoned(owner.uid().as_raw(), abandoned);
                 }
@@ -556,7 +556,7 @@ fn spawn_worker(env: Arc<dyn PfEnv>) -> Option<Worker> {
     let abandoned = Arc::new(AtomicBool::new(false));
     let worker_abandoned = Arc::clone(&abandoned);
     match std::thread::Builder::new()
-        .name("protonwire-pf".into())
+        .name("veilport-pf".into())
         .spawn(move || {
             run(worker_env.as_ref(), epoch, &commands, &worker_abandoned);
             let _ = done_tx.send(());
@@ -640,7 +640,7 @@ impl Session<'_> {
     fn map(&mut self, suggested_external_port: u16) -> Event {
         let outcome = self
             .gateway()
-            .map_err(protonwire_pf::ExchangeError::from)
+            .map_err(veilport_pf::ExchangeError::from)
             .and_then(|gateway| {
                 map_proton_pair(gateway, suggested_external_port, &RetryPlan::default())
             });
@@ -648,11 +648,11 @@ impl Session<'_> {
             Ok(mapping) => Event::Mapped(mapping),
             Err(error) => {
                 tracing::warn!(%error, "the NAT-PMP mapping request failed");
-                let io = |e: &protonwire_pf::ExchangeError| {
-                    matches!(e, protonwire_pf::ExchangeError::Io { .. })
+                let io = |e: &veilport_pf::ExchangeError| {
+                    matches!(e, veilport_pf::ExchangeError::Io { .. })
                 };
                 if io(&error)
-                    || matches!(&error, protonwire_pf::ExchangeError::Partial { tcp, .. } if io(tcp))
+                    || matches!(&error, veilport_pf::ExchangeError::Partial { tcp, .. } if io(tcp))
                 {
                     self.gateway = None; // reopen on the next attempt
                 }
@@ -806,9 +806,9 @@ fn run(env: &dyn PfEnv, epoch: u64, commands: &mpsc::Receiver<Stop>, abandoned: 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use protonwire_pf::nat_pmp::{MapRequest, Protocol};
     use std::collections::VecDeque;
     use std::sync::Condvar;
+    use veilport_pf::nat_pmp::{MapRequest, Protocol};
 
     /// What the fake world saw, in order.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1019,7 +1019,7 @@ pub(crate) mod tests {
             Protocol::Tcp => 130,
         };
         let mut bytes = vec![0, op, 0, 0, 0, 0, 3, 232];
-        bytes.extend_from_slice(&protonwire_pf::nat_pmp::PROTON_INTERNAL_PORT.to_be_bytes());
+        bytes.extend_from_slice(&veilport_pf::nat_pmp::PROTON_INTERNAL_PORT.to_be_bytes());
         bytes.extend_from_slice(&port.to_be_bytes());
         bytes.extend_from_slice(&lifetime.to_be_bytes());
         Some(bytes)
@@ -1043,7 +1043,7 @@ pub(crate) mod tests {
 
     pub(crate) fn release_request(protocol: Protocol) -> Seen {
         Seen::Sent(
-            MapRequest::release(protocol, protonwire_pf::nat_pmp::PROTON_INTERNAL_PORT)
+            MapRequest::release(protocol, veilport_pf::nat_pmp::PROTON_INTERNAL_PORT)
                 .encode()
                 .to_vec(),
         )
@@ -1561,7 +1561,7 @@ pub(crate) mod tests {
     /// The trigger: only Connected with PF APPLIED by the agent.
     #[test]
     fn pf_is_desired_only_when_the_agent_applied_it() {
-        use protonwire_protocol::engine::{
+        use veilport_protocol::engine::{
             EngineAgentInfo, EngineAgentSettings, EnginePeerRef, EngineTransport,
         };
         let state = |agent: Option<EngineAgentInfo>| EngineVpnState {

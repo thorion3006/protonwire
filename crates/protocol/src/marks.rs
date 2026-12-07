@@ -2,7 +2,7 @@
 //! end-to-end in M5).
 //!
 //! ProTUN reports every outer-socket file descriptor the moment it
-//! creates it — before the socket connects. ProtonWire must translate
+//! creates it — before the socket connects. Veilport must translate
 //! that callback into the stable bypass mark (SO_MARK) so M5's policy
 //! routes can exempt VPN-own traffic: a marked socket's packets skip
 //! the full-tunnel routes and cannot loop back into the tunnel.

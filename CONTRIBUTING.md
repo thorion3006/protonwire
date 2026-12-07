@@ -1,8 +1,8 @@
-# Contributing to ProtonWire
+# Contributing to Veilport
 
 Read the specification set before changing behavior — the PRD is normative:
 
-- `docs/PRD-proton-wire.md` — product requirements (the contract)
+- `docs/PRD-veilport.md` — product requirements (the contract)
 - `docs/ADR-0001-monorepo-core-and-clients.md` — architecture invariants
 - `docs/spike-2026-08.md` — dependency decisions and MSRV evidence
 - `docs/review-log.md` — every SDLC review's triage; nothing reviewed
@@ -35,7 +35,7 @@ direnv allow                        # core: rustc/cargo/rustfmt/clippy,
                                     # gcc, cargo-audit, git,
                                     # iproute2 (netns-it harness),
                                     # libclang (kill switch bindgen)
-PROTONWIRE_GUI=1 direnv allow       # + webkit2gtk stack for protonwire-gui
+VEILPORT_GUI=1 direnv allow       # + webkit2gtk stack for veilport-gui
 ```
 
 Without direnv: `nix-shell` / `nix-shell --arg gui true`. Works on any
@@ -118,14 +118,14 @@ Toolchain floor: see `rust-toolchain.toml` and the spike record.
 - Dependency direction is machine-checked: clients never link the
   engines, core, or adapters; `clap`/`ratatui`/`tauri` never appear below
   the client boundary.
-- Wire types live in `protonwire-frontend-api` only; after changing them,
+- Wire types live in `veilport-frontend-api` only; after changing them,
   regenerate and commit `schemas/frontend/v1` (`cargo xtask schema-gen`).
 - No wildcard dependency versions; new dependencies need a spike-record
   entry (stdlib-first policy).
 
 ## The GUI
 
-`protonwire-gui` needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
+`veilport-gui` needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`,
 `librsvg2-dev`, and `libayatana-appindicator3-dev`; it is a workspace
 member but not a default member, so plain `cargo build` skips it and CI
 builds it in a dedicated job.

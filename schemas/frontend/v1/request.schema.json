@@ -465,7 +465,7 @@
       "description": "The connection target grammar (PRD 9.2). The daemon validates and resolves\nit; clients only construct it.",
       "oneOf": [
         {
-          "description": "`protonwire connect fastest`",
+          "description": "`veilport connect fastest`",
           "type": "object",
           "properties": {
             "kind": {
@@ -478,7 +478,7 @@
           ]
         },
         {
-          "description": "`protonwire connect random`",
+          "description": "`veilport connect random`",
           "type": "object",
           "properties": {
             "kind": {

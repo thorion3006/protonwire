@@ -1,7 +1,7 @@
 //! Privacy policy: routing, split tunneling, kill switch (Milestones 5/7).
 //!
 //! This crate owns the *rules*: which routes exist, which traffic the kill
-//! switch blocks, which traffic bypasses the tunnel. `protonwire-net`
+//! switch blocks, which traffic bypasses the tunnel. `veilport-net`
 //! renders them onto the host. The nftables implementation crate
 //! (recommended: `rustables` for transactional batch semantics without a C
 //! dependency; fallback: mullvad `nftnl-rs`) lands with Milestone 5 per
@@ -29,7 +29,7 @@ pub enum PolicyRule {
 
 /// Kill-switch ownership marker written into every object this crate
 /// generates, so cleanup is idempotent and never touches unowned state.
-pub const OWNERSHIP_TAG: &str = "protonwire";
+pub const OWNERSHIP_TAG: &str = "veilport";
 
 /// Kill-switch generation identifier; atomic replaces bump the generation
 /// rather than merging rules (PRD 7.8).

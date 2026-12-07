@@ -17,7 +17,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use protonwire_core::redact::SecretString;
+use veilport_core::redact::SecretString;
 
 /// Total allocations since process start, process-wide.
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);

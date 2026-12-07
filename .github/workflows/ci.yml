@@ -135,4 +135,4 @@ jobs:
             libayatana-appindicator3-dev
       # The GUI is a workspace member (covered by the root lockfile) but
       # not a default member; this job is its compile gate.
-      - run: cargo clippy -p protonwire-gui --all-targets -- -D warnings
+      - run: cargo clippy -p veilport-gui --all-targets -- -D warnings

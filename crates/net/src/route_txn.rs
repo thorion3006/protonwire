@@ -52,14 +52,14 @@ impl Family {
 }
 
 /// What a policy rule DOES with matched traffic. ToTable is the
-/// One policy rule: everything ProtonWire puts in a rule, everything
+/// One policy rule: everything Veilport puts in a rule, everything
 /// the writer needs to find and remove it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuleSpec {
     /// The plan-owned table the rule routes into (0 for Blackhole —
     /// a block has no destination table).
     pub table: u32,
-    /// Rule priority (lower wins; ProtonWire uses a fixed band).
+    /// Rule priority (lower wins; Veilport uses a fixed band).
     pub priority: u32,
     /// The fwmark the rule matches, if any.
     pub fwmark: Option<u32>,

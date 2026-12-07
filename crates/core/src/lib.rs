@@ -1,4 +1,4 @@
-//! ProtonWire core: the sole implementation of product behavior
+//! Veilport core: the sole implementation of product behavior
 //! (PRD FR-127C, ADR-0001).
 //!
 //! The daemon is a thin privileged host around this crate. Core owns the

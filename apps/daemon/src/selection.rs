@@ -56,7 +56,7 @@
 //!    is never assumed, so the icmp arm observes nothing and a latency
 //!    ranking over it fails closed (the typed data refusal), never a
 //!    fabricated RTT.
-//! 5. **The pure core** ([`protonwire_core::selection::select`] over
+//! 5. **The pure core** ([`veilport_core::selection::select`] over
 //!    the registry-resolved or direct request): the daemon maps the
 //!    wire request onto the core vocabulary, supplies OS entropy for
 //!    the random policy — PAID plans only (FR-23G: non-paid or
@@ -86,63 +86,63 @@ use std::sync::RwLock;
 use std::time::Duration;
 use std::time::Instant;
 
-use protonwire_api::entitlements::EntitlementsApi;
+use veilport_api::entitlements::EntitlementsApi;
 
-use protonwire_api::entitlements::EntitlementsError;
-use protonwire_api::entitlements::PlanTier;
-use protonwire_api::entitlements::VpnAccess;
-use protonwire_api::entitlements::VpnEntitlements;
-use protonwire_core::groups::GroupTarget;
-use protonwire_core::groups::PhysicalCountrySources;
-use protonwire_core::groups::PolicyProvenance;
-use protonwire_core::groups::resolve_group;
-use protonwire_core::probe::EndpointState;
-use protonwire_core::probe::ProbeBudget;
-use protonwire_core::probe::ProbeDecision;
-use protonwire_core::probe::ProbeExecutor;
-use protonwire_core::probe::plan_run;
-use protonwire_core::probe::run_planned;
-use protonwire_core::selection::Constraints;
-use protonwire_core::selection::FeatureConstraint;
-use protonwire_core::selection::ProtocolConstraint;
-use protonwire_core::selection::RankingPolicy;
-use protonwire_core::selection::SelectionContext;
-use protonwire_core::selection::SelectionError;
-use protonwire_core::selection::SelectionRequest;
-use protonwire_core::selection::Target;
-use protonwire_core::selection::WeightedSignals;
-use protonwire_frontend_api::ConnectTarget;
-use protonwire_frontend_api::GroupAvailability;
-use protonwire_frontend_api::GroupDetails;
-use protonwire_frontend_api::GroupProvenance;
-use protonwire_frontend_api::GroupSummary;
-use protonwire_frontend_api::GroupsCatalog;
-use protonwire_frontend_api::HardFiltersReport;
-use protonwire_frontend_api::PhysicalCountrySource;
-use protonwire_frontend_api::PhysicalCountryValue;
-use protonwire_frontend_api::ResolvedSelector;
-use protonwire_frontend_api::RpcError;
-use protonwire_frontend_api::RpcErrorCode;
-use protonwire_frontend_api::SelectedServer;
-use protonwire_frontend_api::SelectionCatalogProvenance;
-use protonwire_frontend_api::SelectionFeature;
-use protonwire_frontend_api::SelectionModifiers;
-use protonwire_frontend_api::SelectionProtocol;
-use protonwire_frontend_api::SelectionResult;
-use protonwire_frontend_api::SpecialClass;
-use protonwire_frontend_api::StageReport;
-use protonwire_frontend_api::WeightedBreakdownWire;
-use protonwire_frontend_api::WinnerSignals;
-use protonwire_protocol::params::TunnelParams;
-use protonwire_store::catalog::CachedCatalog;
-use protonwire_store::catalog::CatalogCache;
-use protonwire_store::catalog::CatalogCacheError;
-use protonwire_store::catalog::CatalogDocument;
-use protonwire_store::config::ProbeTransport;
-use protonwire_store::config::SystemConfig;
-use protonwire_store::location::CachedLocation;
-use protonwire_store::location::LocationCache;
-use protonwire_store::location::LocationCacheError;
+use veilport_api::entitlements::EntitlementsError;
+use veilport_api::entitlements::PlanTier;
+use veilport_api::entitlements::VpnAccess;
+use veilport_api::entitlements::VpnEntitlements;
+use veilport_core::groups::GroupTarget;
+use veilport_core::groups::PhysicalCountrySources;
+use veilport_core::groups::PolicyProvenance;
+use veilport_core::groups::resolve_group;
+use veilport_core::probe::EndpointState;
+use veilport_core::probe::ProbeBudget;
+use veilport_core::probe::ProbeDecision;
+use veilport_core::probe::ProbeExecutor;
+use veilport_core::probe::plan_run;
+use veilport_core::probe::run_planned;
+use veilport_core::selection::Constraints;
+use veilport_core::selection::FeatureConstraint;
+use veilport_core::selection::ProtocolConstraint;
+use veilport_core::selection::RankingPolicy;
+use veilport_core::selection::SelectionContext;
+use veilport_core::selection::SelectionError;
+use veilport_core::selection::SelectionRequest;
+use veilport_core::selection::Target;
+use veilport_core::selection::WeightedSignals;
+use veilport_frontend_api::ConnectTarget;
+use veilport_frontend_api::GroupAvailability;
+use veilport_frontend_api::GroupDetails;
+use veilport_frontend_api::GroupProvenance;
+use veilport_frontend_api::GroupSummary;
+use veilport_frontend_api::GroupsCatalog;
+use veilport_frontend_api::HardFiltersReport;
+use veilport_frontend_api::PhysicalCountrySource;
+use veilport_frontend_api::PhysicalCountryValue;
+use veilport_frontend_api::ResolvedSelector;
+use veilport_frontend_api::RpcError;
+use veilport_frontend_api::RpcErrorCode;
+use veilport_frontend_api::SelectedServer;
+use veilport_frontend_api::SelectionCatalogProvenance;
+use veilport_frontend_api::SelectionFeature;
+use veilport_frontend_api::SelectionModifiers;
+use veilport_frontend_api::SelectionProtocol;
+use veilport_frontend_api::SelectionResult;
+use veilport_frontend_api::SpecialClass;
+use veilport_frontend_api::StageReport;
+use veilport_frontend_api::WeightedBreakdownWire;
+use veilport_frontend_api::WinnerSignals;
+use veilport_protocol::params::TunnelParams;
+use veilport_store::catalog::CachedCatalog;
+use veilport_store::catalog::CatalogCache;
+use veilport_store::catalog::CatalogCacheError;
+use veilport_store::catalog::CatalogDocument;
+use veilport_store::config::ProbeTransport;
+use veilport_store::config::SystemConfig;
+use veilport_store::location::CachedLocation;
+use veilport_store::location::LocationCache;
+use veilport_store::location::LocationCacheError;
 
 /// The entitlement-adapter provider cell (the login family's twin of
 /// `services::CatalogService`): the session lane INSTALLS the live
@@ -985,7 +985,7 @@ impl SelectionEngine {
     /// eliminates every candidate above it (FR-23P). An absent
     /// `MaxTier` is not a tier (the S8 tri-state rule): `None`.
     fn account_tier(
-        entitlements: Option<&protonwire_api::entitlements::VpnEntitlements>,
+        entitlements: Option<&veilport_api::entitlements::VpnEntitlements>,
     ) -> Option<i8> {
         entitlements
             .and_then(|snapshot| snapshot.max_tier)
@@ -1129,7 +1129,7 @@ impl SelectionEngine {
     /// docs). With the capability set empty today, this fact only
     /// differentiates the refusal's code, never a pass.
     fn pf_entitlement(
-        entitlements: Option<&protonwire_api::entitlements::VpnEntitlements>,
+        entitlements: Option<&veilport_api::entitlements::VpnEntitlements>,
     ) -> Option<bool> {
         entitlements.map(|snapshot| snapshot.plan_tier == Some(PlanTier::Paid))
     }
@@ -1411,7 +1411,7 @@ impl SelectionEngine {
         request: &SelectionRequest,
         context: &SelectionContext,
     ) -> Vec<String> {
-        let filtered = protonwire_core::selection::filter_candidates(
+        let filtered = veilport_core::selection::filter_candidates(
             catalog,
             &SelectionRequest {
                 policy: RankingPolicy::Official,
@@ -1423,7 +1423,7 @@ impl SelectionEngine {
             return Vec::new();
         };
         let cap = self.config.server_selection.latency_probe.max_candidates as usize;
-        let mut ordered: Vec<&protonwire_store::catalog::LogicalServer> = survivors;
+        let mut ordered: Vec<&veilport_store::catalog::LogicalServer> = survivors;
         ordered.sort_by(|a, b| {
             a.score
                 .unwrap_or(f32::MAX)
@@ -1477,7 +1477,7 @@ impl SelectionEngine {
         // grammar, one vocabulary; the core re-validates the composed
         // target as defense-in-depth.
         let boundary_country = |field: &str, code: &str| -> Result<(), RpcError> {
-            if protonwire_core::selection::validate_country(code).is_err() {
+            if veilport_core::selection::validate_country(code).is_err() {
                 return Err(RpcError::new(
                     RpcErrorCode::InvalidParams,
                     format!(
@@ -1570,7 +1570,7 @@ impl SelectionEngine {
         let Some((etag, fetched_unix, catalog)) = self.cached_catalog()? else {
             return Err(RpcError::new(
                 RpcErrorCode::NoEligibleServer,
-                "no server catalog is cached yet — run `protonwire servers refresh` first \
+                "no server catalog is cached yet — run `veilport servers refresh` first \
                  (selection reads the cache; it never fetches)",
             ));
         };
@@ -1647,10 +1647,10 @@ impl SelectionEngine {
                 // catalog default — pass None.
                 let configured_regional_default = {
                     let ranking = self.config.connection_groups.regional_default_ranking;
-                    (ranking != protonwire_store::config::RegionalRanking::ProtonScore
-                        && protonwire_core::groups::group(group_id).is_some_and(|entry| {
+                    (ranking != veilport_store::config::RegionalRanking::ProtonScore
+                        && veilport_core::groups::group(group_id).is_some_and(|entry| {
                             entry.entitlement
-                                == protonwire_core::groups::GroupEntitlement::PaidLocationSelection
+                                == veilport_core::groups::GroupEntitlement::PaidLocationSelection
                         }))
                     .then(|| ranking.as_str().to_owned())
                 };
@@ -1663,14 +1663,14 @@ impl SelectionEngine {
                 )
                 .map_err(group_error_to_rpc)?;
                 // The PAID-LOCATION gate (Codex PR#9 round 5, P1): the
-                // registry classifies every protonwire:fastest-*
+                // registry classifies every veilport:fastest-*
                 // regional group as PaidLocationSelection — choosing a
                 // location IS the paid capability, so a non-paid plan
                 // refuses outright rather than relying on the per-server
                 // tier filter (a region containing a tier-0 server
                 // would otherwise select under a free account).
                 if resolved.group.entitlement
-                    == protonwire_core::groups::GroupEntitlement::PaidLocationSelection
+                    == veilport_core::groups::GroupEntitlement::PaidLocationSelection
                     && entitlements
                         .as_ref()
                         .and_then(|snapshot| snapshot.plan_tier)
@@ -1751,7 +1751,7 @@ impl SelectionEngine {
 
         // FR-23G's backend authority (Codex PR#9 round 9, P1): random
         // selection under a non-paid (or uncomposed) plan is
-        // BACKEND-authorized — "For a free plan, ProtonWire must
+        // BACKEND-authorized — "For a free plan, Veilport must
         // request... backend-authorized random server changes" — the
         // registry's `proton-backend-when-required` annotation the
         // core's resolver test hands to this boundary. The backend
@@ -1850,7 +1850,7 @@ impl SelectionEngine {
             context.random_entropy = Some(Self::os_entropy()?);
         }
 
-        let outcome = protonwire_core::selection::select(&catalog, &request, &context)
+        let outcome = veilport_core::selection::select(&catalog, &request, &context)
             .map_err(|error| selection_error_to_rpc_explained(error, &request))?;
         let winner = outcome
             .ranked
@@ -1901,7 +1901,7 @@ impl SelectionEngine {
                 server_catalog_fetched_unix: Some(fetched_unix),
                 group_catalog_revision: group
                     .as_ref()
-                    .map(|_| protonwire_core::groups::catalog_revision().to_owned()),
+                    .map(|_| veilport_core::groups::catalog_revision().to_owned()),
             },
             group,
             selector,
@@ -1947,7 +1947,7 @@ impl SelectionEngine {
                 .optional_features
                 .iter()
                 .filter(|feature| {
-                    !protonwire_core::selection::feature_holds(
+                    !veilport_core::selection::feature_holds(
                         winner.server,
                         wire_feature(**feature),
                         &context,
@@ -1982,7 +1982,7 @@ impl SelectionEngine {
         let Some((_, _, catalog)) = self.cached_catalog()? else {
             return Err(RpcError::new(
                 RpcErrorCode::NoEligibleServer,
-                "no server catalog is cached yet — run `protonwire servers refresh` first \
+                "no server catalog is cached yet — run `veilport servers refresh` first \
                  (selection reads the cache; it never fetches)",
             ));
         };
@@ -2000,15 +2000,15 @@ impl SelectionEngine {
                 )
             })?;
         const WG_DEFAULT_PORT: u16 = 51820;
-        let endpoint = |entry: &protonwire_store::catalog::ProtocolEndpoint| -> Option<
-            protonwire_protocol::params::TransportEndpoint,
+        let endpoint = |entry: &veilport_store::catalog::ProtocolEndpoint| -> Option<
+            veilport_protocol::params::TransportEndpoint,
         > {
             let entry_ip = entry.ipv4.parse().ok()?;
             let mut ports = entry.ports.clone().unwrap_or_default();
             if ports.is_empty() {
                 ports.push(WG_DEFAULT_PORT);
             }
-            Some(protonwire_protocol::params::TransportEndpoint { entry_ip, ports })
+            Some(veilport_protocol::params::TransportEndpoint { entry_ip, ports })
         };
         let mut peers = Vec::new();
         for (index, physical) in logical.servers.iter().filter(|p| p.is_online()).enumerate() {
@@ -2024,7 +2024,7 @@ impl SelectionEngine {
                 None => {
                     let udp = physical.entry_ip.as_ref().and_then(|ip| {
                         let entry_ip = ip.parse().ok()?;
-                        Some(protonwire_protocol::params::TransportEndpoint {
+                        Some(veilport_protocol::params::TransportEndpoint {
                             entry_ip,
                             ports: vec![WG_DEFAULT_PORT],
                         })
@@ -2035,7 +2035,7 @@ impl SelectionEngine {
             if udp.is_none() && tcp.is_none() && tls.is_none() {
                 continue; // serves no WireGuard transport
             }
-            peers.push(protonwire_protocol::params::PeerParams {
+            peers.push(veilport_protocol::params::PeerParams {
                 id: format!(
                     "{}/{}",
                     logical.id,
@@ -2061,7 +2061,7 @@ impl SelectionEngine {
         }
         Ok(TunnelParams {
             peers,
-            protocol: protonwire_protocol::Protocol::WireGuardUdp,
+            protocol: veilport_protocol::Protocol::WireGuardUdp,
             network_available: true,
             client_private_key: None, // FR-32A: the encrypted cache holds it
             sni_strategy: Default::default(),
@@ -2077,7 +2077,7 @@ impl SelectionEngine {
         // no longer mix the old account's tier with the new account's
         // plan capabilities.
         let snapshot = self.entitlement.cached_snapshot();
-        let groups = protonwire_core::groups::all_groups()
+        let groups = veilport_core::groups::all_groups()
             .iter()
             .map(|entry| {
                 let availability = self.group_availability(
@@ -2090,8 +2090,8 @@ impl SelectionEngine {
             })
             .collect();
         Ok(GroupsCatalog {
-            catalog_revision: protonwire_core::groups::catalog_revision().to_owned(),
-            taxonomy_revision: protonwire_core::groups::taxonomy_revision().to_owned(),
+            catalog_revision: veilport_core::groups::catalog_revision().to_owned(),
+            taxonomy_revision: veilport_core::groups::taxonomy_revision().to_owned(),
             groups,
         })
     }
@@ -2107,7 +2107,7 @@ impl SelectionEngine {
     fn group_availability(
         &self,
         catalog: Option<&CatalogDocument>,
-        entry: &protonwire_core::groups::GroupEntry,
+        entry: &veilport_core::groups::GroupEntry,
         weights: &WeightedSignals,
         entitlements: Option<&VpnEntitlements>,
     ) -> GroupAvailability {
@@ -2126,7 +2126,7 @@ impl SelectionEngine {
         // snapshot is the network-free source; None (no snapshot)
         // leaves the tier unknown — the paid-location answer is then
         // unknown-unavailable, never a false available.
-        if entry.entitlement == protonwire_core::groups::GroupEntitlement::PaidLocationSelection {
+        if entry.entitlement == veilport_core::groups::GroupEntitlement::PaidLocationSelection {
             let paid = entitlements.map(|snapshot| snapshot.plan_tier == Some(PlanTier::Paid));
             match paid {
                 Some(true) => {}
@@ -2194,7 +2194,7 @@ impl SelectionEngine {
                 if Self::random_requires_backend_authority(&resolved.request, entitlements) {
                     return unavailable("backend-selection-required");
                 }
-                match protonwire_core::selection::filter_candidates(
+                match veilport_core::selection::filter_candidates(
                     catalog,
                     &resolved.request,
                     &context,
@@ -2223,11 +2223,11 @@ impl SelectionEngine {
                             .find(|(_, count)| *count > 0)
                             .map(|(stage, _)| *stage);
                         if last_eliminating
-                            == Some(protonwire_core::selection::FilterStage::AccountTier)
+                            == Some(veilport_core::selection::FilterStage::AccountTier)
                         {
                             unavailable("account-tier")
                         } else if last_eliminating
-                            == Some(protonwire_core::selection::FilterStage::ProtocolCompatibility)
+                            == Some(veilport_core::selection::FilterStage::ProtocolCompatibility)
                         {
                             unavailable("protocol-unavailable")
                         } else {
@@ -2253,7 +2253,7 @@ impl SelectionEngine {
     /// One group's full definition (the `GroupShow` body); the typed
     /// unknown-group refusal rides InvalidParams.
     pub fn group_details(&self, id: &str) -> Result<Box<GroupDetails>, RpcError> {
-        let Some(entry) = protonwire_core::groups::group(id) else {
+        let Some(entry) = veilport_core::groups::group(id) else {
             return Err(RpcError::new(
                 RpcErrorCode::InvalidParams,
                 format!("unknown group `{id}`: not part of the canonical catalog"),
@@ -2308,7 +2308,7 @@ fn unavailable(reason: &str) -> GroupAvailability {
 /// registry field lands in exactly one place (the FilterStage::STAGES
 /// precedent).
 fn group_summary(
-    entry: &protonwire_core::groups::GroupEntry,
+    entry: &veilport_core::groups::GroupEntry,
     availability: GroupAvailability,
 ) -> GroupSummary {
     GroupSummary {
@@ -2747,7 +2747,7 @@ fn group_target_render(target: &GroupTarget) -> (String, Option<String>) {
 }
 
 /// Maps a group-resolution refusal onto the RPC taxonomy.
-fn group_error_to_rpc(error: protonwire_core::groups::GroupError) -> RpcError {
+fn group_error_to_rpc(error: veilport_core::groups::GroupError) -> RpcError {
     RpcError::new(RpcErrorCode::InvalidParams, error.to_string())
 }
 
@@ -2755,7 +2755,7 @@ fn group_error_to_rpc(error: protonwire_core::groups::GroupError) -> RpcError {
 /// projection behind both wire forms (the result's typed
 /// [`HardFiltersReport`] and the refusal `details` payload below), so
 /// the two can never disagree about which stages carry what.
-fn stage_reports(report: &protonwire_core::selection::EliminationReport) -> Vec<StageReport> {
+fn stage_reports(report: &veilport_core::selection::EliminationReport) -> Vec<StageReport> {
     report
         .stages()
         .iter()
@@ -2770,7 +2770,7 @@ fn stage_reports(report: &protonwire_core::selection::EliminationReport) -> Vec<
 /// The FR-22 elimination report as `details` JSON (the structured
 /// no-eligible-server payload).
 fn report_details(
-    report: &protonwire_core::selection::EliminationReport,
+    report: &veilport_core::selection::EliminationReport,
 ) -> Option<serde_json::Value> {
     Some(serde_json::json!({
         "considered": report.considered(),
@@ -2864,7 +2864,7 @@ fn selection_error_to_rpc_explained(error: SelectionError, request: &SelectionRe
             .rev()
             .find(|(_, eliminated)| *eliminated > 0)
             .is_some_and(|(stage, _)| {
-                *stage == protonwire_core::selection::FilterStage::ProtocolCompatibility
+                *stage == veilport_core::selection::FilterStage::ProtocolCompatibility
             })
         {
             return RpcError {
@@ -2907,8 +2907,8 @@ fn selection_error_to_rpc_explained(error: SelectionError, request: &SelectionRe
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use protonwire_frontend_api::SelectionFeature;
-    use protonwire_frontend_api::SelectionProtocol;
+    use veilport_frontend_api::SelectionFeature;
+    use veilport_frontend_api::SelectionProtocol;
 
     /// A synthetic catalog body: 6 logicals over 5 countries — GB pair
     /// (scores invert loads), CH, a Secure Core CH→SE route, a P2P GB
@@ -3062,7 +3062,7 @@ pub(crate) mod tests {
         );
         assert!(matches!(
             params.protocol,
-            protonwire_protocol::Protocol::WireGuardUdp
+            veilport_protocol::Protocol::WireGuardUdp
         ));
 
         // The refusals: no catalog, and a winner the cache no longer
@@ -3799,7 +3799,7 @@ pub(crate) mod tests {
 
     /// Codex PR#9 round 9 (P1, FR-23G): random selection for a
     /// non-paid plan is BACKEND-authorized — "For a free plan,
-    /// ProtonWire must request... backend-authorized random server
+    /// Veilport must request... backend-authorized random server
     /// changes" — the registry's `proton-backend-when-required`
     /// authority the core's resolver test explicitly hands to the
     /// daemon boundary. The backend path lands with the session
@@ -4122,8 +4122,8 @@ pub(crate) mod tests {
         fn fetch(
             &self,
         ) -> Result<
-            protonwire_api::entitlements::VpnEntitlements,
-            protonwire_api::entitlements::EntitlementsError,
+            veilport_api::entitlements::VpnEntitlements,
+            veilport_api::entitlements::EntitlementsError,
         > {
             self.fetches
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -4514,7 +4514,7 @@ pub(crate) mod tests {
         let result = engine
             .resolve(
                 &ConnectTarget::Group {
-                    group_id: "protonwire:fastest-europe".into(),
+                    group_id: "veilport:fastest-europe".into(),
                 },
                 &SelectionModifiers {
                     required_features: vec![SelectionFeature::P2p],
@@ -5087,7 +5087,7 @@ pub(crate) mod tests {
     fn the_configured_regional_default_ranking_applies_without_an_explicit_by() {
         let mut config = SystemConfig::default();
         config.connection_groups.regional_default_ranking =
-            protonwire_store::config::RegionalRanking::Balanced;
+            veilport_store::config::RegionalRanking::Balanced;
         // Balanced with no latency term (the never-answers seam would
         // refuse a latency-weighted ranking — the weight composition
         // itself is pinned elsewhere).
@@ -5099,7 +5099,7 @@ pub(crate) mod tests {
         let result = engine
             .resolve(
                 &ConnectTarget::Group {
-                    group_id: "protonwire:fastest-europe".into(),
+                    group_id: "veilport:fastest-europe".into(),
                 },
                 &modifiers(),
             )
@@ -5114,7 +5114,7 @@ pub(crate) mod tests {
         let result = engine
             .resolve(
                 &ConnectTarget::Group {
-                    group_id: "protonwire:fastest-europe".into(),
+                    group_id: "veilport:fastest-europe".into(),
                 },
                 &SelectionModifiers {
                     by: Some("load".into()),
@@ -5268,9 +5268,9 @@ pub(crate) mod tests {
     #[test]
     fn the_compiled_registry_matches_the_validated_taxonomy_id() {
         assert!(
-            protonwire_core::groups::taxonomy_revision().starts_with("un-m49-six-continent-view@"),
+            veilport_core::groups::taxonomy_revision().starts_with("un-m49-six-continent-view@"),
             "the registry's taxonomy identity must carry the id the store validates: {}",
-            protonwire_core::groups::taxonomy_revision()
+            veilport_core::groups::taxonomy_revision()
         );
     }
 
@@ -5847,7 +5847,7 @@ pub(crate) mod tests {
         let error = engine
             .resolve(
                 &ConnectTarget::Group {
-                    group_id: "protonwire:fastest-europe".into(),
+                    group_id: "veilport:fastest-europe".into(),
                 },
                 &modifiers(),
             )
@@ -5924,7 +5924,7 @@ pub(crate) mod tests {
         let asia = catalog
             .groups
             .iter()
-            .find(|group| group.id == "protonwire:fastest-asia")
+            .find(|group| group.id == "veilport:fastest-asia")
             .unwrap();
         assert!(!asia.availability.available);
         assert_eq!(
@@ -5935,7 +5935,7 @@ pub(crate) mod tests {
         let europe = catalog
             .groups
             .iter()
-            .find(|group| group.id == "protonwire:fastest-europe")
+            .find(|group| group.id == "veilport:fastest-europe")
             .unwrap();
         assert!(
             !europe.availability.available,
@@ -5955,7 +5955,7 @@ pub(crate) mod tests {
         let asia = catalog
             .groups
             .iter()
-            .find(|group| group.id == "protonwire:fastest-asia")
+            .find(|group| group.id == "veilport:fastest-asia")
             .unwrap();
         assert!(asia.availability.available);
     }
@@ -5972,7 +5972,7 @@ pub(crate) mod tests {
         // Prime the cached snapshot (the network-free listing's source).
         drop(engine.resolve(&country("CH"), &modifiers()));
         let details = engine
-            .group_details("protonwire:fastest-asia")
+            .group_details("veilport:fastest-asia")
             .expect("the group stays visible (FR-23S)");
         assert!(!details.summary.availability.available);
         assert_eq!(
@@ -6089,7 +6089,7 @@ pub(crate) mod tests {
         let result = engine
             .resolve(
                 &ConnectTarget::Group {
-                    group_id: "protonwire:fastest-europe".into(),
+                    group_id: "veilport:fastest-europe".into(),
                 },
                 &SelectionModifiers {
                     excluded_countries: vec!["GB".into()],
@@ -6116,7 +6116,7 @@ pub(crate) mod tests {
         let result = engine
             .resolve(
                 &ConnectTarget::Group {
-                    group_id: "protonwire:fastest-europe".into(),
+                    group_id: "veilport:fastest-europe".into(),
                 },
                 &SelectionModifiers {
                     required_features: vec![SelectionFeature::P2p],
@@ -6208,7 +6208,7 @@ pub(crate) mod tests {
         let error = engine
             .resolve(
                 &ConnectTarget::Group {
-                    group_id: "protonwire:fastest-europe".into(),
+                    group_id: "veilport:fastest-europe".into(),
                 },
                 &SelectionModifiers {
                     required_protocol: Some(SelectionProtocol::Stealth),
@@ -6261,7 +6261,7 @@ pub(crate) mod tests {
         let result = engine
             .resolve(
                 &ConnectTarget::Group {
-                    group_id: "protonwire:fastest-asia".into(),
+                    group_id: "veilport:fastest-asia".into(),
                 },
                 &SelectionModifiers {
                     by: Some("load".into()),
@@ -6669,7 +6669,7 @@ pub(crate) mod tests {
         let asia = catalog
             .groups
             .iter()
-            .find(|group| group.id == "protonwire:fastest-asia")
+            .find(|group| group.id == "veilport:fastest-asia")
             .unwrap();
         // The regional group is GROUP-LEVEL entitlement-gated (round 6):
         // no cached snapshot on this engine → composition-missing, never
@@ -6691,7 +6691,7 @@ pub(crate) mod tests {
         let europe = catalog
             .groups
             .iter()
-            .find(|group| group.id == "protonwire:fastest-europe")
+            .find(|group| group.id == "veilport:fastest-europe")
             .unwrap();
         assert!(!europe.availability.available);
         assert_eq!(
@@ -6701,7 +6701,7 @@ pub(crate) mod tests {
         let south_america = catalog
             .groups
             .iter()
-            .find(|group| group.id == "protonwire:fastest-south-america")
+            .find(|group| group.id == "veilport:fastest-south-america")
             .unwrap();
         assert!(!south_america.availability.available);
         assert_eq!(
@@ -6845,11 +6845,11 @@ pub(crate) mod tests {
         fn fetch(
             &self,
         ) -> Result<
-            protonwire_api::entitlements::VpnEntitlements,
-            protonwire_api::entitlements::EntitlementsError,
+            veilport_api::entitlements::VpnEntitlements,
+            veilport_api::entitlements::EntitlementsError,
         > {
             std::thread::sleep(Duration::from_millis(self.delay_ms));
-            protonwire_api::entitlements::VpnEntitlements::from_wire_bytes(self.body.as_bytes())
+            veilport_api::entitlements::VpnEntitlements::from_wire_bytes(self.body.as_bytes())
         }
     }
 
@@ -6866,15 +6866,15 @@ pub(crate) mod tests {
         fn fetch(
             &self,
         ) -> Result<
-            protonwire_api::entitlements::VpnEntitlements,
-            protonwire_api::entitlements::EntitlementsError,
+            veilport_api::entitlements::VpnEntitlements,
+            veilport_api::entitlements::EntitlementsError,
         > {
             if self.served.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                Err(protonwire_api::entitlements::EntitlementsError::Transport(
+                Err(veilport_api::entitlements::EntitlementsError::Transport(
                     "synthetic transport outage".to_owned(),
                 ))
             } else {
-                protonwire_api::entitlements::VpnEntitlements::from_wire_bytes(
+                veilport_api::entitlements::VpnEntitlements::from_wire_bytes(
                     FakeEntitlements::paid().body.as_bytes(),
                 )
             }
@@ -6891,8 +6891,8 @@ pub(crate) mod tests {
         fn fetch(
             &self,
         ) -> Result<
-            protonwire_api::entitlements::VpnEntitlements,
-            protonwire_api::entitlements::EntitlementsError,
+            veilport_api::entitlements::VpnEntitlements,
+            veilport_api::entitlements::EntitlementsError,
         > {
             loop {
                 std::thread::park();
@@ -6982,10 +6982,10 @@ pub(crate) mod tests {
         fn fetch(
             &self,
         ) -> Result<
-            protonwire_api::entitlements::VpnEntitlements,
-            protonwire_api::entitlements::EntitlementsError,
+            veilport_api::entitlements::VpnEntitlements,
+            veilport_api::entitlements::EntitlementsError,
         > {
-            protonwire_api::entitlements::VpnEntitlements::from_wire_bytes(self.body.as_bytes())
+            veilport_api::entitlements::VpnEntitlements::from_wire_bytes(self.body.as_bytes())
         }
     }
 }

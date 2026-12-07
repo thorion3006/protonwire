@@ -110,7 +110,7 @@ pub struct DaemonSection {
     /// IPC socket path override (system authority).
     pub socket_path: Option<String>,
     /// Group the IPC socket is chowned to so unprivileged clients can
-    /// reach it (system authority). Defaults to `Some("protonwire")` — the
+    /// reach it (system authority). Defaults to `Some("veilport")` — the
     /// group the shipped package provisions (R9-1): with the old `None`
     /// default a standard root launch left the socket root:root 0660 and
     /// every unprivileged client ate EACCES while PRD 433 requires clients
@@ -130,8 +130,8 @@ impl Default for DaemonSection {
     fn default() -> Self {
         Self {
             socket_path: None,
-            socket_group: Some("protonwire".into()),
-            interface_name: "protonwire0".into(),
+            socket_group: Some("veilport".into()),
+            interface_name: "veilport0".into(),
             log_level: "info".into(),
             network_integration: NetworkIntegrationMode::Auto,
         }
@@ -153,9 +153,9 @@ pub enum NetworkIntegrationMode {
     Networkd,
 }
 
-impl From<NetworkIntegrationMode> for protonwire_frontend_api::NetworkIntegration {
+impl From<NetworkIntegrationMode> for veilport_frontend_api::NetworkIntegration {
     fn from(mode: NetworkIntegrationMode) -> Self {
-        use protonwire_frontend_api::NetworkIntegration as N;
+        use veilport_frontend_api::NetworkIntegration as N;
         match mode {
             NetworkIntegrationMode::Auto => N::Auto,
             NetworkIntegrationMode::Native => N::Native,
@@ -211,9 +211,9 @@ pub struct AccountSection {
 impl Default for AccountSection {
     fn default() -> Self {
         let mut systemd_credential_names = BTreeMap::new();
-        systemd_credential_names.insert("session".to_owned(), "protonwire-session".to_owned());
-        systemd_credential_names.insert("username".to_owned(), "protonwire-username".to_owned());
-        systemd_credential_names.insert("password".to_owned(), "protonwire-password".to_owned());
+        systemd_credential_names.insert("session".to_owned(), "veilport-session".to_owned());
+        systemd_credential_names.insert("username".to_owned(), "veilport-username".to_owned());
+        systemd_credential_names.insert("password".to_owned(), "veilport-password".to_owned());
         Self {
             writable_session_store: WritableSessionStore::Auto,
             writable_store_priority: vec![
@@ -350,7 +350,7 @@ impl Default for LatencyProbeSection {
     }
 }
 
-/// Weights of the ProtonWire `balanced` policy (PRD 7.3).
+/// Weights of the Veilport `balanced` policy (PRD 7.3).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BalancedWeights {
@@ -398,7 +398,7 @@ vocabulary! {
     RegionalRanking at "connection_groups.regional_default_ranking", default ProtonScore {
         /// Proton's opaque catalog score (official Fastest semantics).
         ProtonScore => "proton-score",
-        /// ProtonWire weighted policy (balanced_weights).
+        /// Veilport weighted policy (balanced_weights).
         Balanced => "balanced",
         /// Proton-exposed server load.
         Load => "load",
@@ -664,7 +664,7 @@ pub struct DnsSection {
     pub policy: DnsPolicy,
     /// Leak protection strictness (see [`DnsLeakProtection`]).
     pub leak_protection: DnsLeakProtection,
-    /// Resolvers owned by other software that ProtonWire must not touch.
+    /// Resolvers owned by other software that Veilport must not touch.
     pub externally_managed_resolvers: Vec<String>,
 }
 
@@ -884,7 +884,7 @@ vocabulary! {
     ProfileRanking at "profiles.default.selection.by", default Official {
         /// Proton's official catalog score.
         Official => "official",
-        /// ProtonWire weighted policy.
+        /// Veilport weighted policy.
         Balanced => "balanced",
         /// Proton-exposed server load.
         Load => "load",
@@ -1485,33 +1485,33 @@ mod tests {
     /// pr-champion WO-7 (PRD 6.3): `daemon.socket_group` names the group
     /// the daemon chowns its socket to so unprivileged clients can reach
     /// it. It sits beside `socket_path` and is system authority like its
-    /// neighbor. R9-1: the DEFAULT is `Some("protonwire")` — with `None`
+    /// neighbor. R9-1: the DEFAULT is `Some("veilport")` — with `None`
     /// a standard root launch left the socket root:root 0660 and every
     /// unprivileged client ate EACCES (PRD 433 requires unprivileged
     /// clients). An explicit `null` remains the documented opt-out.
     #[test]
-    fn daemon_socket_group_parses_and_defaults_to_protonwire() {
+    fn daemon_socket_group_parses_and_defaults_to_veilport() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
         std::fs::write(
             &path,
-            "schema_version: 2\ndaemon:\n  socket_group: protonwire-clients\n",
+            "schema_version: 2\ndaemon:\n  socket_group: veilport-clients\n",
         )
         .unwrap();
         let config = SystemConfig::load(&path).unwrap().config;
         config.validate().unwrap();
         assert_eq!(
             config.daemon.socket_group.as_deref(),
-            Some("protonwire-clients")
+            Some("veilport-clients")
         );
         assert_eq!(
             DaemonSection::default().socket_group.as_deref(),
-            Some("protonwire"),
-            "the built-in default must name the packaged protonwire group"
+            Some("veilport"),
+            "the built-in default must name the packaged veilport group"
         );
         assert_eq!(
             SystemConfig::default().daemon.socket_group.as_deref(),
-            Some("protonwire"),
+            Some("veilport"),
             "the whole-document default must carry the section default"
         );
     }
@@ -1548,7 +1548,7 @@ mod tests {
         reloaded.validate().unwrap();
         assert_eq!(
             reloaded.daemon.socket_group.as_deref(),
-            Some("protonwire"),
+            Some("veilport"),
             "the default group must survive a YAML round trip"
         );
     }
@@ -1565,13 +1565,13 @@ mod tests {
         config.validate().unwrap();
         assert_eq!(
             config.daemon.socket_group, None,
-            "an explicit null must override the Some(protonwire) default"
+            "an explicit null must override the Some(veilport) default"
         );
     }
 
     #[test]
     fn network_integration_mode_maps_to_frontend_enum() {
-        use protonwire_frontend_api::NetworkIntegration as N;
+        use veilport_frontend_api::NetworkIntegration as N;
         let cases: [(NetworkIntegrationMode, N); 4] = [
             (NetworkIntegrationMode::Auto, N::Auto),
             (NetworkIntegrationMode::Native, N::Native),

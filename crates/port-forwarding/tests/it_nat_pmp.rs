@@ -6,9 +6,9 @@
 
 mod support;
 
-use protonwire_net::netns;
-use protonwire_pf::{ExchangeError, RetryPlan, UdpGateway, map_proton_pair, release_proton_pair};
 use support::{FIRST_PORT, Responder, Topology, gateway};
+use veilport_net::netns;
+use veilport_pf::{ExchangeError, RetryPlan, UdpGateway, map_proton_pair, release_proton_pair};
 
 /// The Proton pair maps on ONE port over the pinned socket; a renewal
 /// suggesting the held port keeps it; the release removes BOTH mappings.

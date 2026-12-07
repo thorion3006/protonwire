@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ProtonWire",
+  "productName": "Veilport",
   "version": "0.1.0",
-  "identifier": "network.protonwire.gui",
+  "identifier": "io.github.thorion3006.Veilport",
   "build": {
     "frontendDist": "../ui"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "ProtonWire",
+        "title": "Veilport",
         "width": 1024,
         "height": 700,
         "minWidth": 800,

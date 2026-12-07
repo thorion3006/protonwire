@@ -719,7 +719,7 @@
           "type": "string"
         },
         "origin": {
-          "description": "The group's origin (`proton`|`protonwire`).",
+          "description": "The group's origin (`proton`|`veilport`).",
           "type": "string"
         },
         "policy_provenance": {
@@ -765,7 +765,7 @@
           "type": "string"
         },
         "origin": {
-          "description": "`proton` or `protonwire`.",
+          "description": "`proton` or `veilport`.",
           "type": "string"
         },
         "ranking_policy": {
@@ -995,7 +995,7 @@
       ]
     },
     "NetworkIntegration": {
-      "description": "Host network integration mode (PRD 6.6). ProtonWire always owns the tunnel\nand privacy policy; the mode only controls uplink observation and DNS\ncooperation.",
+      "description": "Host network integration mode (PRD 6.6). Veilport always owns the tunnel\nand privacy policy; the mode only controls uplink observation and DNS\ncooperation.",
       "oneOf": [
         {
           "description": "Pick NetworkManager or systemd-networkd when either owns the default\nuplink, otherwise native.",

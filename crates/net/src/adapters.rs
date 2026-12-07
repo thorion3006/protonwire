@@ -1,8 +1,8 @@
 //! Integration adapters (PRD 6.6, IT-16/17/20): observation and
 //! cooperation with NetworkManager and systemd-networkd. The
 //! adapters DISCOVER and NOTIFY — they never take ownership of the
-//! uplink's profiles or `.network` files (FR-51: "ProtonWire owns
-//! protonwire0, nftables, and policy routes; the integration mode
+//! uplink's profiles or `.network` files (FR-51: "Veilport owns
+//! veilport0, nftables, and policy routes; the integration mode
 //! only controls uplink observation and DNS cooperation").
 //!
 //! The NATIVE adapter (direct netlink, no manager) is the default.
@@ -18,7 +18,7 @@
 
 use std::net::IpAddr;
 
-use protonwire_frontend_api::NetworkIntegration;
+use veilport_frontend_api::NetworkIntegration;
 
 use crate::dns::{DnsBackend, DnsServer};
 
@@ -295,7 +295,7 @@ pub struct ConflictEvent {
     pub kind: ConflictKind,
     /// A human-readable description of the specific conflict.
     pub detail: String,
-    /// Whether the conflict prevents ProtonWire from operating.
+    /// Whether the conflict prevents Veilport from operating.
     pub blocking: bool,
 }
 

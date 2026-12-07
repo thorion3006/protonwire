@@ -20,11 +20,11 @@ pub const SERVERS_LIST_CHUNK_BYTES: usize = 384 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClientSurface {
-    /// The `protonwire` command-line interface.
+    /// The `veilport` command-line interface.
     Cli,
-    /// The `protonwire-tui` Ratatui interface.
+    /// The `veilport-tui` Ratatui interface.
     Tui,
-    /// The `protonwire-gui` Tauri interface.
+    /// The `veilport-gui` Tauri interface.
     Gui,
     /// Any other consumer of the documented IPC API (for example a test
     /// harness or future third-party integration).
@@ -67,9 +67,9 @@ impl ClientInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
 pub enum ConnectTarget {
-    /// `protonwire connect fastest`
+    /// `veilport connect fastest`
     Fastest,
-    /// `protonwire connect random`
+    /// `veilport connect random`
     Random,
     /// `connect country <ISO-3166-1-alpha-2>`
     Country { country: String },
@@ -831,7 +831,7 @@ pub struct SelectionCatalogProvenance {
 pub struct GroupProvenance {
     /// The stable namespaced group id.
     pub group_id: String,
-    /// The group's origin (`proton`|`protonwire`).
+    /// The group's origin (`proton`|`veilport`).
     pub origin: String,
     /// How the effective ranking policy was chosen
     /// (`catalog-default`|`declared-override`).
@@ -1012,7 +1012,7 @@ pub struct GroupSummary {
     pub id: String,
     /// The display label.
     pub label: String,
-    /// `proton` or `protonwire`.
+    /// `proton` or `veilport`.
     pub origin: String,
     /// The definition's verification source.
     pub definition_source: String,
@@ -1589,7 +1589,7 @@ mod tests {
         let msg = ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             client: ClientInfo {
-                name: "protonwire".into(),
+                name: "veilport".into(),
                 version: "0.1.0".into(),
                 surface: ClientSurface::Cli,
             },
@@ -1836,7 +1836,7 @@ mod tests {
             account: AccountStatus {
                 login_status: SessionStatus::LoggedOut,
                 credential_source: CredentialSourceStatus::Systemd {
-                    directory: "/run/credentials/protonwire.service".into(),
+                    directory: "/run/credentials/veilport.service".into(),
                     startup_read: CredentialStartupRead::Refused {
                         reason: "credential `session` is missing".into(),
                     },
@@ -1930,8 +1930,8 @@ mod tests {
                 group_catalog_revision: Some("groups-2026-08".into()),
             },
             group: Some(GroupProvenance {
-                group_id: "protonwire:fastest-europe".into(),
-                origin: "protonwire".into(),
+                group_id: "veilport:fastest-europe".into(),
+                origin: "veilport".into(),
                 policy_provenance: "declared-override".into(),
             }),
             selector: ResolvedSelector {
@@ -1983,7 +1983,7 @@ mod tests {
         let data = &json["data"]["result"];
         assert_eq!(data["catalog"]["server_catalog_etag"], "\"rev-9\"");
         assert_eq!(data["catalog"]["group_catalog_revision"], "groups-2026-08");
-        assert_eq!(data["group"]["group_id"], "protonwire:fastest-europe");
+        assert_eq!(data["group"]["group_id"], "veilport:fastest-europe");
         assert_eq!(data["group"]["policy_provenance"], "declared-override");
         assert_eq!(data["selector"]["target"], "countries");
         assert_eq!(data["selector"]["policy"], "latency");

@@ -6,9 +6,9 @@
 //! are exercised from the other side: a rule in the band referencing
 //! the daemon's current mark does NOT collide (attribution).
 
-use protonwire_net::mark::{self, MARK_MAX, MARK_MIN};
-use protonwire_net::netns;
-use protonwire_net::route_txn::{NetOp, NetlinkExecutor, RtnetlinkExecutor};
+use veilport_net::mark::{self, MARK_MAX, MARK_MIN};
+use veilport_net::netns;
+use veilport_net::route_txn::{NetOp, NetlinkExecutor, RtnetlinkExecutor};
 
 /// A foreign rule's fwmark (outside our band, inside the allocatable
 /// space — the adversarial neighbor).
@@ -28,12 +28,12 @@ async fn it31_the_allocator_avoids_live_foreign_marks() {
     // === SEED 1: a foreign policy rule routing by FOREIGN_RULE_MARK
     // (priority 100 — nowhere near our 31699..=31700 band). ===
     executor
-        .exec(NetOp::AddRule(protonwire_net::route_txn::RuleSpec {
+        .exec(NetOp::AddRule(veilport_net::route_txn::RuleSpec {
             table: 1000,
             priority: 100,
             fwmark: Some(FOREIGN_RULE_MARK),
-            family: protonwire_net::route_txn::Family::V4,
-            action: protonwire_net::route_txn::RuleKind::ToTable,
+            family: veilport_net::route_txn::Family::V4,
+            action: veilport_net::route_txn::RuleKind::ToTable,
         }))
         .await
         .expect("seed the foreign rule");
@@ -97,12 +97,12 @@ async fn it31_the_allocator_avoids_live_foreign_marks() {
     // own (prior-session residue) — not a collision.
     const OUR_RESIDUE_MARK: u32 = 0x0033_0003;
     executor
-        .exec(NetOp::AddRule(protonwire_net::route_txn::RuleSpec {
+        .exec(NetOp::AddRule(veilport_net::route_txn::RuleSpec {
             table: 1001,
             priority: 31699, // BYPASS_RULE_PRIORITY — ours by definition
             fwmark: Some(OUR_RESIDUE_MARK),
-            family: protonwire_net::route_txn::Family::V4,
-            action: protonwire_net::route_txn::RuleKind::ToTable,
+            family: veilport_net::route_txn::Family::V4,
+            action: veilport_net::route_txn::RuleKind::ToTable,
         }))
         .await
         .expect("seed our own residue rule");
@@ -164,7 +164,7 @@ async fn it31_the_nft_survey_reads_real_firewall_shapes() {
             meta mark set ct mark
           }
         }
-        table inet protonwire {
+        table inet veilport {
           chain own { meta mark 0x00330006 accept; }
         }
     ";

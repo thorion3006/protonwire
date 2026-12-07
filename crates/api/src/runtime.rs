@@ -5,7 +5,7 @@
 //! Muon's client is async over injectable `muon::rt` traits (spike memo
 //! "Adapter-facing facts"): the pinned crate ships no runtime. This
 //! module is the production runtime half of the two-layer seam decision
-//! (spike memo Q3): the ProtonWire traits stay synchronous (the daemon's
+//! (spike memo Q3): the Veilport traits stay synchronous (the daemon's
 //! trust boundary, M1 posture — no async runtime inside the IPC
 //! threads), and every adapter call crosses [`EngineBridge`] onto a
 //! dedicated engine runtime owned by the adapter, so tokio enters this
@@ -677,7 +677,7 @@ mod tests {
     /// A private scratch directory (no tempfile dev-dependency).
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "protonwire-api-{name}-{}-{:?}",
+            "veilport-api-{name}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

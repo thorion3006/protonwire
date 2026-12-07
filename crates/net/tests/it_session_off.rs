@@ -2,18 +2,18 @@
 //! (netns-gated, NFR-31) — its own binary, so the session IT's armed
 //! table in the same namespace cannot muddy the "no table" proof.
 //! The live-test regression: with the switch OFF a connect must
-//! commit routes WITHOUT installing the `inet protonwire` table, and
+//! commit routes WITHOUT installing the `inet veilport` table, and
 //! the disconnect must revert the routes and succeed with no switch to
 //! remove — nothing left behind to block host traffic. It opens with
 //! the permanent → off change: a switch a `permanent` session kept
 //! through teardown comes down through `session::release_preserved`.
 
-use protonwire_net::dns::{DnsConfig, DnsMode, DnsRouting};
-use protonwire_net::kill_switch::GenerationId;
-use protonwire_net::netns;
-use protonwire_net::route_drift::Ipv6Desired;
-use protonwire_net::route_txn::{NetlinkExecutor, RtnetlinkExecutor};
-use protonwire_net::session::{self, ConnectInputs, KillSwitchPosture};
+use veilport_net::dns::{DnsConfig, DnsMode, DnsRouting};
+use veilport_net::kill_switch::GenerationId;
+use veilport_net::netns;
+use veilport_net::route_drift::Ipv6Desired;
+use veilport_net::route_txn::{NetlinkExecutor, RtnetlinkExecutor};
+use veilport_net::session::{self, ConnectInputs, KillSwitchPosture};
 
 #[tokio::test]
 async fn it_session_lifecycle_with_the_kill_switch_off() {
@@ -78,7 +78,7 @@ async fn it_session_lifecycle_with_the_kill_switch_off() {
         .await
         .expect("uplink addr");
 
-    let kill_policy = protonwire_net::kill_switch::KillSwitchPolicy {
+    let kill_policy = veilport_net::kill_switch::KillSwitchPolicy {
         tun_ifindex,
         allow_dhcp_v4: false,
         lan_permits: Vec::new(),
@@ -123,7 +123,7 @@ async fn it_session_lifecycle_with_the_kill_switch_off() {
     )
     .await
     .expect("the permanent teardown keeps the switch");
-    protonwire_net::kill_switch::enforcement_probe("pw-uplink0")
+    veilport_net::kill_switch::enforcement_probe("pw-uplink0")
         .expect("the preserved switch still blocks after teardown");
     // ...and the daemon restarted under `off` releases it (the record
     // names generation 1), leaving no table behind.
@@ -133,8 +133,8 @@ async fn it_session_lifecycle_with_the_kill_switch_off() {
         Some(GenerationId(1))
     );
     assert!(
-        protonwire_net::kill_switch::dropped_packets().is_err(),
-        "no protonwire table after the release"
+        veilport_net::kill_switch::dropped_packets().is_err(),
+        "no veilport table after the release"
     );
     assert_eq!(
         session::release_preserved(KillSwitchPosture::Off, Some(GenerationId(1)))
@@ -148,15 +148,15 @@ async fn it_session_lifecycle_with_the_kill_switch_off() {
         .expect("an off posture connects without the switch");
     assert!(!state.kill_switch_armed);
     assert!(
-        protonwire_net::kill_switch::dropped_packets().is_err(),
-        "no protonwire table exists under kill_switch: off"
+        veilport_net::kill_switch::dropped_packets().is_err(),
+        "no veilport table exists under kill_switch: off"
     );
     let survey = executor.survey("").await.expect("post-connect survey");
     assert!(
         survey.occupied.contains(
             &state
                 .plan
-                .assignment(protonwire_net::tables::TableKind::Main)
+                .assignment(veilport_net::tables::TableKind::Main)
                 .id
         ),
         "the plan's main table carries the session's routes"
@@ -173,8 +173,8 @@ async fn it_session_lifecycle_with_the_kill_switch_off() {
     .await
     .expect("an off teardown succeeds with no switch armed");
     assert!(
-        protonwire_net::kill_switch::dropped_packets().is_err(),
-        "still no protonwire table after disconnect"
+        veilport_net::kill_switch::dropped_packets().is_err(),
+        "still no veilport table after disconnect"
     );
     let survey = executor.survey("").await.expect("post-disconnect survey");
     for id in state.plan.ids() {

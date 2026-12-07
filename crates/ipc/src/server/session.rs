@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use protonwire_frontend_api::{
+use tracing::{debug, info, warn};
+use veilport_frontend_api::{
     ClientMessage, EVENT_SEQ_RESYNC_NOW, Event, EventEnvelope, HelloAck, HelloError, NoticeLevel,
     PROTOCOL_VERSION, Request, RequestResult, Response, RpcError, ServerMessage, event_reaches,
     resync_marker_reaches,
 };
-use tracing::{debug, info, warn};
 
 use crate::authz::{authorize, required_role};
 use crate::bus::EventBus;
@@ -613,7 +613,7 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests {
-    use protonwire_frontend_api::Request;
+    use veilport_frontend_api::Request;
 
     use super::*;
     use crate::frame::{read_msg, write_msg};
@@ -975,8 +975,8 @@ mod tests {
     #[test]
     fn hello_ack_is_the_first_frame_even_under_pre_hello_events() {
         use nix::poll::{PollFd, PollFlags, poll as poll_fd};
-        use protonwire_frontend_api::{Event, EventEnvelope, NoticeLevel};
         use std::os::fd::AsFd;
+        use veilport_frontend_api::{Event, EventEnvelope, NoticeLevel};
 
         let dir = tempfile::tempdir().unwrap();
         let handler = Arc::new(NullHandler {
@@ -1342,7 +1342,7 @@ mod tests {
                         nonce: "x".repeat(2 * crate::frame::MAX_FRAME_LEN),
                     }),
                     _ => Err(RpcError::new(
-                        protonwire_frontend_api::RpcErrorCode::NotImplemented,
+                        veilport_frontend_api::RpcErrorCode::NotImplemented,
                         "test handler",
                     )),
                 }
@@ -1465,7 +1465,7 @@ mod tests {
                     nonce: "x".repeat(900_000),
                 }),
                 _ => Err(RpcError::new(
-                    protonwire_frontend_api::RpcErrorCode::NotImplemented,
+                    veilport_frontend_api::RpcErrorCode::NotImplemented,
                     "test handler",
                 )),
             }
@@ -1909,7 +1909,7 @@ mod tests {
                         Ok(RequestResult::Pong { nonce })
                     }
                     _ => Err(RpcError::new(
-                        protonwire_frontend_api::RpcErrorCode::NotImplemented,
+                        veilport_frontend_api::RpcErrorCode::NotImplemented,
                         "test handler",
                     )),
                 }

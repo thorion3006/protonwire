@@ -21,19 +21,19 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use protonwire_core::state::{DaemonCore, EventSink};
-use protonwire_daemon::connect::{ConnectionLane, LaneRefusal};
-use protonwire_daemon::netctx::NetContext;
-use protonwire_frontend_api::EventEnvelope;
-use protonwire_net::dns::{DnsConfig, DnsMode, DnsRouting};
-use protonwire_net::kill_switch;
-use protonwire_net::netns;
-use protonwire_net::route_drift::Ipv6Desired;
-use protonwire_protocol::engine::{EngineAgentSettings, EngineMode, EngineNetshield};
-use protonwire_protocol::params::{
+use veilport_core::state::{DaemonCore, EventSink};
+use veilport_daemon::connect::{ConnectionLane, LaneRefusal};
+use veilport_daemon::netctx::NetContext;
+use veilport_frontend_api::EventEnvelope;
+use veilport_net::dns::{DnsConfig, DnsMode, DnsRouting};
+use veilport_net::kill_switch;
+use veilport_net::netns;
+use veilport_net::route_drift::Ipv6Desired;
+use veilport_protocol::engine::{EngineAgentSettings, EngineMode, EngineNetshield};
+use veilport_protocol::params::{
     ClientPrivateKey, PeerParams, SniStrategy, TransportEndpoint, TunnelParams,
 };
-use protonwire_protocol::{PersistenceFacade, Protocol};
+use veilport_protocol::{PersistenceFacade, Protocol};
 
 const UPLINK: &str = "pw-feat-uplink";
 const TUN: &str = "pw-feat-tun";
@@ -79,21 +79,22 @@ fn it33_a_mid_session_feature_change_rides_the_reconcile_epoch() {
             routing: DnsRouting::ThroughVpn,
         },
         Ipv6Desired::Blocked,
-        protonwire_net::session::KillSwitchPosture::On,
+        veilport_net::session::KillSwitchPosture::On,
         None,
+        None, // no legacy pass: the netns shares the host's /etc
     )
     .expect("the net context starts (mark allocated)");
 
     let core = Arc::new(DaemonCore::new(
         "0.1.0-it",
-        Arc::new(protonwire_store::config::SystemConfig::default()),
+        Arc::new(veilport_store::config::SystemConfig::default()),
         Arc::new(NullSink),
     ));
     let dir = std::env::temp_dir().join(format!("pw-it33-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("cache dir");
     let cache = Arc::new(
-        protonwire_protocol::EncryptedCache::with_key_bytes(&dir, &[7u8; 32]).expect("cache"),
+        veilport_protocol::EncryptedCache::with_key_bytes(&dir, &[7u8; 32]).expect("cache"),
     );
     let facade = Arc::new(PersistenceFacade::start(cache));
     let lane = ConnectionLane::new_with_mode(net, EngineMode::NoLocalAgent, facade, core);

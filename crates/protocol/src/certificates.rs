@@ -190,9 +190,9 @@ mod tests {
 
     #[test]
     fn an_empty_cache_is_due() {
-        let dir = std::env::temp_dir().join(format!("protonwire-certs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("veilport-certs-{}", std::process::id()));
         let certificates = EngineCertificates::new(
-            "ProtonWire".into(),
+            "Veilport".into(),
             "linux-vpn-gui@6.2.0".into(),
             EngineMuonEnv::Prod,
             &dir,
@@ -204,9 +204,9 @@ mod tests {
     /// user it refreshes (the Codex P2: one lock set excludes both).
     #[test]
     fn a_connection_shares_the_refreshers_coordinator() {
-        let dir = std::env::temp_dir().join(format!("protonwire-coord-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("veilport-coord-{}", std::process::id()));
         let certificates = EngineCertificates::new(
-            "ProtonWire".into(),
+            "Veilport".into(),
             "linux-vpn-gui.2.0".into(),
             EngineMuonEnv::Prod,
             &dir,

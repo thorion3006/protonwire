@@ -3,22 +3,22 @@ catalog_revision: "2026-08-14"
 implementation_status: planning
 
 contract:
-  authoritative_owner: protonwire-core
+  authoritative_owner: veilport-core
   required_client_surfaces: [cli, tui, gui]
   namespaces:
     proton: Source-pinned official-compatible Proton selector or preset behavior; verification status is tracked separately.
-    protonwire: ProtonWire-added selector or preset behavior.
+    veilport: Veilport-added selector or preset behavior.
   immutable_built_ins: true
   listing_network_requests: forbidden
   runtime_definition_precedence:
     - proton-api
     - official-client-compat
-    - protonwire
+    - veilport
   allowed_ranking_signals: [proton-score, load, measured-latency, stability, feature-match, history]
   forbidden_ranking_signals: [estimated-speed, estimated-throughput]
   ranking_policies:
     proton-score: Opaque catalog Score ascending after hard filters; official Fastest semantics.
-    balanced: ProtonWire weighted load, measured-latency, stability, feature-match, and history policy.
+    balanced: Veilport weighted load, measured-latency, stability, feature-match, and history policy.
     load: Lowest Proton-exposed load after hard filters.
     latency: Lowest locally measured latency from a bounded on-demand shortlist.
     random-country-then-server: Uniform eligible country followed by uniform eligible server, unless backend policy controls the choice.
@@ -202,10 +202,10 @@ groups:
       lan_access: block
     sources: [android_initial_profiles]
 
-  - id: "protonwire:fastest-africa"
+  - id: "veilport:fastest-africa"
     label: Fastest Africa
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -216,10 +216,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: "protonwire:fastest-asia"
+  - id: "veilport:fastest-asia"
     label: Fastest Asia
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -230,10 +230,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: "protonwire:fastest-europe"
+  - id: "veilport:fastest-europe"
     label: Fastest Europe
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -244,10 +244,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: "protonwire:fastest-north-america"
+  - id: "veilport:fastest-north-america"
     label: Fastest North America
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -258,10 +258,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: "protonwire:fastest-south-america"
+  - id: "veilport:fastest-south-america"
     label: Fastest South America
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:
@@ -272,10 +272,10 @@ groups:
     overrides: {}
     sources: [un_m49]
 
-  - id: "protonwire:fastest-oceania"
+  - id: "veilport:fastest-oceania"
     label: Fastest Oceania
-    origin: protonwire
-    definition_source: protonwire
+    origin: veilport
+    definition_source: veilport
     immutable: true
     entitlement: paid-location-selection
     target:

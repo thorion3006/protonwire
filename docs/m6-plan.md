@@ -166,7 +166,7 @@ qa-engineer, doc-writer.
 ## Plan amendments (2026-12-04, slice-3 takeover review)
 
 - **Slice 3 splits into three stacked PRs** (one reviewer sitting each):
-  **3a** `m6/port-forwarding` — the `protonwire-pf` crate alone (codec,
+  **3a** `m6/port-forwarding` — the `veilport-pf` crate alone (codec,
   transport, lease FSM, FR-94A publisher); **3b** — daemon PF worker
   (started on Connected only when `applied.port_forwarding`, owned by
   the active connection, release → unpublish on retire), frontend-api
@@ -235,7 +235,7 @@ failure past `--timeout`. Deferred, each to **3c**:
 
 3c landed the 3b deferrals and IT-34 (gate record: docs/review-log.md,
 2026-12-04). The netns runner gained a private MOUNT namespace
-(`unshare --mount`, the `PROTONWIRE_TEST_MNTNS_ID` nonce,
+(`unshare --mount`, the `VEILPORT_TEST_MNTNS_ID` nonce,
 `netns::mount_gate`) for the publisher IT's tmpfs `/run`. The daemon's
 `port_forward` module is now `pub` (the worker IT drives
 `ProductionPfEnv` through `PfCell`). The 3c gate made the base's tmpfs
@@ -328,9 +328,9 @@ reachability caveat retired in the review log, and the review-log
 entry for the lane.
 
 ### Out of scope for this lane
-- The keyring backend through `protonwire-credential-agent` (FR-7JA,
+- The keyring backend through `veilport-credential-agent` (FR-7JA,
   IT-29): auto skips it with its recorded reason until the agent
   protocol lands, as it does today.
 - At-rest encryption for `encrypted-local` (m2-plan decision 2) and
-  TPM2: the file stays mode 0600 under /var/lib/protonwire.
+  TPM2: the file stays mode 0600 under /var/lib/veilport.
 - Free change-server (OQ-3) stays with slice 5.

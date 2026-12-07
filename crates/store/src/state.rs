@@ -1,4 +1,4 @@
-//! Daemon runtime state (`/var/lib/protonwire/state.json`) with atomic
+//! Daemon runtime state (`/var/lib/veilport/state.json`) with atomic
 //! persistence (PRD section 10).
 use std::io;
 use std::path::{Path, PathBuf};

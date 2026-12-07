@@ -615,7 +615,7 @@ mod tests {
 
     use super::*;
 
-    const PRD_EXAMPLE: &str = include_str!("../../../../docs/PRD-proton-wire.md");
+    const PRD_EXAMPLE: &str = include_str!("../../../../docs/PRD-veilport.md");
 
     fn example_config_yaml() -> String {
         // Extract the fenced YAML example from PRD section 10 so the typed
@@ -635,14 +635,14 @@ mod tests {
         let config: SystemConfig = crate::yaml::from_str(&example_config_yaml()).unwrap();
         config.validate().unwrap();
         assert_eq!(config.schema_version, 2);
-        assert_eq!(config.daemon.interface_name, "protonwire0");
+        assert_eq!(config.daemon.interface_name, "veilport0");
         // R9-1: the example must carry the client-admission group — the
         // default the shipped package provisions (it creates the
-        // `protonwire` group; an absent group on a dev box is the
+        // `veilport` group; an absent group on a dev box is the
         // non-root-gated bind path, see server.rs).
         assert_eq!(
             config.daemon.socket_group.as_deref(),
-            Some("protonwire"),
+            Some("veilport"),
             "the PRD section 10 example must pin the default socket group"
         );
         assert_eq!(
@@ -760,13 +760,13 @@ mod tests {
     /// leaf AND every ancestor up to the trust root.
     ///
     /// Fixture: a config tree under a tempdir that stands in for
-    /// `/etc/protonwire`, with the tempdir as the trust root — hermetic
+    /// `/etc/veilport`, with the tempdir as the trust root — hermetic
     /// tests control the whole tree under the temp root (the walk-to-`/`
     /// rule itself is pinned by the daemon suite, which exercises the
     /// production call).
     fn strict_config_tree(root: &std::path::Path) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let dir = root.join("etc").join("protonwire");
+        let dir = root.join("etc").join("veilport");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = dir.join("config.yaml");
@@ -871,7 +871,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let path = strict_config_tree(root.path());
-        let dir = path.parent().unwrap(); // .../etc/protonwire
+        let dir = path.parent().unwrap(); // .../etc/veilport
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777)).unwrap();
         let err = SystemConfig::load_strict(&path, root.path()).unwrap_err();
         assert!(
@@ -885,7 +885,7 @@ mod tests {
         );
         let message = err.to_string();
         assert!(
-            message.contains("protonwire"),
+            message.contains("veilport"),
             "must name the offending directory: {message}"
         );
         assert!(
@@ -932,13 +932,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         // The real tree the link points at, and the linked path the
         // loader is asked to trust.
-        let real_dir = root.path().join("real").join("protonwire");
+        let real_dir = root.path().join("real").join("veilport");
         std::fs::create_dir_all(&real_dir).unwrap();
         let real_file = real_dir.join("config.yaml");
         std::fs::write(&real_file, "schema_version: 2\n").unwrap();
         let link = root.path().join("etc");
         std::os::unix::fs::symlink(root.path().join("real"), &link).unwrap();
-        let via = link.join("protonwire").join("config.yaml");
+        let via = link.join("veilport").join("config.yaml");
 
         let err = SystemConfig::load_strict(&via, root.path()).unwrap_err();
         assert!(
@@ -1053,7 +1053,7 @@ mod tests {
         let path = dir.path().join("config.yaml");
         std::fs::write(&path, example_config_yaml()).unwrap();
         let config = SystemConfig::load(&path).unwrap().config;
-        assert_eq!(config.daemon.interface_name, "protonwire0");
+        assert_eq!(config.daemon.interface_name, "veilport0");
     }
 
     #[test]

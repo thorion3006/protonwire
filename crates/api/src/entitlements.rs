@@ -6,7 +6,7 @@
 //! Muon models no `/vpn` endpoints (spike memo Q8): the user model is
 //! `core/v4/users` = `{id, name, email, keys}` with no plan or VPN
 //! entitlement fields. The entitlements document is therefore a
-//! ProtonWire-owned typed model sent through `Session::send_with_sdk` —
+//! Veilport-owned typed model sent through `Session::send_with_sdk` —
 //! PRD 6.5's sanctioned path for endpoints Muon does not model (the
 //! single required transport, no second Proton HTTP stack), exactly as
 //! the S6 catalog lane does for `/vpn/logicals`.
@@ -142,7 +142,7 @@ use muon::common::sdk::Sdk;
 use muon::http::{HttpReq, Method};
 
 /// The VPN entitlements endpoint (android `getVPNInfo`, spike memo Q8:
-/// a ProtonWire-owned typed request over the Muon transport).
+/// a Veilport-owned typed request over the Muon transport).
 pub const ENTITLEMENTS_PATH: &str = "/vpn/v2";
 
 /// End-to-end time budget for one entitlements fetch. The document is a
@@ -787,7 +787,7 @@ pub struct MuonEntitlements {
 }
 
 impl MuonEntitlements {
-    /// Wraps `session`. `sdk` identifies ProtonWire in `x-pm-origin-sdk`
+    /// Wraps `session`. `sdk` identifies Veilport in `x-pm-origin-sdk`
     /// (register the same [`Sdk`] on the client builder); `block_on`
     /// bridges to the engine runtime.
     pub fn new<C: muon::Context>(session: muon::Session<C>, sdk: Sdk, block_on: BlockOn) -> Self
@@ -1180,7 +1180,7 @@ mod cooldown_tests {
     /// PINNED DECISION — a free tier with no recorded change is
     /// ELIGIBLE: absent evidence is not a fabricated countdown
     /// (never-fabricate; FR-23G keeps the backend the authority on
-    /// cooldowns, and ProtonWire must not simulate plan behavior
+    /// cooldowns, and Veilport must not simulate plan behavior
     /// locally).
     #[test]
     fn free_without_a_recorded_change_is_eligible() {

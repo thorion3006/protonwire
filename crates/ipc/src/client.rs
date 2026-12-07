@@ -11,11 +11,11 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use protonwire_frontend_api::{
+use tracing::warn;
+use veilport_frontend_api::{
     ClientInfo, ClientMessage, EventEnvelope, HelloAck, PROTOCOL_VERSION, Request, RequestResult,
     Response, RpcError, ServerMessage,
 };
-use tracing::warn;
 
 use crate::frame::{FrameError, FrameReader, write_msg, write_msg_within};
 use crate::peer::PeerCredentials;
@@ -586,7 +586,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use protonwire_frontend_api::{RpcErrorCode, VpnState};
+    use veilport_frontend_api::{RpcErrorCode, VpnState};
 
     use crate::EventBus;
 
@@ -615,13 +615,13 @@ mod tests {
                     "admin required",
                 )),
                 Request::GetState => Ok(RequestResult::State {
-                    state: protonwire_frontend_api::DaemonState {
+                    state: veilport_frontend_api::DaemonState {
                         forwarded_port: None,
                         agent_wait: None,
                         protocol_version: PROTOCOL_VERSION,
                         daemon_version: self.version.clone(),
                         vpn_state: VpnState::Disconnected,
-                        network_integration: protonwire_frontend_api::NetworkIntegration::Auto,
+                        network_integration: veilport_frontend_api::NetworkIntegration::Auto,
                         active_owner_uid: None,
                         latest_event_seq: Some(self.seq.load(Ordering::SeqCst)),
                         features: None,
@@ -642,7 +642,7 @@ mod tests {
         ClientInfo {
             name: "ipc-test".into(),
             version: "0".into(),
-            surface: protonwire_frontend_api::ClientSurface::Other,
+            surface: veilport_frontend_api::ClientSurface::Other,
         }
     }
 
@@ -689,7 +689,7 @@ mod tests {
             RequestError::Rpc(rpc) => {
                 assert_eq!(
                     rpc.code,
-                    protonwire_frontend_api::RpcErrorCode::PermissionDenied
+                    veilport_frontend_api::RpcErrorCode::PermissionDenied
                 );
             }
             other => panic!("expected an RPC refusal, got {other:?}"),
@@ -716,7 +716,7 @@ mod tests {
             let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
             let _ = crate::frame::write_msg(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "flat".into(),
                     latest_event_seq: 0,
@@ -840,10 +840,10 @@ mod tests {
         // create entries in it and shadow the path the deeper components
         // spell out.
         let grandparent = dir.path().join("runtime");
-        let parent = grandparent.join("protonwire");
+        let parent = grandparent.join("veilport");
         std::fs::create_dir_all(&parent).unwrap();
         std::fs::set_permissions(&grandparent, std::fs::Permissions::from_mode(0o770)).unwrap();
-        let socket = parent.join("protonwire.sock");
+        let socket = parent.join("veilport.sock");
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         let err = verify_socket_trusted(&socket)
             .expect_err("a group/world-writable ancestor must never be trusted");
@@ -870,7 +870,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("protonwire.sock");
+        let socket = dir.path().join("veilport.sock");
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
 
@@ -904,7 +904,7 @@ mod tests {
                 let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
                 let _ = crate::frame::write_msg(
                     &mut peer,
-                    &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                    &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                         protocol_version: 1,
                         daemon_version: "eventful".into(),
                         latest_event_seq: 0,
@@ -916,10 +916,10 @@ mod tests {
                 std::thread::sleep(delay);
                 let _ = crate::frame::write_msg(
                     &mut peer,
-                    &ServerMessage::Event(protonwire_frontend_api::EventEnvelope {
+                    &ServerMessage::Event(veilport_frontend_api::EventEnvelope {
                         seq: 1,
-                        event: protonwire_frontend_api::Event::Notice {
-                            level: protonwire_frontend_api::NoticeLevel::Info,
+                        event: veilport_frontend_api::Event::Notice {
+                            level: veilport_frontend_api::NoticeLevel::Info,
                             message: "mid-request".into(),
                         },
                     }),
@@ -997,7 +997,7 @@ mod tests {
             let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
             let _ = crate::frame::write_msg(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "deaf".into(),
                     latest_event_seq: 0,
@@ -1070,7 +1070,7 @@ mod tests {
             let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
             let _ = crate::frame::write_msg(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "deaf".into(),
                     latest_event_seq: 0,
@@ -1140,7 +1140,7 @@ mod tests {
             let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
             let _ = crate::frame::write_msg(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "dribbler".into(),
                     latest_event_seq: 0,
@@ -1258,7 +1258,7 @@ mod tests {
                 let mut frame = Vec::new();
                 let _ = crate::frame::write_msg(
                     &mut frame,
-                    &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                    &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                         protocol_version: 1,
                         daemon_version: "dribbler".into(),
                         latest_event_seq: 0,
@@ -1347,7 +1347,7 @@ mod tests {
             let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
             let _ = crate::frame::write_msg(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "splitter".into(),
                     latest_event_seq: 0,
@@ -1356,10 +1356,10 @@ mod tests {
             let mut frame = Vec::new();
             let _ = crate::frame::write_msg(
                 &mut frame,
-                &ServerMessage::Event(protonwire_frontend_api::EventEnvelope {
+                &ServerMessage::Event(veilport_frontend_api::EventEnvelope {
                     seq: 5,
-                    event: protonwire_frontend_api::Event::Notice {
-                        level: protonwire_frontend_api::NoticeLevel::Info,
+                    event: veilport_frontend_api::Event::Notice {
+                        level: veilport_frontend_api::NoticeLevel::Info,
                         message: "split across the deadline".into(),
                     },
                 }),
@@ -1406,7 +1406,7 @@ mod tests {
             Ok(envelope) => {
                 assert_eq!(envelope.seq, 5, "the resumed frame must be event 5");
                 match envelope.event {
-                    protonwire_frontend_api::Event::Notice { message, .. } => {
+                    veilport_frontend_api::Event::Notice { message, .. } => {
                         assert_eq!(message, "split across the deadline")
                     }
                     other => panic!("expected the resumed notice, got {other:?}"),
@@ -1437,7 +1437,7 @@ mod tests {
             let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
             let _ = crate::frame::write_msg(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "dribbler".into(),
                     latest_event_seq: 0,
@@ -1508,7 +1508,7 @@ mod tests {
             let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
             let _ = crate::frame::write_msg(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "discard".into(),
                     latest_event_seq: 0,
@@ -1517,10 +1517,10 @@ mod tests {
             for seq in [5u64, 6] {
                 let _ = crate::frame::write_msg(
                     &mut peer,
-                    &ServerMessage::Event(protonwire_frontend_api::EventEnvelope {
+                    &ServerMessage::Event(veilport_frontend_api::EventEnvelope {
                         seq,
-                        event: protonwire_frontend_api::Event::Notice {
-                            level: protonwire_frontend_api::NoticeLevel::Info,
+                        event: veilport_frontend_api::Event::Notice {
+                            level: veilport_frontend_api::NoticeLevel::Info,
                             message: format!("event {seq}"),
                         },
                     }),
@@ -1543,8 +1543,8 @@ mod tests {
         for seq in [3u64, 4] {
             client.pending_events.push_back(EventEnvelope {
                 seq,
-                event: protonwire_frontend_api::Event::Notice {
-                    level: protonwire_frontend_api::NoticeLevel::Info,
+                event: veilport_frontend_api::Event::Notice {
+                    level: veilport_frontend_api::NoticeLevel::Info,
                     message: format!("stale {seq}"),
                 },
             });
@@ -1606,7 +1606,7 @@ mod tests {
             let _ = crate::frame::read_msg::<_, ClientMessage>(&mut peer);
             let _ = crate::frame::write_msg(
                 &mut peer,
-                &ServerMessage::HelloAck(protonwire_frontend_api::HelloAck {
+                &ServerMessage::HelloAck(veilport_frontend_api::HelloAck {
                     protocol_version: 1,
                     daemon_version: "bursty".into(),
                     latest_event_seq: 0,
@@ -1623,8 +1623,8 @@ mod tests {
                         &mut peer,
                         &ServerMessage::Event(EventEnvelope {
                             seq,
-                            event: protonwire_frontend_api::Event::Notice {
-                                level: protonwire_frontend_api::NoticeLevel::Info,
+                            event: veilport_frontend_api::Event::Notice {
+                                level: veilport_frontend_api::NoticeLevel::Info,
                                 message: format!("burst {seq}"),
                             },
                         }),

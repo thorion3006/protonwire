@@ -51,7 +51,7 @@ pinned underneath it.
 ## Units (dependency order)
 
 - **U1 — Selection core (PR-1):** `crates/core/src/selection.rs`. The
-  candidate model over the S6 catalog document (`protonwire_store::catalog`;
+  candidate model over the S6 catalog document (`veilport_store::catalog`;
   core already depends on store — the S7 scheduler precedent). Selection
   reads the CACHED catalog bytes; no fetch, no network (FR-23R; fetching is
   S7's single-flight scheduler). Hard filters in the FR-23P order for the
@@ -90,7 +90,7 @@ pinned underneath it.
   overrides. Physical-country precedence per FR-23Q (explicit request →
   explicit config → cached Muon location; else typed
   `physical-country-required`). Reviewers: qa, compliance.
-- **U3 — Regional M49 groups (PR-2):** the six `protonwire:fastest-*`
+- **U3 — Regional M49 groups (PR-2):** the six `veilport:fastest-*`
   groups over a generated country→primary-region mapping derived from the
   vendored, checksummed snapshot (FR-23N/O; T-30: six memberships, North
   America's composite 021+013+029 composition, deterministic
@@ -115,7 +115,7 @@ pinned underneath it.
   physical-country value/source, winning server, scoring signals,
   requested-versus-applied feature difference). Reviewers: rust, sec, qa.
 - **U7 — Select/Group/dry-run CLI (PR-4):** §9.2/§9.3/§9.5 grammar through
-  the SDK; `protonwire select <target> --dry-run --json` output shape;
+  the SDK; `veilport select <target> --dry-run --json` output shape;
   group list/show/availability per FR-23S/U. Reviewers: rust, qa.
 
 ## Decisions (2026-08-25, coordinator — recorded pre-freeze)

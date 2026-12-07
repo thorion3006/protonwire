@@ -176,12 +176,12 @@ pub(crate) const REGISTRY: &[GroupEntry] = &[
         selection_authority: None,
         sources: &["android_initial_profiles"],
     },
-    // Fastest Africa — protonwire / protonwire.
+    // Fastest Africa — veilport / veilport.
     GroupEntry {
-        id: "protonwire:fastest-africa",
+        id: "veilport:fastest-africa",
         label: "Fastest Africa",
-        origin: GroupOrigin::Protonwire,
-        definition_source: DefinitionSource::Protonwire,
+        origin: GroupOrigin::Veilport,
+        definition_source: DefinitionSource::Veilport,
         entitlement: GroupEntitlement::PaidLocationSelection,
         immutable: true,
         connection_type: None,
@@ -197,12 +197,12 @@ pub(crate) const REGISTRY: &[GroupEntry] = &[
         selection_authority: None,
         sources: &["un_m49"],
     },
-    // Fastest Asia — protonwire / protonwire.
+    // Fastest Asia — veilport / veilport.
     GroupEntry {
-        id: "protonwire:fastest-asia",
+        id: "veilport:fastest-asia",
         label: "Fastest Asia",
-        origin: GroupOrigin::Protonwire,
-        definition_source: DefinitionSource::Protonwire,
+        origin: GroupOrigin::Veilport,
+        definition_source: DefinitionSource::Veilport,
         entitlement: GroupEntitlement::PaidLocationSelection,
         immutable: true,
         connection_type: None,
@@ -218,12 +218,12 @@ pub(crate) const REGISTRY: &[GroupEntry] = &[
         selection_authority: None,
         sources: &["un_m49"],
     },
-    // Fastest Europe — protonwire / protonwire.
+    // Fastest Europe — veilport / veilport.
     GroupEntry {
-        id: "protonwire:fastest-europe",
+        id: "veilport:fastest-europe",
         label: "Fastest Europe",
-        origin: GroupOrigin::Protonwire,
-        definition_source: DefinitionSource::Protonwire,
+        origin: GroupOrigin::Veilport,
+        definition_source: DefinitionSource::Veilport,
         entitlement: GroupEntitlement::PaidLocationSelection,
         immutable: true,
         connection_type: None,
@@ -239,12 +239,12 @@ pub(crate) const REGISTRY: &[GroupEntry] = &[
         selection_authority: None,
         sources: &["un_m49"],
     },
-    // Fastest North America — protonwire / protonwire.
+    // Fastest North America — veilport / veilport.
     GroupEntry {
-        id: "protonwire:fastest-north-america",
+        id: "veilport:fastest-north-america",
         label: "Fastest North America",
-        origin: GroupOrigin::Protonwire,
-        definition_source: DefinitionSource::Protonwire,
+        origin: GroupOrigin::Veilport,
+        definition_source: DefinitionSource::Veilport,
         entitlement: GroupEntitlement::PaidLocationSelection,
         immutable: true,
         connection_type: None,
@@ -262,12 +262,12 @@ pub(crate) const REGISTRY: &[GroupEntry] = &[
         selection_authority: None,
         sources: &["un_m49"],
     },
-    // Fastest South America — protonwire / protonwire.
+    // Fastest South America — veilport / veilport.
     GroupEntry {
-        id: "protonwire:fastest-south-america",
+        id: "veilport:fastest-south-america",
         label: "Fastest South America",
-        origin: GroupOrigin::Protonwire,
-        definition_source: DefinitionSource::Protonwire,
+        origin: GroupOrigin::Veilport,
+        definition_source: DefinitionSource::Veilport,
         entitlement: GroupEntitlement::PaidLocationSelection,
         immutable: true,
         connection_type: None,
@@ -285,12 +285,12 @@ pub(crate) const REGISTRY: &[GroupEntry] = &[
         selection_authority: None,
         sources: &["un_m49"],
     },
-    // Fastest Oceania — protonwire / protonwire.
+    // Fastest Oceania — veilport / veilport.
     GroupEntry {
-        id: "protonwire:fastest-oceania",
+        id: "veilport:fastest-oceania",
         label: "Fastest Oceania",
-        origin: GroupOrigin::Protonwire,
-        definition_source: DefinitionSource::Protonwire,
+        origin: GroupOrigin::Veilport,
+        definition_source: DefinitionSource::Veilport,
         entitlement: GroupEntitlement::PaidLocationSelection,
         immutable: true,
         connection_type: None,

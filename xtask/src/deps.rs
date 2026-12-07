@@ -1,5 +1,5 @@
 //! `cargo xtask dep-graph` — enforces the monorepo dependency rules
-//! (PRD T-23 / NFR-39): frontends only talk to `protonwire-client`, core-side
+//! (PRD T-23 / NFR-39): frontends only talk to `veilport-client`, core-side
 //! crates stay frontend-agnostic, `ratatui`/`tauri` stay inside their apps,
 //! exactly one workspace `Cargo.lock` exists, and no dependency uses a
 //! wildcard version.
@@ -16,49 +16,49 @@ use cargo_metadata::{Metadata, Package};
 use crate::Reporter;
 
 /// Frontends and the client SDK must reach the service only through
-/// `protonwire-client`; never the engines or deep crates directly.
+/// `veilport-client`; never the engines or deep crates directly.
 const CLIENT_SIDE: &[&str] = &[
-    "protonwire-cli",
-    "protonwire-tui",
-    "protonwire-gui",
-    "protonwire-client",
+    "veilport-cli",
+    "veilport-tui",
+    "veilport-gui",
+    "veilport-client",
 ];
 /// The three frontend applications. They reach the daemon ONLY through
-/// `protonwire-client`: a direct `protonwire-ipc` edge would bypass the
+/// `veilport-client`: a direct `veilport-ipc` edge would bypass the
 /// SDK's socket trust policy, protocol negotiation, and resynchronization
-/// (Codex PR review round 2, finding 8). `protonwire-client` itself is not
+/// (Codex PR review round 2, finding 8). `veilport-client` itself is not
 /// in this class — speaking IPC is its job.
-const FRONTEND_APPS: &[&str] = &["protonwire-cli", "protonwire-tui", "protonwire-gui"];
+const FRONTEND_APPS: &[&str] = &["veilport-cli", "veilport-tui", "veilport-gui"];
 
 const DEEP_DEPS: &[&str] = &[
-    "protonwire-core",
-    "protonwire-net",
-    "protonwire-store",
-    "protonwire-protocol",
-    "protonwire-api",
-    "protonwire-policy",
-    "protonwire-pf",
+    "veilport-core",
+    "veilport-net",
+    "veilport-store",
+    "veilport-protocol",
+    "veilport-api",
+    "veilport-policy",
+    "veilport-pf",
     "protun",
     "muon",
 ];
 
 /// Core-side crates must not depend on any frontend or frontend technology.
 const CORE_SIDE: &[&str] = &[
-    "protonwire-core",
-    "protonwire-api",
-    "protonwire-protocol",
-    "protonwire-net",
-    "protonwire-policy",
-    "protonwire-pf",
-    "protonwire-store",
-    "protonwire-ipc",
-    "protonwire-frontend-api",
+    "veilport-core",
+    "veilport-api",
+    "veilport-protocol",
+    "veilport-net",
+    "veilport-policy",
+    "veilport-pf",
+    "veilport-store",
+    "veilport-ipc",
+    "veilport-frontend-api",
 ];
 const FRONTEND_TECH: &[&str] = &[
-    "protonwire-cli",
-    "protonwire-tui",
-    "protonwire-gui",
-    "protonwire-client",
+    "veilport-cli",
+    "veilport-tui",
+    "veilport-gui",
+    "veilport-client",
     "clap",
     "ratatui",
     "tauri",
@@ -220,21 +220,21 @@ pub(crate) fn forbidden_edges(member: &str, deps: &[&str]) -> Vec<String> {
         for dep in deps {
             if DEEP_DEPS.contains(dep) {
                 violations.push(format!(
-                    "{member} -> {dep} is forbidden: frontends reach the service only through protonwire-client (T-23)"
+                    "{member} -> {dep} is forbidden: frontends reach the service only through veilport-client (T-23)"
                 ));
             }
         }
     }
     // The SDK is the boundary: the apps may not speak IPC directly, or
     // they would sidestep its trust policy, negotiation, and resync
-    // (Codex PR review round 2, finding 8). protonwire-ipc therefore
+    // (Codex PR review round 2, finding 8). veilport-ipc therefore
     // cannot live in DEEP_DEPS — the SDK legitimately depends on it —
     // and gets its own frontend-only rule instead.
     if FRONTEND_APPS.contains(&member) {
         for dep in deps {
-            if *dep == "protonwire-ipc" {
+            if *dep == "veilport-ipc" {
                 violations.push(format!(
-                    "{member} -> protonwire-ipc is forbidden: frontends talk to the daemon only through protonwire-client (T-23)"
+                    "{member} -> veilport-ipc is forbidden: frontends talk to the daemon only through veilport-client (T-23)"
                 ));
             }
         }
@@ -315,9 +315,9 @@ pub(crate) fn resolve_adjacency(metadata: &Metadata) -> Result<BTreeMap<String, 
 /// Breadth-first closure of `root` over the resolved adjacency, mapping
 /// every reached package to its route from the root. `conduit` names the
 /// one package whose own dependencies are NOT traversed: for the
-/// frontend-ipc rule that is `protonwire-client`, the sanctioned channel
+/// frontend-ipc rule that is `veilport-client`, the sanctioned channel
 /// (cli -> client -> ipc is the legal route), so any path that reaches
-/// `protonwire-ipc` without passing through the conduit is a bypass.
+/// `veilport-ipc` without passing through the conduit is a bypass.
 fn closure_routes(
     adjacency: &BTreeMap<String, Vec<String>>,
     root: &str,
@@ -359,8 +359,8 @@ fn closure_routes(
 /// the resolved graph from every client-side package (cli/tui/gui plus
 /// the SDK): (a) no client-side package may reach a deep crate
 /// (engines/adapters) through any chain of dependencies, and (b) a
-/// frontend app may reach `protonwire-ipc` only THROUGH
-/// `protonwire-client` — the SDK's socket trust policy, protocol
+/// frontend app may reach `veilport-ipc` only THROUGH
+/// `veilport-client` — the SDK's socket trust policy, protocol
 /// negotiation, and resynchronization (T-23, round-2 finding 8) must not
 /// be sidestepped via a neutral helper. Each violation names the exact
 /// resolved route.
@@ -379,7 +379,7 @@ pub(crate) fn transitive_forbidden_edges(adjacency: &BTreeMap<String, Vec<String
             if let Some(route) = routes.get(*dep) {
                 violations.push(format!(
                     "{root}: resolved route {} reaches deep crate `{dep}` transitively — \
-                     frontends reach the service only through protonwire-client (T-23)",
+                     frontends reach the service only through veilport-client (T-23)",
                     route.join(" -> ")
                 ));
             }
@@ -391,11 +391,11 @@ pub(crate) fn transitive_forbidden_edges(adjacency: &BTreeMap<String, Vec<String
         if !adjacency.contains_key(*root) {
             continue;
         }
-        let routes = closure_routes(adjacency, root, Some("protonwire-client"));
-        if let Some(route) = routes.get("protonwire-ipc") {
+        let routes = closure_routes(adjacency, root, Some("veilport-client"));
+        if let Some(route) = routes.get("veilport-ipc") {
             violations.push(format!(
-                "{root}: resolved route {} reaches protonwire-ipc WITHOUT passing through \
-                 protonwire-client — frontends talk to the daemon only through the SDK \
+                "{root}: resolved route {} reaches veilport-ipc WITHOUT passing through \
+                 veilport-client — frontends talk to the daemon only through the SDK \
                  (T-23, round-2 finding 8)",
                 route.join(" -> ")
             ));
@@ -634,42 +634,39 @@ mod tests {
     fn frontends_cannot_reach_deep_crates() {
         assert!(
             !forbidden_edges(
-                "protonwire-cli",
-                &["protonwire-client", "protonwire-core", "anyhow"]
+                "veilport-cli",
+                &["veilport-client", "veilport-core", "anyhow"]
             )
             .is_empty()
         );
         assert!(
-            !forbidden_edges("protonwire-tui", &["ratatui", "protonwire-client", "muon"])
-                .is_empty()
+            !forbidden_edges("veilport-tui", &["ratatui", "veilport-client", "muon"]).is_empty()
         );
-        assert!(!forbidden_edges("protonwire-gui", &["protonwire-net"]).is_empty());
-        assert!(!forbidden_edges("protonwire-client", &["protun"]).is_empty());
-        assert!(forbidden_edges("protonwire-client", &["protonwire-ipc", "anyhow"]).is_empty());
+        assert!(!forbidden_edges("veilport-gui", &["veilport-net"]).is_empty());
+        assert!(!forbidden_edges("veilport-client", &["protun"]).is_empty());
+        assert!(forbidden_edges("veilport-client", &["veilport-ipc", "anyhow"]).is_empty());
     }
     /// Codex PR review round 2, finding 8 (P2): the gate put the three
-    /// frontend apps and protonwire-client in one CLIENT_SIDE class, so
-    /// protonwire-ipc could not be forbidden there (the SDK legitimately
-    /// depends on it) — a direct CLI/TUI/GUI dependency on protonwire-ipc
+    /// frontend apps and veilport-client in one CLIENT_SIDE class, so
+    /// veilport-ipc could not be forbidden there (the SDK legitimately
+    /// depends on it) — a direct CLI/TUI/GUI dependency on veilport-ipc
     /// passed dep-graph, bypassing the SDK's trust policy, protocol
     /// negotiation, and resynchronization.
     #[test]
     fn frontends_cannot_depend_on_ipc_directly() {
-        for app in ["protonwire-cli", "protonwire-tui", "protonwire-gui"] {
+        for app in ["veilport-cli", "veilport-tui", "veilport-gui"] {
             assert!(
-                !forbidden_edges(app, &["protonwire-ipc", "anyhow"]).is_empty(),
-                "{app} must not reach protonwire-ipc directly"
+                !forbidden_edges(app, &["veilport-ipc", "anyhow"]).is_empty(),
+                "{app} must not reach veilport-ipc directly"
             );
         }
         // The SDK remains the one client-side crate allowed to speak IPC.
-        assert!(forbidden_edges("protonwire-client", &["protonwire-ipc"]).is_empty());
+        assert!(forbidden_edges("veilport-client", &["veilport-ipc"]).is_empty());
     }
 
     #[test]
     fn daemon_may_depend_on_core() {
-        assert!(
-            forbidden_edges("protonwire-daemon", &["protonwire-core", "protonwire-net"]).is_empty()
-        );
+        assert!(forbidden_edges("veilport-daemon", &["veilport-core", "veilport-net"]).is_empty());
     }
 
     /// One [[package]] block in the sparse-registry lockfile shape.
@@ -760,10 +757,10 @@ mod tests {
 
     #[test]
     fn core_side_cannot_depend_on_frontend_tech() {
-        assert!(!forbidden_edges("protonwire-core", &["protonwire-client", "clap"]).is_empty());
-        assert!(!forbidden_edges("protonwire-frontend-api", &["ratatui"]).is_empty());
-        assert!(!forbidden_edges("protonwire-store", &["protonwire-gui"]).is_empty());
-        assert!(forbidden_edges("protonwire-core", &["serde", "protun"]).is_empty());
+        assert!(!forbidden_edges("veilport-core", &["veilport-client", "clap"]).is_empty());
+        assert!(!forbidden_edges("veilport-frontend-api", &["ratatui"]).is_empty());
+        assert!(!forbidden_edges("veilport-store", &["veilport-gui"]).is_empty());
+        assert!(forbidden_edges("veilport-core", &["serde", "protun"]).is_empty());
     }
 
     #[test]
@@ -972,18 +969,18 @@ root-table-star = { version = "*" }
         // (apps -> client -> ipc) PLUS the two neutral-helper routes.
         let shape: &[(&str, &[&str])] = &[
             (
-                "protonwire-cli",
-                &["protonwire-client", "protonwire-helper", "serde"],
+                "veilport-cli",
+                &["veilport-client", "veilport-helper", "serde"],
             ),
-            ("protonwire-tui", &["protonwire-client", "serde"]),
-            ("protonwire-gui", &["protonwire-client", "serde"]),
+            ("veilport-tui", &["veilport-client", "serde"]),
+            ("veilport-gui", &["veilport-client", "serde"]),
             (
-                "protonwire-client",
-                &["protonwire-ipc", "protonwire-shim", "serde"],
+                "veilport-client",
+                &["veilport-ipc", "veilport-shim", "serde"],
             ),
-            ("protonwire-helper", &["protonwire-ipc"]),
-            ("protonwire-shim", &["muon"]),
-            ("protonwire-ipc", &["serde"]),
+            ("veilport-helper", &["veilport-ipc"]),
+            ("veilport-shim", &["muon"]),
+            ("veilport-ipc", &["serde"]),
             ("muon", &[]),
             ("serde", &[]),
         ];
@@ -1024,32 +1021,32 @@ root-table-star = { version = "*" }
 
         let adjacency = resolve_adjacency(&metadata).unwrap();
         assert_eq!(
-            adjacency["protonwire-cli"],
-            ["protonwire-client", "protonwire-helper", "serde"],
-            "the adjacency must carry the resolved edges"
+            adjacency["veilport-cli"],
+            ["serde", "veilport-client", "veilport-helper"],
+            "the adjacency must carry the resolved edges (sorted)"
         );
 
         let violations = transitive_forbidden_edges(&adjacency);
         let text = violations.join("\n");
         assert!(
-            text.contains("protonwire-cli -> protonwire-helper -> protonwire-ipc")
-                && text.contains("protonwire-client"),
+            text.contains("veilport-cli -> veilport-helper -> veilport-ipc")
+                && text.contains("veilport-client"),
             "the ipc bypass route must be named: got {text:?}"
         );
         assert!(
-            text.contains("protonwire-cli -> protonwire-client -> protonwire-shim -> muon")
-                || text.contains("protonwire-client -> protonwire-shim -> muon"),
+            text.contains("veilport-cli -> veilport-client -> veilport-shim -> muon")
+                || text.contains("veilport-client -> veilport-shim -> muon"),
             "the transitive engine route must be named: got {text:?}"
         );
 
         // The sanctioned conduit alone stays green: apps reaching ipc
-        // only through protonwire-client is exactly the allowed shape.
+        // only through veilport-client is exactly the allowed shape.
         let clean: BTreeMap<String, Vec<String>> = [
-            ("protonwire-cli", vec!["protonwire-client".to_string()]),
-            ("protonwire-tui", vec!["protonwire-client".to_string()]),
-            ("protonwire-gui", vec!["protonwire-client".to_string()]),
-            ("protonwire-client", vec!["protonwire-ipc".to_string()]),
-            ("protonwire-ipc", vec![]),
+            ("veilport-cli", vec!["veilport-client".to_string()]),
+            ("veilport-tui", vec!["veilport-client".to_string()]),
+            ("veilport-gui", vec!["veilport-client".to_string()]),
+            ("veilport-client", vec!["veilport-ipc".to_string()]),
+            ("veilport-ipc", vec![]),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -1062,11 +1059,11 @@ root-table-star = { version = "*" }
         // A client-side package missing from the resolve graph fails
         // loud rather than passing vacuously.
         let mut gutted = clean.clone();
-        gutted.remove("protonwire-gui");
+        gutted.remove("veilport-gui");
         assert!(
             transitive_forbidden_edges(&gutted)
                 .iter()
-                .any(|v| v.contains("protonwire-gui")
+                .any(|v| v.contains("veilport-gui")
                     && v.contains("missing from the resolve graph")),
             "a missing client-side root must be named"
         );
@@ -1102,7 +1099,7 @@ root-table-star = { version = "*" }
     #[test]
     fn deep_dep_set_is_complete() {
         let deep: std::collections::BTreeSet<&str> = DEEP_DEPS.iter().copied().collect();
-        for crate_name in ["protonwire-core", "protun", "muon", "protonwire-pf"] {
+        for crate_name in ["veilport-core", "protun", "muon", "veilport-pf"] {
             assert!(deep.contains(crate_name));
         }
     }
@@ -1119,14 +1116,14 @@ root-table-star = { version = "*" }
         let expected: std::collections::BTreeSet<&str> = client_side
             .iter()
             .copied()
-            .filter(|c| *c != "protonwire-client")
+            .filter(|c| *c != "veilport-client")
             .collect();
         assert_eq!(
             apps, expected,
-            "FRONTEND_APPS drifted from CLIENT_SIDE minus protonwire-client"
+            "FRONTEND_APPS drifted from CLIENT_SIDE minus veilport-client"
         );
         // And the split is non-trivial in both directions.
-        assert!(client_side.contains("protonwire-client"));
-        assert!(!apps.contains("protonwire-client"));
+        assert!(client_side.contains("veilport-client"));
+        assert!(!apps.contains("veilport-client"));
     }
 }

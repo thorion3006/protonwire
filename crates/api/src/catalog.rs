@@ -1,7 +1,7 @@
 //! Server-catalog retrieval through the Muon transport (FR-8, M2 S6).
 //!
 //! Muon models no `/vpn` endpoints (spike memo Q7), so the catalog is a
-//! ProtonWire-owned typed request sent through `Session::send_with_sdk` —
+//! Veilport-owned typed request sent through `Session::send_with_sdk` —
 //! PRD 6.5's sanctioned path for endpoints Muon does not model: the
 //! single required transport, its alternative routing included
 //! (FR-13A), and no second Proton HTTP stack.
@@ -36,7 +36,7 @@ use muon::http::{HttpReq, Method};
 
 use crate::{ApiError, CatalogApi, CatalogFetch};
 
-/// The server-catalog endpoint. ProtonWire-owned typed request per
+/// The server-catalog endpoint. Veilport-owned typed request per
 /// spike memo Q7.
 pub const CATALOG_PATH: &str = "/vpn/logicals";
 
@@ -106,7 +106,7 @@ pub struct MuonCatalog {
 }
 
 impl MuonCatalog {
-    /// Wraps `session`. `sdk` identifies ProtonWire in
+    /// Wraps `session`. `sdk` identifies Veilport in
     /// `x-pm-origin-sdk` (register the same [`Sdk`] on the client
     /// builder); `block_on` bridges to the engine runtime.
     pub fn new<C: muon::Context>(session: muon::Session<C>, sdk: Sdk, block_on: BlockOn) -> Self
@@ -199,7 +199,7 @@ mod wire_tests {
     use super::*;
 
     /// The recorded catalog fixture — the same contract document the
-    /// store-side model tests parse (`protonwire-store/src/catalog_fixture.json`),
+    /// store-side model tests parse (`veilport-store/src/catalog_fixture.json`),
     /// so the transport and the model provably speak about the same wire.
     const FIXTURE: &str = include_str!("../../store/src/catalog_fixture.json");
 
@@ -629,9 +629,9 @@ mod wire_tests {
         }
     }
 
-    /// The ProtonWire SDK identity for the tests.
+    /// The Veilport SDK identity for the tests.
     fn test_sdk() -> muon::common::sdk::Sdk {
-        muon::common::sdk::Sdk::new("protonwire", env!("CARGO_PKG_VERSION"))
+        muon::common::sdk::Sdk::new("veilport", env!("CARGO_PKG_VERSION"))
             .expect("valid sdk identity")
     }
 

@@ -15,13 +15,13 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use proton_boringtun::x25519::{PublicKey, StaticSecret};
-use protonwire_net::netns;
-use protonwire_protocol::Protocol;
-use protonwire_protocol::engine::{
+use veilport_net::netns;
+use veilport_protocol::Protocol;
+use veilport_protocol::engine::{
     ConnectionEngine, EngineConfig, EngineConnectionState, EngineEvent, EngineMode, EnginePeerRef,
     EngineTransport, EngineVpnState,
 };
-use protonwire_protocol::params::{ClientPrivateKey, PeerParams, SniStrategy, TunnelParams};
+use veilport_protocol::params::{ClientPrivateKey, PeerParams, SniStrategy, TunnelParams};
 
 const IF_NAME: &str = "pwm4exit0";
 
@@ -268,7 +268,7 @@ fn m4_exit_connect_disconnect_lifecycle() {
         peers: vec![PeerParams {
             id: "m4-exit-peer".to_owned(),
             public_key_base64: peer_public,
-            udp: Some(protonwire_protocol::params::TransportEndpoint {
+            udp: Some(veilport_protocol::params::TransportEndpoint {
                 entry_ip: peer_addr.ip(),
                 ports: vec![peer_addr.port()],
             }),
@@ -292,7 +292,7 @@ fn m4_exit_connect_disconnect_lifecycle() {
         mode: EngineMode::NoLocalAgent,
     });
     let mut connection = engine
-        .connect(&params, Box::new(protonwire_protocol::NullCache::default()))
+        .connect(&params, Box::new(veilport_protocol::NullCache::default()))
         .expect("the engine starts against the mocked peer");
 
     // THE milestone line: the handshake completes against the real

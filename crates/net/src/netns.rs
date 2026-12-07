@@ -24,7 +24,7 @@
 /// namespace-identity nonce below. The only lane that enables them: a
 /// manual `sudo cargo test` sets neither, so even a real root run
 /// skips rather than mutating the host namespace.
-pub const MANAGED_NETNS_ENV: &str = "PROTONWIRE_TEST_NETNS";
+pub const MANAGED_NETNS_ENV: &str = "VEILPORT_TEST_NETNS";
 
 /// The namespace-identity nonce: the value of
 /// `readlink("/proc/self/ns/net")` read INSIDE the namespace the
@@ -32,14 +32,14 @@ pub const MANAGED_NETNS_ENV: &str = "PROTONWIRE_TEST_NETNS";
 /// re-reads the link and compares — a leaked flag alone (env
 /// passthrough under `sudo -E`) does not arm the tests; the flag AND a
 /// link that matches the *current* process's namespace do.
-pub const MANAGED_NETNS_ID_ENV: &str = "PROTONWIRE_TEST_NETNS_ID";
+pub const MANAGED_NETNS_ID_ENV: &str = "VEILPORT_TEST_NETNS_ID";
 
 /// The MOUNT-namespace identity nonce (M6 3c): the runner also unshares a
 /// private mount namespace and records `readlink("/proc/self/ns/mnt")`
 /// here. Tests that MOUNT (the FR-94A publisher walks a tmpfs `/run`)
 /// open with [`mount_gate`], which additionally requires this to match —
 /// a mount can never land in the host's mount namespace.
-pub const MANAGED_MNTNS_ID_ENV: &str = "PROTONWIRE_TEST_MNTNS_ID";
+pub const MANAGED_MNTNS_ID_ENV: &str = "VEILPORT_TEST_MNTNS_ID";
 
 /// Whether this process runs inside the managed network namespace:
 /// the runner's flag is set AND the namespace identity it recorded
@@ -77,7 +77,7 @@ fn namespace_id_matches() -> bool {
 /// ```no_run
 /// #[test]
 /// fn it_example() {
-///     if !protonwire_net::netns::gate("IT-1 tun lifecycle") {
+///     if !veilport_net::netns::gate("IT-1 tun lifecycle") {
 ///         return;
 ///     }
 ///     // …kernel-mutating assertions, safe inside the namespace…
@@ -127,8 +127,8 @@ mod tests {
         // The runner (xtask netns-it) and the gate must agree on BOTH
         // flag names; xtask builds its shim from these constants, so a
         // rename fails HERE rather than silently disarming the gate.
-        assert_eq!(MANAGED_NETNS_ENV, "PROTONWIRE_TEST_NETNS");
-        assert_eq!(MANAGED_NETNS_ID_ENV, "PROTONWIRE_TEST_NETNS_ID");
-        assert_eq!(MANAGED_MNTNS_ID_ENV, "PROTONWIRE_TEST_MNTNS_ID");
+        assert_eq!(MANAGED_NETNS_ENV, "VEILPORT_TEST_NETNS");
+        assert_eq!(MANAGED_NETNS_ID_ENV, "VEILPORT_TEST_NETNS_ID");
+        assert_eq!(MANAGED_MNTNS_ID_ENV, "VEILPORT_TEST_MNTNS_ID");
     }
 }

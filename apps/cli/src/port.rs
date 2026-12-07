@@ -1,4 +1,4 @@
-//! `protonwire port` (M6 slice 3b, FR-92/93): the forwarded port of the
+//! `veilport port` (M6 slice 3b, FR-92/93): the forwarded port of the
 //! caller's connection.
 //!
 //! `port show` prints the current lease (exit 0) or refuses with the
@@ -16,8 +16,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use protonwire_client::{ClientError, ClientEvent, ProtonwireClient};
-use protonwire_frontend_api::{
+use veilport_client::{ClientError, ClientEvent, VeilportClient};
+use veilport_frontend_api::{
     DaemonState, Event, ForwardedPortPhase, ForwardedPortState, RpcError, RpcErrorCode,
 };
 
@@ -108,7 +108,7 @@ pub(crate) fn watch(
     }
 }
 
-fn refresh(client: &mut ProtonwireClient) -> Result<DaemonState, ClientError> {
+fn refresh(client: &mut VeilportClient) -> Result<DaemonState, ClientError> {
     client.state()
 }
 

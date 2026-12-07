@@ -516,17 +516,17 @@
       "description": "Identifies the kind of client at the other end of the socket.",
       "oneOf": [
         {
-          "description": "The `protonwire` command-line interface.",
+          "description": "The `veilport` command-line interface.",
           "type": "string",
           "const": "cli"
         },
         {
-          "description": "The `protonwire-tui` Ratatui interface.",
+          "description": "The `veilport-tui` Ratatui interface.",
           "type": "string",
           "const": "tui"
         },
         {
-          "description": "The `protonwire-gui` Tauri interface.",
+          "description": "The `veilport-gui` Tauri interface.",
           "type": "string",
           "const": "gui"
         },
@@ -576,7 +576,7 @@
       "description": "The connection target grammar (PRD 9.2). The daemon validates and resolves\nit; clients only construct it.",
       "oneOf": [
         {
-          "description": "`protonwire connect fastest`",
+          "description": "`veilport connect fastest`",
           "type": "object",
           "properties": {
             "kind": {
@@ -589,7 +589,7 @@
           ]
         },
         {
-          "description": "`protonwire connect random`",
+          "description": "`veilport connect random`",
           "type": "object",
           "properties": {
             "kind": {

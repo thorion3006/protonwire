@@ -2,13 +2,13 @@
 //! ordered BEFORE `network-pre.target`, surviving daemon
 //! stop/crash, removed only by an explicit authorized disable.
 //!
-//! The UNIT: `protonwire-early-firewall.service` — a Type=oneshot
+//! The UNIT: `veilport-early-firewall.service` — a Type=oneshot
 //! that applies a minimal drop-all kill switch (no TUN, no routes,
 //! just the inet-family default drop on the OUTPUT chain). The
 //! main daemon's `After=network-online.target` CANNOT provide this
 //! guarantee — the early unit runs before any uplink configuration.
 //!
-//! REMOVAL: only the daemon's explicit `protonwire config set
+//! REMOVAL: only the daemon's explicit `veilport config set
 //! kill_switch off` (or the recovery path) removes the early rules.
 //! A daemon crash, stop, or restart LEAVES THEM INTACT — the
 //! fail-closed contract.
@@ -16,23 +16,23 @@
 use crate::kill_switch::{self, GenerationId, KillSwitchError, KillSwitchPolicy};
 
 /// The early-boot unit's name (the systemd unit file's basename).
-pub const EARLY_UNIT_NAME: &str = "protonwire-early-firewall.service";
+pub const EARLY_UNIT_NAME: &str = "veilport-early-firewall.service";
 
 /// The systemd unit file's content — Before=network-pre.target,
 /// DefaultDependencies=no (it must run before anything else).
-/// The binary is the MAIN `protonwire` CLI with the
+/// The binary is the MAIN `veilport` CLI with the
 /// `early-firewall` subcommand (the round-5 P1: the original
-/// referenced a nonexistent `protonwire-early-firewall` helper —
+/// referenced a nonexistent `veilport-early-firewall` helper —
 /// the main CLI carries the subcommand; no separate binary to
 /// install). RequiredBy (not WantedBy) makes the networking units
 /// WAIT for the firewall (the round-5 P1).
 pub fn render_early_unit() -> String {
-    r#"# ProtonWire early-boot firewall (FR-63A, IT-27)
-# Installed by the protonwire daemon when permanent kill switch is
-# enabled. DO NOT EDIT — removed only by `protonwire config set
+    r#"# Veilport early-boot firewall (FR-63A, IT-27)
+# Installed by the veilport daemon when permanent kill switch is
+# enabled. DO NOT EDIT — removed only by `veilport config set
 # kill_switch off`.
 [Unit]
-Description=ProtonWire permanent kill switch (early boot)
+Description=Veilport permanent kill switch (early boot)
 Before=network-pre.target
 DefaultDependencies=no
 
@@ -40,7 +40,7 @@ DefaultDependencies=no
 Type=oneshot
 # The main CLI carries the early-firewall subcommand (applies the
 # minimal drop-all nftables ruleset before any uplink configures).
-ExecStart=/usr/bin/protonwire early-firewall apply
+ExecStart=/usr/bin/veilport early-firewall apply
 # Deliberately NO stop action (FR-63A): stop/crash LEAVES the
 # rules in place; removal is ONLY the explicit config-set disable.
 RemainAfterExit=yes
@@ -69,21 +69,29 @@ pub fn apply_early_firewall(generation: GenerationId) -> Result<(), KillSwitchEr
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos() | 1) // nonzero
         .unwrap_or(0x5A01); // fallback constant if clock fails
-    let policy = KillSwitchPolicy {
-        tun_ifindex: 0,      // No TUN at boot — the oif==0 permit matches nothing
-        allow_dhcp_v4: true, // DHCP must work for the uplink to configure
-        lan_permits: Vec::new(),
-        bypass_mark: nonce_mark,
-        // No TUN at boot: nothing reaches the local-service address
-        // until the daemon's connect re-arms with its own policy.
-        blocked_destinations: Vec::new(),
-    };
+    let policy = idle_policy(nonce_mark);
     // The enforcement probe: lo is the only always-present interface
     // at boot. The probe proves the switch is applied (the ruleset
     // + the behavioral drop); the lo-permit means the probe's own
     // packet dies at the terminal drop (NOT the lo accept) — proving
     // the default-drop is the active policy.
     kill_switch::apply("lo", "lo", &policy, generation, None)
+}
+
+/// The NO-SESSION permanent policy: drop-all except loopback, v4 DHCP
+/// (the uplink must keep its lease) and sockets carrying `bypass_mark`.
+/// No TUN, no LAN permits, no blocked destinations (nothing reaches the
+/// local-service address until a connect re-arms with its own policy).
+/// Shared by the early-boot unit and the legacy-table conversion
+/// ([`crate::legacy`]).
+pub fn idle_policy(bypass_mark: u32) -> KillSwitchPolicy {
+    KillSwitchPolicy {
+        tun_ifindex: 0, // resolved from the caller's TUN stand-in (`lo`)
+        allow_dhcp_v4: true,
+        lan_permits: Vec::new(),
+        bypass_mark,
+        blocked_destinations: Vec::new(),
+    }
 }
 
 /// Remove the early firewall — ONLY the explicit disable path
@@ -119,14 +127,14 @@ mod tests {
         assert!(unit.contains("Type=oneshot"));
         assert!(unit.contains("RequiredBy=network-pre.target"));
         assert!(!unit.contains("ExecStop="), "no automatic stop (FR-63A)");
-        assert!(unit.contains("/usr/bin/protonwire early-firewall"));
+        assert!(unit.contains("/usr/bin/veilport early-firewall"));
         assert!(unit.contains("DO NOT EDIT"));
     }
 
     #[test]
     fn early_unit_references_the_main_cli() {
         let unit = render_early_unit();
-        assert!(unit.contains("/usr/bin/protonwire"));
-        assert!(!unit.contains("protonwire-early-firewall "));
+        assert!(unit.contains("/usr/bin/veilport"));
+        assert!(!unit.contains("veilport-early-firewall "));
     }
 }

@@ -17,7 +17,7 @@
 //!
 //! The walk covers the leaf and every ancestor directory up to and
 //! including a *trust root* — `/` for production callers, the sshd
-//! `StrictModes` rule. `/etc` and every parent of `/etc/protonwire` is
+//! `StrictModes` rule. `/etc` and every parent of `/etc/veilport` is
 //! root-owned 0755 on a real system, so walking to `/` adds no false
 //! rejections there. A shallower trust root is an explicit opt-in for
 //! hermetic tests, which construct the whole tree under the temp
@@ -39,9 +39,9 @@
 //! assertable, down to the named defect) by unprivileged test runners,
 //! who cannot `chown` their artifacts to root.
 //!
-//! Placement: the walker lives in `protonwire-store` beside the system
+//! Placement: the walker lives in `veilport-store` beside the system
 //! config loader that consumes it ([`crate::config`]); the runtime
-//! directory pinning track item (`/run/protonwire`) is expected to reuse
+//! directory pinning track item (`/run/veilport`) is expected to reuse
 //! it from here rather than grow a second walker.
 
 use std::fs::Metadata;
@@ -77,6 +77,58 @@ pub fn verify_trusted_path(
     path: &Path,
     trust_root: &Path,
     missing_leaf: MissingLeaf,
+) -> Result<(), FsTrustError> {
+    verify_walk(
+        path,
+        trust_root,
+        missing_leaf,
+        LeafKind::File,
+        (ROOT_UID, ROOT_GID),
+    )
+}
+
+/// Walks a DIRECTORY `path` (which must exist) up to and including
+/// `trust_root` with the same rules as [`verify_trusted_path`], except
+/// that the leaf must be a directory rather than a regular file. Used to
+/// prove a whole state tree trusted before it is moved as one unit (the
+/// legacy-layout migration in [`crate::legacy`]): a root-owned directory
+/// that grants no group/world write can only hold what root put there.
+pub fn verify_trusted_dir(path: &Path, trust_root: &Path) -> Result<(), FsTrustError> {
+    verify_trusted_dir_owned_by(path, trust_root, ROOT_UID, ROOT_GID)
+}
+
+/// [`verify_trusted_dir`] with an explicit owner: production passes
+/// root, and the hermetic tests pass the runner's own uid/gid so the
+/// accept arm of a caller (the migration) is provable unprivileged.
+pub(crate) fn verify_trusted_dir_owned_by(
+    path: &Path,
+    trust_root: &Path,
+    uid: u32,
+    gid: u32,
+) -> Result<(), FsTrustError> {
+    verify_walk(
+        path,
+        trust_root,
+        MissingLeaf::Reject,
+        LeafKind::Directory,
+        (uid, gid),
+    )
+}
+
+/// What the leaf component of a walk must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeafKind {
+    File,
+    Directory,
+}
+
+/// The shared walk body: leaf kind and required owner are parameters.
+fn verify_walk(
+    path: &Path,
+    trust_root: &Path,
+    missing_leaf: MissingLeaf,
+    leaf_kind: LeafKind,
+    (owner_uid, owner_gid): (u32, u32),
 ) -> Result<(), FsTrustError> {
     let chain = component_chain(path, trust_root)?;
     // Pass 1: symlink, component type, and mode — leaf first, so the
@@ -114,7 +166,7 @@ pub fn verify_trusted_path(
                     path: (*component).to_path_buf(),
                 });
             }
-            if index == 0 {
+            if index == 0 && leaf_kind == LeafKind::File {
                 if !meta.is_file() {
                     return Err(FsTrustError::NotARegularFile {
                         path: (*component).to_path_buf(),
@@ -139,7 +191,7 @@ pub fn verify_trusted_path(
     // defect — an owned-by-root component drops out, an absent leaf has
     // nothing to check here.
     for (component, meta) in inspected {
-        if let Some(meta) = meta.filter(|meta| meta.uid() != ROOT_UID || meta.gid() != ROOT_GID) {
+        if let Some(meta) = meta.filter(|meta| meta.uid() != owner_uid || meta.gid() != owner_gid) {
             return Err(FsTrustError::NotRootOwned {
                 path: component.to_path_buf(),
                 uid: meta.uid(),
@@ -193,7 +245,7 @@ fn component_chain<'a>(path: &'a Path, trust_root: &Path) -> Result<Vec<&'a Path
 
 /// A strict-mode trust violation. Every variant names the offending path
 /// component and the specific defect, so the surfaced error is directly
-/// actionable (`chown root:root /etc/protonwire`, `chmod g-w ...`, remove
+/// actionable (`chown root:root /etc/veilport`, `chmod g-w ...`, remove
 /// the link, ...).
 #[derive(Debug, thiserror::Error)]
 pub enum FsTrustError {
@@ -379,6 +431,39 @@ mod tests {
         assert!(matches!(err, FsTrustError::Symlink { .. }), "{err}");
     }
 
+    /// The directory walk: a directory leaf is accepted (with the
+    /// runner as the owner), a file leaf is a type defect, the write and
+    /// symlink rules are unchanged, and production demands root.
+    #[test]
+    fn the_directory_walk_requires_a_trusted_directory_leaf() {
+        let root = tempfile::tempdir().unwrap();
+        let leaf = clean_tree(root.path());
+        let dir = leaf.parent().unwrap();
+        let meta = std::fs::metadata(root.path()).unwrap();
+        let (uid, gid) = (meta.uid(), meta.gid());
+        verify_trusted_dir_owned_by(dir, root.path(), uid, gid).expect("a clean directory");
+        let err = verify_trusted_dir_owned_by(&leaf, root.path(), uid, gid).unwrap_err();
+        assert!(matches!(err, FsTrustError::NotADirectory { .. }), "{err}");
+        if (uid, gid) != (ROOT_UID, ROOT_GID) {
+            let err = verify_trusted_dir(dir, root.path()).unwrap_err();
+            assert!(matches!(err, FsTrustError::NotRootOwned { .. }), "{err}");
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let err = verify_trusted_dir_owned_by(dir, root.path(), uid, gid).unwrap_err();
+        assert!(
+            matches!(err, FsTrustError::GroupWorldWritable { .. }),
+            "{err}"
+        );
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(dir, &link).unwrap();
+        let err = verify_trusted_dir_owned_by(&link, root.path(), uid, gid).unwrap_err();
+        assert!(matches!(err, FsTrustError::Symlink { .. }), "{err}");
+        let err = verify_trusted_dir_owned_by(&root.path().join("absent"), root.path(), uid, gid)
+            .unwrap_err();
+        assert!(matches!(err, FsTrustError::Io { .. }), "{err}");
+    }
+
     /// Pass-1 defects name the exact offending component: a symlinked
     /// leaf, a symlinked ancestor, a group-writable leaf, a
     /// world-writable ancestor, and a non-file leaf.
@@ -432,7 +517,7 @@ mod tests {
         // kernel resolve the path against the live tree, escaping the
         // lexical walk — rejected before any inspection.
         let err = verify_trusted_path(
-            Path::new("/etc/../protonwire/config.yaml"),
+            Path::new("/etc/../veilport/config.yaml"),
             Path::new("/"),
             MissingLeaf::Reject,
         )

@@ -13,14 +13,14 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use protonwire_net::netns;
-use protonwire_protocol::Protocol;
-use protonwire_protocol::engine::ConnectivityChange as EngineConnectivityChange;
-use protonwire_protocol::engine::{
+use veilport_net::netns;
+use veilport_protocol::Protocol;
+use veilport_protocol::engine::ConnectivityChange as EngineConnectivityChange;
+use veilport_protocol::engine::{
     ActiveConnection, ConnectionEngine, EngineConfig, EngineConnectionState, EngineEvent,
     EngineMode, EngineVpnState,
 };
-use protonwire_protocol::params::{
+use veilport_protocol::params::{
     ClientPrivateKey, PeerParams, SniStrategy, TransportEndpoint, TunnelParams,
 };
 
@@ -143,7 +143,7 @@ fn it14_engine_composition_lifecycle() {
     let mut connection = engine
         .connect(
             &tunnel_params(),
-            Box::new(protonwire_protocol::NullCache::default()),
+            Box::new(veilport_protocol::NullCache::default()),
         )
         .expect("the composed connection starts");
     assert_eq!(connection.interface_name(), IF_NAME.to_owned());
@@ -218,11 +218,11 @@ fn it14_tcp_and_connectivity_arms() {
     // TCP-constrained params (FR-32G: the manual request constrains
     // the candidates to that transport).
     let mut params = tunnel_params();
-    params.protocol = protonwire_protocol::Protocol::WireGuardTcp;
+    params.protocol = veilport_protocol::Protocol::WireGuardTcp;
     params.peers[0].udp = None;
 
     let mut connection = engine
-        .connect(&params, Box::new(protonwire_protocol::NullCache::default()))
+        .connect(&params, Box::new(veilport_protocol::NullCache::default()))
         .expect("the TCP-composed connection starts");
     let _ = await_event(
         &mut connection,
@@ -271,7 +271,7 @@ fn it14_dropped_handle_does_not_orphan_the_tunnel() {
     let mut connection = engine
         .connect(
             &tunnel_params(),
-            Box::new(protonwire_protocol::NullCache::default()),
+            Box::new(veilport_protocol::NullCache::default()),
         )
         .expect("the composed connection starts");
     let _ = await_event(

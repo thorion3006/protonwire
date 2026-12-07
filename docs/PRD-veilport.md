@@ -1,9 +1,9 @@
-# PRD: ProtonWire — ProTUN/Muon Proton VPN Client for Linux
+# PRD: Veilport — ProTUN/Muon Proton VPN Client for Linux
 
-**Document ID:** PRD-proton-wire<br>
+**Document ID:** PRD-veilport<br>
 **Version:** v0.6.1<br>
 **Status:** Draft for Codex implementation<br>
-**Target path:** `/docs/PRD-proton-wire.md`<br>
+**Target path:** `/docs/PRD-veilport.md`<br>
 **Primary language:** Rust<br>
 **Target OS:** Linux first<br>
 **Protocol engine:** ProTUN (required)<br>
@@ -18,9 +18,9 @@
 
 ## 1. Executive Summary {#1-executive-summary}
 
-ProtonWire is a compiled, Linux-first Proton VPN application built as one Rust monorepo. ProTUN is its required tunnel and protocol engine. Muon is its required Proton API, authentication, session, and anti-censorship transport layer. A single `protonwire-core` owns all application behavior and is hosted by the privileged daemon; three unprivileged first-party clients provide a CLI, a Ratatui TUI, and a Tauri desktop GUI over the same versioned client API.
+Veilport is a compiled, Linux-first Proton VPN application built as one Rust monorepo. ProTUN is its required tunnel and protocol engine. Muon is its required Proton API, authentication, session, and anti-censorship transport layer. A single `veilport-core` owns all application behavior and is hosted by the privileged daemon; three unprivileged first-party clients provide a CLI, a Ratatui TUI, and a Tauri desktop GUI over the same versioned client API.
 
-The product must be feature-complete against the union of official Proton VPN clients where a service capability is technically applicable to Linux or a headless client. Platform-specific presentation is not copied literally; ProtonWire must provide equivalent core behavior and expose every applicable interactive capability through all three clients. The parity contract is versioned, testable, and updated when official clients add or remove capabilities.
+The product must be feature-complete against the union of official Proton VPN clients where a service capability is technically applicable to Linux or a headless client. Platform-specific presentation is not copied literally; Veilport must provide equivalent core behavior and expose every applicable interactive capability through all three clients. The parity contract is versioned, testable, and updated when official clients add or remove capabilities.
 
 The product must include:
 
@@ -30,8 +30,8 @@ The product must include:
 - Authenticated free and paid plans, plan enforcement, and guest mode where the public Muon/API surface supports it
 - Secure writable session storage with backend priority: a per-user keyring broker, TPM2-sealed local storage, then an explicitly enabled encrypted local fallback; systemd credentials are a separate read-only provisioning source for headless deployments
 - Server discovery and metadata caching
-- A core-owned connection-group catalog exposing Proton's official built-in selectors and presets plus ProtonWire regional groups
-- Official Fastest selection by Proton's catalog score, plus an explicitly selected ProtonWire smart mode using load, locally measured latency, stability, feature constraints, preferences, and exclusions
+- A core-owned connection-group catalog exposing Proton's official built-in selectors and presets plus Veilport regional groups
+- Official Fastest selection by Proton's catalog score, plus an explicitly selected Veilport smart mode using load, locally measured latency, stability, feature constraints, preferences, and exclusions
 - Fastest, random, country, state, city, exact server, P2P, Tor, Secure Core, and organization Gateway connection targets
 - Official free-plan fastest/change-server behavior, including backend cooldowns
 - Split tunneling by app, process, UID, GID, cgroup, IP/CIDR, domain, and port/protocol
@@ -57,25 +57,25 @@ The product must include:
 - NixOS support as a flake module
 - Declarative and interactive login support on NixOS
 
-The core differentiator is that ProtonWire must be reliable in headless and server environments while also integrating cleanly with desktop networking. It must not require a graphical session, NetworkManager, systemd-networkd, a desktop-only secret service, or GUI-specific assumptions. NetworkManager and systemd-networkd are optional uplink/integration adapters; neither owns the VPN tunnel or ProtonWire policy.
+The core differentiator is that Veilport must be reliable in headless and server environments while also integrating cleanly with desktop networking. It must not require a graphical session, NetworkManager, systemd-networkd, a desktop-only secret service, or GUI-specific assumptions. NetworkManager and systemd-networkd are optional uplink/integration adapters; neither owns the VPN tunnel or Veilport policy.
 
 ---
 
 ## 2. Background and Problem Statement {#2-background-and-problem-statement}
 
-The existing Proton VPN Linux stack is Python-based and currently couples its production tunnel path to NetworkManager. Proton's ProTUN release makes its cross-platform Rust tunnel engine available, and Muon provides the shared Rust Proton API layer. This permits ProtonWire to reuse Proton's protocol behavior while replacing the Linux network-control layer that creates the hard NetworkManager dependency.
+The existing Proton VPN Linux stack is Python-based and currently couples its production tunnel path to NetworkManager. Proton's ProTUN release makes its cross-platform Rust tunnel engine available, and Muon provides the shared Rust Proton API layer. This permits Veilport to reuse Proton's protocol behavior while replacing the Linux network-control layer that creates the hard NetworkManager dependency.
 
 The target product must provide:
 
 1. A compiled client.
 2. No hard dependency on NetworkManager or systemd-networkd.
-3. ProTUN for protocol execution and direct TUN, route, DNS, and firewall control by ProtonWire.
+3. ProTUN for protocol execution and direct TUN, route, DNS, and firewall control by Veilport.
 4. Versioned feature parity with the union of official Proton VPN clients where applicable to Linux.
 5. Smarter server selection based on measurable performance and server metadata.
 6. Optional feature flags, matching the GUI pattern where features are individually enabled or disabled.
 7. Clean architecture suitable for NixOS, servers, containers, and minimal Linux distributions.
 
-ProtonWire should behave as a local VPN control plane for Proton VPN, not merely as a wrapper around `wg-quick`.
+Veilport should behave as a local VPN control plane for Proton VPN, not merely as a wrapper around `wg-quick`.
 
 ---
 
@@ -83,11 +83,11 @@ ProtonWire should behave as a local VPN control plane for Proton VPN, not merely
 
 ### 3.1 Goals {#31-goals}
 
-**G-1:** Provide one Rust monorepo containing the ProtonWire core, privileged daemon, shared client SDK, CLI, Ratatui TUI, and Tauri GUI.
+**G-1:** Provide one Rust monorepo containing the Veilport core, privileged daemon, shared client SDK, CLI, Ratatui TUI, and Tauri GUI.
 
 **G-2:** Use ProTUN as the required protocol engine and Muon as the required Proton API/authentication engine.
 
-**G-3:** Preserve Proton's score-based Fastest semantics for official selectors and provide a separate ProtonWire smart-selection policy based on country, city, server, load, locally measured latency, stability, feature constraints, preferences, and exclusions.
+**G-3:** Preserve Proton's score-based Fastest semantics for official selectors and provide a separate Veilport smart-selection policy based on country, city, server, load, locally measured latency, stability, feature constraints, preferences, and exclusions.
 
 **G-4:** Match the union of official-client service capabilities where technically applicable to Linux, including:
 
@@ -139,37 +139,37 @@ ProtonWire should behave as a local VPN control plane for Proton VPN, not merely
 
 **G-17:** Maintain an auditable official-parity manifest tied to upstream versions, documentation, capability tests, and known gaps.
 
-**G-18:** Preserve ProtonWire's added capabilities beyond official clients: advanced smart selection, regional Fastest groups, granular split tunneling, headless operation, JSON/event APIs, declarative NixOS support, and safe kill-switch/split-tunnel coexistence.
+**G-18:** Preserve Veilport's added capabilities beyond official clients: advanced smart selection, regional Fastest groups, granular split tunneling, headless operation, JSON/event APIs, declarative NixOS support, and safe kill-switch/split-tunnel coexistence.
 
-**G-19:** Make `protonwire-core` the sole implementation of product behavior. The daemon hosts core with privileged platform adapters; the CLI, TUI, and GUI are presentation clients and must not reimplement VPN, policy, authentication, profile, or selection logic.
+**G-19:** Make `veilport-core` the sole implementation of product behavior. The daemon hosts core with privileged platform adapters; the CLI, TUI, and GUI are presentation clients and must not reimplement VPN, policy, authentication, profile, or selection logic.
 
 **G-20:** Ship the CLI, Ratatui TUI, and Tauri GUI together in v1 and enforce client capability parity through shared schemas and automated contract tests.
 
-**G-21:** Expose one versioned, namespaced connection-group catalog from core so official Proton compatibility groups and ProtonWire-added groups have identical IDs and behavior in the CLI, TUI, GUI, profiles, auto-connect, status, and automation APIs.
+**G-21:** Expose one versioned, namespaced connection-group catalog from core so official Proton compatibility groups and Veilport-added groups have identical IDs and behavior in the CLI, TUI, GUI, profiles, auto-connect, status, and automation APIs.
 
 ### 3.2 Non-Goals {#32-non-goals}
 
-**NG-1:** ProtonWire will not implement OpenVPN.
+**NG-1:** Veilport will not implement OpenVPN.
 
-**NG-2:** ProtonWire will not use NetworkManager or systemd-networkd as a mandatory dependency or as the owner of the Proton tunnel. Both may be optional integration adapters.
+**NG-2:** Veilport will not use NetworkManager or systemd-networkd as a mandatory dependency or as the owner of the Proton tunnel. Both may be optional integration adapters.
 
-**NG-3:** ProtonWire will not place business logic, Proton API logic, ProTUN integration, or privileged network operations in any client. Client-only presentation behavior is allowed.
+**NG-3:** Veilport will not place business logic, Proton API logic, ProTUN integration, or privileged network operations in any client. Client-only presentation behavior is allowed.
 
-**NG-4:** ProtonWire will not attempt to bypass Proton account plan restrictions.
+**NG-4:** Veilport will not attempt to bypass Proton account plan restrictions.
 
-**NG-5:** ProtonWire will not scrape private APIs in a brittle way when official, documented, or legally reusable client API behaviour can be used instead.
+**NG-5:** Veilport will not scrape private APIs in a brittle way when official, documented, or legally reusable client API behaviour can be used instead.
 
-**NG-6:** ProtonWire will not store account credentials in plaintext.
+**NG-6:** Veilport will not store account credentials in plaintext.
 
-**NG-7:** ProtonWire will not guarantee feature availability if Proton’s backend, account plan, protocol support, or server metadata does not expose the required capability.
+**NG-7:** Veilport will not guarantee feature availability if Proton’s backend, account plan, protocol support, or server metadata does not expose the required capability.
 
-**NG-8:** ProtonWire will not reimplement WireGuard, WireGuard TCP, Stealth, Smart Protocol, Proton certificate refresh, or LocalAgent protocol behavior outside ProTUN unless an upstream defect requires a temporary, documented compatibility shim.
+**NG-8:** Veilport will not reimplement WireGuard, WireGuard TCP, Stealth, Smart Protocol, Proton certificate refresh, or LocalAgent protocol behavior outside ProTUN unless an upstream defect requires a temporary, documented compatibility shim.
 
-**NG-9:** ProtonWire will not claim parity based only on a visible toggle. A feature is complete only when entitlement checks, connection negotiation, failure handling, status, tests, and documentation work end to end.
+**NG-9:** Veilport will not claim parity based only on a visible toggle. A feature is complete only when entitlement checks, connection negotiation, failure handling, status, tests, and documentation work end to end.
 
-**NG-10:** ProtonWire will not clone platform-only presentation such as mobile widgets, TV layouts, browser-extension proxy UI, or OS-native VPN settings screens. It must implement equivalent service behavior when that behavior is applicable to Linux.
+**NG-10:** Veilport will not clone platform-only presentation such as mobile widgets, TV layouts, browser-extension proxy UI, or OS-native VPN settings screens. It must implement equivalent service behavior when that behavior is applicable to Linux.
 
-**NG-11:** ProtonWire will not promise legacy OpenVPN or IKEv2 parity. Proton Protocols are the transport baseline; legacy protocols may be imported only as an explicitly separate compatibility project.
+**NG-11:** Veilport will not promise legacy OpenVPN or IKEv2 parity. Proton Protocols are the transport baseline; legacy protocols may be imported only as an explicitly separate compatibility project.
 
 ---
 
@@ -201,7 +201,7 @@ Wants a flake module, declarative profiles, declarative or interactive login, an
 
 ### 4.7 Interactive Desktop and Terminal User {#47-interactive-desktop-and-terminal-user}
 
-Wants the same ProtonWire capabilities through a keyboard-first Ratatui interface or a polished Tauri desktop application, with live connection state, accessible controls, secure prompts, and no behavioral differences from the CLI.
+Wants the same Veilport capabilities through a keyboard-first Ratatui interface or a polished Tauri desktop application, with live connection state, accessible controls, secure prompts, and no behavioral differences from the CLI.
 
 ---
 
@@ -211,10 +211,10 @@ Wants the same ProtonWire capabilities through a keyboard-first Ratatui interfac
 
 The v1 release must include:
 
-- Rust CLI binary: `protonwire`
-- Ratatui TUI binary: `protonwire-tui`
-- Tauri desktop GUI: `protonwire-gui`
-- Rust daemon binary: `protonwire-daemon`
+- Rust CLI binary: `veilport`
+- Ratatui TUI binary: `veilport-tui`
+- Tauri desktop GUI: `veilport-gui`
+- Rust daemon binary: `veilport-daemon`
 - Stable, versioned Unix-socket frontend API so CLI, TUI, GUI, and automation clients share one capability surface
 - ProTUN as the only production protocol engine
 - Muon as the only production Proton API/auth/session transport
@@ -276,7 +276,7 @@ The repository must contain a machine-readable `docs/official-parity.yaml` manif
 - Stable capability ID
 - User-visible behavior and entitlement
 - Official source URLs and upstream client/release revisions
-- Responsible ProtonWire component
+- Responsible Veilport component
 - Required client surfaces inherited from the manifest's default client contract, plus any justified per-capability presentation-only override
 - Status: `required`, `implemented`, `verified`, `blocked-upstream`, `not-applicable`, or `legacy-excluded`
 - Protocol and network-integration test coverage
@@ -286,12 +286,12 @@ The repository must also contain `docs/connection-groups.yaml`. It is the machin
 
 The baseline capability set is:
 
-| Area | Required ProtonWire parity |
+| Area | Required Veilport parity |
 |---|---|
 | Account | Proton account login, SRP through Muon, TOTP/recovery-code and FIDO2/WebAuthn 2FA, session refresh/logout, plan and organization entitlements, and device/session-limit errors; browser/human verification, SSO, and guest mode are tracked as upstream-gated capabilities until a public authorized flow is verified |
 | Protocols | Smart Protocol plus manual WireGuard UDP, WireGuard TCP, and Stealth selection through ProTUN; protocol/port fallback and network-change recovery |
 | Locations | Fastest, Fastest excluding my country, random, country, state/region, city, exact logical/physical server, search, server load/status, and paid/free selection rules |
-| Connection groups | Proton-compatible built-in selectors and presets (including Anti-censorship, Streaming US, Gaming, Max Security, and Work/School), plus namespaced ProtonWire regional Fastest groups; immutable definitions may be copied into editable user profiles |
+| Connection groups | Proton-compatible built-in selectors and presets (including Anti-censorship, Streaming US, Gaming, Max Security, and Work/School), plus namespaced Veilport regional Fastest groups; immutable definitions may be copied into editable user profiles |
 | Special servers | Secure Core entry/exit selection, P2P, Tor over VPN, streaming metadata, organization Gateways, and dedicated servers |
 | Free plan | Fastest eligible free server, backend-selected random change server, cooldown countdown, and clear upgrade/entitlement errors |
 | Profiles | Create, edit, duplicate, delete, import/export, Standard/Secure Core/P2P/Tor/Gateway targets, fastest/random/exact scopes, per-profile protocol and feature overrides, recents, pins, and default/last connection |
@@ -299,14 +299,14 @@ The baseline capability set is:
 | Protection | Standard and advanced/permanent kill switch, DNS and IPv6 leak prevention, explicit LAN allow/block, reconnect fail-closed behavior, and always-on boot semantics |
 | DNS and filtering | Proton DNS, custom IPv4/IPv6 DNS, NetShield off/malware/ads-trackers/adult levels, server-applied setting confirmation, incompatibility handling, and NetShield block/data-saved statistics |
 | Connection options | VPN Accelerator, strict/moderate NAT, port forwarding with automatic NAT-PMP lease renewal and current-port publication, IPv4/IPv6, and server-probed MTU |
-| Split tunneling | Official include/exclude app and IP/CIDR behavior plus ProtonWire's process, UID, GID, cgroup, domain, and port/protocol rules; safely attach already-running processes where possible |
+| Split tunneling | Official include/exclude app and IP/CIDR behavior plus Veilport's process, UID, GID, cgroup, domain, and port/protocol rules; safely attach already-running processes where possible |
 | Lifecycle and diagnostics | Auto-start, auto-connect, reconnect, connectivity-change handling, duration, entry/exit IP, protocol/port, load, RX/TX, RTT/loss/handshake statistics, automatic route/DNS/firewall/VPN conflict detection, upstream-gated connection feedback, redacted logs/debug bundles, bounded opt-in packet capture, and opt-in crash reports |
 
 The following are deliberately excluded from parity:
 
 - OpenVPN and IKEv2, because Proton Protocols are the architectural transport baseline and Proton is retiring legacy transports from official apps.
-- Mobile widgets, TV/browser-extension layouts, OS-native settings screens, and map animations. Equivalent connect/status actions remain required through ProtonWire frontends.
-- Subscription purchase, organization administration, or account-security administration that official clients hand off to Proton web properties. ProtonWire must provide the same safe web handoff, not reproduce the account portal.
+- Mobile widgets, TV/browser-extension layouts, OS-native settings screens, and map animations. Equivalent connect/status actions remain required through Veilport frontends.
+- Subscription purchase, organization administration, or account-security administration that official clients hand off to Proton web properties. Veilport must provide the same safe web handoff, not reproduce the account portal.
 
 A capability may be marked `verified` only when it:
 
@@ -318,7 +318,7 @@ A capability may be marked `verified` only when it:
 6. Works in `native` mode and has adapter conformance tests for NetworkManager and systemd-networkd when those adapters are installed.
 7. Passes the shared CLI/TUI/GUI client contract for every client-applicable action, state, prompt, error, and event.
 
-Upstream parity must be reviewed for every ProTUN/Muon update and at least once per ProtonWire release. A new official capability becomes `required` unless it is explicitly documented as `not-applicable` or `legacy-excluded` with rationale. The initial manifest is a provisional inventory: no capability may become `verified`, and no release may claim full official-client parity, until a capability-by-capability diff has been completed against every pinned Windows, Android, iOS/macOS, Linux GUI, and Linux CLI baseline revision.
+Upstream parity must be reviewed for every ProTUN/Muon update and at least once per Veilport release. A new official capability becomes `required` unless it is explicitly documented as `not-applicable` or `legacy-excluded` with rationale. The initial manifest is a provisional inventory: no capability may become `verified`, and no release may claim full official-client parity, until a capability-by-capability diff has been completed against every pinned Windows, Android, iOS/macOS, Linux GUI, and Linux CLI baseline revision.
 
 ---
 
@@ -329,77 +329,77 @@ Upstream parity must be reviewed for every ProTUN/Muon update and at least once 
 The dependency boundary in `docs/ADR-0001-monorepo-core-and-clients.md` is normative.
 
 ```text
-protonwire
+veilport
   Unprivileged Clap-based CLI client and automation interface.
 
-protonwire-tui
+veilport-tui
   Unprivileged Ratatui client with keyboard-first navigation, live events,
   prompts, profiles, server browsing, and full interactive capability parity.
 
-protonwire-gui
+veilport-gui
   Unprivileged Tauri desktop client. Its Rust shell is a narrow client-SDK
   bridge; its webview contains presentation code only.
 
-protonwire-client
+veilport-client
   Shared unprivileged Rust SDK used by all three clients. Handles IPC,
   typed commands, subscriptions, reconnect/resync, prompts, and view models.
 
-protonwire-credential-agent
+veilport-credential-agent
   Optional unprivileged per-user broker for Secret Service/KWallet storage.
   It stores and returns opaque credential envelopes over a narrow,
   peer-authenticated protocol and contains no authentication or VPN policy.
 
-protonwire-frontend-api
+veilport-frontend-api
   Versioned Unix-socket API and event stream shared by CLI, TUI, GUI, and
   automation clients. Uses peer credentials and per-method authorization.
 
-protonwire-daemon
-  Thin privileged host for protonwire-core. Owns process lifecycle, Linux
+veilport-daemon
+  Thin privileged host for veilport-core. Owns process lifecycle, Linux
   capabilities, the Unix socket, TUN file descriptors, and system integration;
   it does not contain a second implementation of product behavior.
 
-protonwire-core
+veilport-core
   Authoritative application service and state machine. Owns authentication,
   connection orchestration, config, validation, connection groups, selection, profiles,
   entitlements, feature negotiation, policy, persistence, and status/events.
   All user-visible operations enter through its typed command/query interface.
 
-protonwire-protocol
+veilport-protocol
   Infrastructure adapter used only by core around pinned ProTUN APIs. Translates
   peer candidates, LocalAgent settings, states, statistics, and sockets without
   leaking ProTUN types into clients or public IPC schemas.
 
-protonwire-api
+veilport-api
   Infrastructure adapter used only by core around pinned Muon APIs for
   login/session state, Proton API requests, alternative routing, metadata,
   certificates, entitlements, Gateways, and free-plan policy.
 
-protonwire-ipc
-  Unix-domain socket protocol shared by protonwire-client and the daemon.
+veilport-ipc
+  Unix-domain socket protocol shared by veilport-client and the daemon.
 
-protonwire-net
+veilport-net
   Linux networking module: TUN creation, netlink, routing tables, nftables,
   socket marks, DNS, and pluggable uplink integration adapters.
 
-protonwire-policy
+veilport-policy
   Pure rule evaluation and compilation used only by core for split tunneling,
   kill switch, LAN, DNS, and server selection; it has no independent state,
   daemon entrypoint, or client-facing behavior.
 
-protonwire-pf
+veilport-pf
   NAT-PMP client and port forwarding lease renewal manager.
 
-protonwire-store
+veilport-store
   Core persistence adapter and secure implementation of ProTUN's PersistentCache:
   Muon sessions, certificates, private keys, metadata cache, profiles, and latency DB.
-  Its keyring implementation talks only to protonwire-credential-agent; the
+  Its keyring implementation talks only to veilport-credential-agent; the
   privileged daemon never joins an arbitrary user's desktop D-Bus session.
 ```
 
 The repository must use one Cargo workspace, one root `Cargo.lock`, shared lint/profile settings, and atomic CI. The normative layout is:
 
 ```text
-protonwire/
+veilport/
 ├── Cargo.toml
 ├── Cargo.lock
 ├── crates/
@@ -414,10 +414,10 @@ protonwire/
 │   ├── port-forwarding/      # NAT-PMP lease manager
 │   └── store/                # credentials, cache, profiles, persistent state
 ├── apps/
-│   ├── daemon/               # privileged protonwire-daemon host
+│   ├── daemon/               # privileged veilport-daemon host
 │   ├── credential-agent/     # optional unprivileged keyring broker, not a client
-│   ├── cli/                  # Clap client: protonwire
-│   ├── tui/                  # Ratatui client: protonwire-tui
+│   ├── cli/                  # Clap client: veilport
+│   ├── tui/                  # Ratatui client: veilport-tui
 │   └── gui/
 │       ├── src-tauri/        # Tauri shell and client-SDK bridge
 │       └── ui/               # bundled webview presentation assets
@@ -426,7 +426,7 @@ protonwire/
 └── xtask/                    # code generation, parity, packaging, release tasks
 ```
 
-Dependency direction is one-way: clients depend on `protonwire-client` and frontend schemas; the daemon depends on `protonwire-core`; core depends on infrastructure traits and adapters. Core and adapters must never depend on a client, Ratatui, Tauri, webview code, or client presentation model.
+Dependency direction is one-way: clients depend on `veilport-client` and frontend schemas; the daemon depends on `veilport-core`; core depends on infrastructure traits and adapters. Core and adapters must never depend on a client, Ratatui, Tauri, webview code, or client presentation model.
 
 ### 6.2 Privilege Model {#62-privilege-model}
 
@@ -442,12 +442,12 @@ CAP_NET_ADMIN
 
 ### 6.3 IPC Model {#63-ipc-model}
 
-All three clients must communicate with the daemon through `protonwire-client` over Unix-domain socket IPC with peer credential checks. Clients must also verify that the peer and socket are owned by root and that the socket path is not replaceable by an untrusted user. They must use the same protocol version negotiation, command/query types, prompt flow, event sequence numbers, reconnect behavior, and full-state resynchronization.
+All three clients must communicate with the daemon through `veilport-client` over Unix-domain socket IPC with peer credential checks. Clients must also verify that the peer and socket are owned by root and that the socket path is not replaceable by an untrusted user. They must use the same protocol version negotiation, command/query types, prompt flow, event sequence numbers, reconnect behavior, and full-state resynchronization.
 
 Default socket path:
 
 ```text
-/run/protonwire/protonwire.sock
+/run/veilport/veilport.sock
 ```
 
 The daemon controls one host-global tunnel. Core must namespace account/profile data by authenticated Unix UID, designate an active connection owner, and reject conflicting mutations from another user unless an administrator explicitly transfers ownership. Read-only status must be redacted for non-owners. A root-owned socket group grants access to IPC, not implicit authority to read another user's account data or disconnect their tunnel.
@@ -462,16 +462,16 @@ No frontend may directly manipulate TUN devices, routing, DNS, nftables, socket 
 
 ProTUN is the required production tunnel engine. The daemon must:
 
-1. Create and configure a Linux TUN device, default name `protonwire0`.
+1. Create and configure a Linux TUN device, default name `veilport0`.
 2. Pass an owned TUN file descriptor to `Connection::unix_connect` or its current equivalent.
 3. Convert selected logical/physical servers into prioritized ProTUN peer candidates with UDP, TCP, and TLS ports.
 4. Use ProTUN LocalAgent mode in production so certificates, server-applied features, restrictions, exit IPs, MTU, and statistics are available.
-5. Implement ProTUN's three-value persistent cache (`Certificate`, `PrivateKey`, and its internal LocalAgent `ApiSession`) using a preloaded, bounded facade over ProtonWire's approved encrypted storage. These values are distinct from ProtonWire's top-level Muon account session and must not overwrite or alias it.
+5. Implement ProTUN's three-value persistent cache (`Certificate`, `PrivateKey`, and its internal LocalAgent `ApiSession`) using a preloaded, bounded facade over Veilport's approved encrypted storage. These values are distinct from Veilport's top-level Muon account session and must not overwrite or alias it.
 6. mark or policy-route every outer transport socket received through ProTUN's socket-FD callback so it bypasses the tunnel without bypassing kill-switch policy.
 7. Forward physical-connectivity changes to ProTUN and treat its state/event callbacks as the authoritative protocol state.
-8. Keep all ProTUN-specific types behind `protonwire-protocol` so an upstream beta API change is localized.
+8. Keep all ProTUN-specific types behind `veilport-protocol` so an upstream beta API change is localized.
 
-Muon is the required production Proton API transport and authentication layer. ProtonWire must use it for SRP login, TOTP/FIDO2 payload submission, session state, cookies, normal Proton API requests, alternative routing, and session-fork flows wherever the public crate exposes those operations. ProtonWire-owned typed models may describe VPN endpoints Muon does not model; they must still be sent through Muon rather than a second Proton HTTP/auth stack. Human verification, organization SSO, guest login, feedback, and other flows absent from the pinned public surface must remain `blocked-upstream` until an authorized implementation is documented.
+Muon is the required production Proton API transport and authentication layer. Veilport must use it for SRP login, TOTP/FIDO2 payload submission, session state, cookies, normal Proton API requests, alternative routing, and session-fork flows wherever the public crate exposes those operations. Veilport-owned typed models may describe VPN endpoints Muon does not model; they must still be sent through Muon rather than a second Proton HTTP/auth stack. Human verification, organization SSO, guest login, feedback, and other flows absent from the pinned public surface must remain `blocked-upstream` until an authorized implementation is documented.
 
 Muon account authentication must create a child fork selector for ProTUN LocalAgent rather than sharing serialized account tokens with ProTUN's `ApiSession` cache. ProTUN's development-only `test_utils` login helper is forbidden in production.
 
@@ -483,11 +483,11 @@ The application must not use:
 - resolvconf as a mandatory dependency
 - desktop network applets
 
-ProTUN commit `4decc6211a9be61d488273b16f4658fa3c9583d0` (tagged `v4.0.1`, peeling to `4bdad7ae99b4f9247e944744857d7192f4abeebf`; GPLv3 LICENSE, byte-identical to v3.0.5's — the OQ-2 clearance, extended to the v4.0.1 train by owner decision 2026-12-05) is the current pin. That source tag does not include a Cargo lockfile, so ProtonWire's committed root lockfile is the authority: it resolves Muon `3.0.0` and `pvpnclient` `6.0.0` with their registry checksums. Upgrades require adapter tests, parity tests, dependency-license review, and release notes. Packet capture is disabled by default, size-bounded, permission-restricted, and requires explicit user action for each capture.
+ProTUN commit `4decc6211a9be61d488273b16f4658fa3c9583d0` (tagged `v4.0.1`, peeling to `4bdad7ae99b4f9247e944744857d7192f4abeebf`; GPLv3 LICENSE, byte-identical to v3.0.5's — the OQ-2 clearance, extended to the v4.0.1 train by owner decision 2026-12-05) is the current pin. That source tag does not include a Cargo lockfile, so Veilport's committed root lockfile is the authority: it resolves Muon `3.0.0` and `pvpnclient` `6.0.0` with their registry checksums. Upgrades require adapter tests, parity tests, dependency-license review, and release notes. Packet capture is disabled by default, size-bounded, permission-restricted, and requires explicit user action for each capture.
 
 ### 6.6 Linux Network Integration {#66-linux-network-integration}
 
-ProtonWire owns the VPN TUN interface and all privacy policy in every mode. The configured integration mode controls only how ProtonWire discovers and reacts to the physical uplink and how it cooperates with the host's DNS/network manager.
+Veilport owns the VPN TUN interface and all privacy policy in every mode. The configured integration mode controls only how Veilport discovers and reacts to the physical uplink and how it cooperates with the host's DNS/network manager.
 
 ```text
 auto             Select NetworkManager when it owns the default uplink, otherwise
@@ -495,16 +495,16 @@ auto             Select NetworkManager when it owns the default uplink, otherwis
 native           Observe netlink directly; configure addresses/routes with netlink,
                  DNS through resolved when available or a safe direct adapter.
 network-manager  Observe NetworkManager connectivity/default-route/DNS state over
-                 D-Bus; ProtonWire still owns protonwire0, nftables, and policy routes.
+                 D-Bus; Veilport still owns veilport0, nftables, and policy routes.
 networkd         Observe systemd-networkd over D-Bus/netlink and cooperate with
-                 systemd-resolved; ProtonWire still owns the tunnel and policy.
+                 systemd-resolved; Veilport still owns the tunnel and policy.
 ```
 
 Each adapter must implement the same interface:
 
 - Discover default-route interfaces, gateways, DNS domains, and connectivity state.
 - Notify the daemon of link, address, route, and network-switch events.
-- Install and remove only ProtonWire-owned state, tagged so cleanup is idempotent.
+- Install and remove only Veilport-owned state, tagged so cleanup is idempotent.
 - Detect manager restart and reconcile without a leak window.
 - Avoid changing the user's existing uplink profiles or `.network` files.
 - Produce the same kill-switch, split-tunnel, DNS-leak, and IPv6-leak guarantees.
@@ -533,13 +533,13 @@ NetworkManager and systemd-networkd packages are optional. Selecting an unavaila
 
 **FR-7K:** Muon must be the sole production implementation of Proton authentication, session refresh, cookies, API forking, and alternative-routing behavior.
 
-**FR-7L:** The login state machine must implement the flows actually exposed by pinned Muon: SRP username/password login, TOTP or recovery-code submission, FIDO2 request/response payload submission, refresh/logout, external-session import, and session forking. ProtonWire must perform the WebAuthn ceremony through a reviewed native or local-browser handoff. Human verification, password re-entry variants, SSO, and unknown challenges must fail closed with stable machine-readable codes unless their public Muon/API continuation contract has been separately verified.
+**FR-7L:** The login state machine must implement the flows actually exposed by pinned Muon: SRP username/password login, TOTP or recovery-code submission, FIDO2 request/response payload submission, refresh/logout, external-session import, and session forking. Veilport must perform the WebAuthn ceremony through a reviewed native or local-browser handoff. Human verification, password re-entry variants, SSO, and unknown challenges must fail closed with stable machine-readable codes unless their public Muon/API continuation contract has been separately verified.
 
 **FR-7M:** Authentication must be modeled separately from VPN connection authorization. ProTUN LocalAgent wait/jail states such as low plan, disabled user, pending invoice, session over limit, VPN 2FA, and client challenge must be surfaced without allowing unrestricted traffic.
 
 **FR-7N:** If Muon exposes Proton VPN guest sessions on Linux, the app must support guest mode with an ephemeral encrypted cache and no invented identity. Until then the parity manifest must record `guest-mode` as `blocked-upstream`, not silently omit it.
 
-**FR-7O:** Organization SSO must remain `blocked-upstream` until ProtonWire can prove an authorized public flow for initiating the browser handoff, binding it to a nonce, importing/forking the resulting session, handling cancellation, and logging out. Gateway/dedicated-server entitlements for an otherwise authenticated organization account remain required independently of SSO.
+**FR-7O:** Organization SSO must remain `blocked-upstream` until Veilport can prove an authorized public flow for initiating the browser handoff, binding it to a nonce, importing/forking the resulting session, handling cancellation, and logging out. Gateway/dedicated-server entitlements for an otherwise authenticated organization account remain required independently of SSO.
 
 **FR-7P:** Pinned Muon `3.0.0` emits a TOTP value at `info` level, pinned `pvpnclient` (reviewed at `4.4.1`; current pin `6.0.0`) can emit fork selectors and cookies at `trace`, and its `proton_vpn_socks_proxy` module (new with `6.0.0`) logs destination IPs/hostnames at `info`/`warn` (capped at `error`, FR-121). Release logging must suppress the affected module events before formatting, keep dependency `trace` disabled in production, and pass canary-secret tests for passwords, TOTP/recovery codes, FIDO payloads, usernames, session IDs, selectors, cookies, tokens, fingerprints, and private keys. Regex-only post-processing is insufficient as the sole control.
 
@@ -547,7 +547,7 @@ NetworkManager and systemd-networkd packages are optional. Selecting an unavaila
 
 ```gherkin
 Given the user is not authenticated
-When the user runs "protonwire login"
+When the user runs "veilport login"
 Then the CLI starts a supported login flow
 And no raw password is persisted unless explicitly requested
 And secure tokens are stored using the configured writable session store
@@ -555,7 +555,7 @@ And secure tokens are stored using the configured writable session store
 
 ```gherkin
 Given the stored session has expired
-When the user runs "protonwire connect fastest"
+When the user runs "veilport connect fastest"
 Then the daemon refreshes the session
 And the connection proceeds without requiring a new login
 ```
@@ -570,7 +570,7 @@ And the resulting refreshable session is stored through the approved writable se
 ```gherkin
 Given Muon or the Proton API returns human verification, SSO, or an unknown challenge without a verified continuation adapter
 When login is attempted
-Then ProtonWire returns a stable upstream-capability-blocked or unsupported-challenge error
+Then Veilport returns a stable upstream-capability-blocked or unsupported-challenge error
 And does not retry, open an untrusted URL, or approximate the flow
 ```
 
@@ -579,24 +579,24 @@ Given LocalAgent reports a hard jail or a server-applied setting refusal
 When a connection is being established
 Then the kill switch remains enforced
 And status exposes the stable reason and required user action
-And ProtonWire does not claim that the refused feature is active
+And Veilport does not claim that the refused feature is active
 ```
 
 ### 7.1A Credential Storage and Password Handling {#71a-credential-storage-and-password-handling}
 
-**FR-7A:** ProtonWire must support optional password storage, but a refreshable Muon session envelope is the default persisted credential. Password persistence is never required for normal reconnect.
+**FR-7A:** Veilport must support optional password storage, but a refreshable Muon session envelope is the default persisted credential. Password persistence is never required for normal reconnect.
 
 **FR-7B:** For writable persistent session storage, `auto` must consider only backends usable in the current deployment and use this order:
 
 ```text
-1. Per-user Secret Service/KWallet keyring through protonwire-credential-agent
+1. Per-user Secret Service/KWallet keyring through veilport-credential-agent
 2. TPM2-sealed encrypted local store
 3. Explicitly enabled encrypted local store with a key not stored beside the ciphertext
 ```
 
-systemd `LoadCredential=`/`LoadCredentialEncrypted=` is not in this list: systemd credentials are immutable, service-lifetime input files supplied by an administrator. ProtonWire consumes them but cannot select, update, or migrate data "to LoadCredential".
+systemd `LoadCredential=`/`LoadCredentialEncrypted=` is not in this list: systemd credentials are immutable, service-lifetime input files supplied by an administrator. Veilport consumes them but cannot select, update, or migrate data "to LoadCredential".
 
-**FR-7C:** The app must prefer storing a versioned Muon session envelope over storing the raw password. ProtonWire's account-session envelope and ProTUN's internal LocalAgent `ApiSession` cache entry are different records with independent schema/version checks.
+**FR-7C:** The app must prefer storing a versioned Muon session envelope over storing the raw password. Veilport's account-session envelope and ProTUN's internal LocalAgent `ApiSession` cache entry are different records with independent schema/version checks.
 
 **FR-7D:** If raw password storage is explicitly enabled by the user, every client must display a warning and require confirmation unless a non-interactive `--yes` is provided; `--yes` still emits the warning to stderr/events.
 
@@ -608,13 +608,13 @@ systemd `LoadCredential=`/`LoadCredentialEncrypted=` is not in this list: system
 
 **FR-7G:** TPM2-backed storage must seal credentials to a documented local-machine policy and provide a tested recovery/reseal procedure for expected kernel, initrd, Secure Boot, and PCR changes.
 
-**FR-7H:** `protonwire account --json` must separately expose `credential_input_source`, `writable_session_store`, persistence health, account owner UID, and whether restart-time authentication is available; it must not expose secret names or values to unauthorized users.
+**FR-7H:** `veilport account --json` must separately expose `credential_input_source`, `writable_session_store`, persistence health, account owner UID, and whether restart-time authentication is available; it must not expose secret names or values to unauthorized users.
 
 **FR-7I:** The app must allow an explicit, transactional migration between writable backends. Migration to a systemd credential source is invalid. Importing a systemd-provisioned session into a writable store is a separate confirmed operation.
 
-**FR-7J:** The app must fail safely if a configured source or store becomes unavailable. A persistence write failure must be surfaced even though Muon and ProTUN expose infallible storage callbacks; ProtonWire must not report a session as restart-persistent until the durable write succeeds.
+**FR-7J:** The app must fail safely if a configured source or store becomes unavailable. A persistence write failure must be surfaced even though Muon and ProTUN expose infallible storage callbacks; Veilport must not report a session as restart-persistent until the durable write succeeds.
 
-**FR-7JA:** A desktop keyring is accessed only by `protonwire-credential-agent` running as the account owner. The agent initiates a long-lived registration channel to a root-owned ProtonWire daemon endpoint below `/run/protonwire`; the daemon binds the registration to the agent's `SO_PEERCRED` UID, and the agent verifies the root-owned socket and daemon peer before accepting broker requests on that channel. Its own UID is the implicit account namespace, so request payloads cannot select another UID, arbitrary keyring attributes, or arbitrary secret-service operations. This outbound registration design must not require the capability-bounded daemon to open a user-owned mode-`0600` runtime socket. The root daemon must not adopt a user's D-Bus environment, scrape a session bus address, or launch a keyring helper as an arbitrary user. Keyring-backed boot auto-connect is unavailable until that authenticated agent is registered; headless boot auto-connect requires a system/headless store or provisioned systemd session credential.
+**FR-7JA:** A desktop keyring is accessed only by `veilport-credential-agent` running as the account owner. The agent initiates a long-lived registration channel to a root-owned Veilport daemon endpoint below `/run/veilport`; the daemon binds the registration to the agent's `SO_PEERCRED` UID, and the agent verifies the root-owned socket and daemon peer before accepting broker requests on that channel. Its own UID is the implicit account namespace, so request payloads cannot select another UID, arbitrary keyring attributes, or arbitrary secret-service operations. This outbound registration design must not require the capability-bounded daemon to open a user-owned mode-`0600` runtime socket. The root daemon must not adopt a user's D-Bus environment, scrape a session bus address, or launch a keyring helper as an arbitrary user. Keyring-backed boot auto-connect is unavailable until that authenticated agent is registered; headless boot auto-connect requires a system/headless store or provisioned systemd session credential.
 
 **FR-7JB:** Muon `Store` state and the three ProTUN `PersistentCache` values must be preloaded before their engines start. Synchronous callbacks use a bounded locked-memory facade and a serialized persistence worker; no callback may make an unbounded desktop D-Bus, TPM, or filesystem call on a ProTUN connection thread. Flush failure, timeout, and shutdown behavior must be deterministic and tested.
 
@@ -623,15 +623,15 @@ systemd `LoadCredential=`/`LoadCredentialEncrypted=` is not in this list: system
 Example commands:
 
 ```bash
-protonwire login
-protonwire login --store-password
-protonwire login --credential-backend keyring
-protonwire login --credential-backend tpm2
-protonwire login --credential-backend encrypted-local
-protonwire credentials status
-protonwire credentials migrate --to tpm2
-protonwire credentials import-provisioned-session --to tpm2
-protonwire credentials forget-password
+veilport login
+veilport login --store-password
+veilport login --credential-backend keyring
+veilport login --credential-backend tpm2
+veilport login --credential-backend encrypted-local
+veilport credentials status
+veilport credentials migrate --to tpm2
+veilport credentials import-provisioned-session --to tpm2
+veilport credentials forget-password
 ```
 
 Example config:
@@ -645,32 +645,32 @@ account:
   prefer_token_storage: true
   encrypted_local_fallback: false
   systemd_credential_names:
-    session: protonwire-session
-    username: protonwire-username
-    password: protonwire-password
+    session: veilport-session
+    username: veilport-username
+    password: veilport-password
 ```
 
 **Acceptance Criteria**
 
 ```gherkin
 Given keyring is available
-When the user runs "protonwire login --store-password"
-Then ProtonWire stores credentials in the keyring
+When the user runs "veilport login --store-password"
+Then Veilport stores credentials in the keyring
 And does not attempt TPM2 or encrypted-local storage
 ```
 
 ```gherkin
 Given keyring is unavailable
 And TPM2 is available
-When the user runs "protonwire login --store-password"
-Then ProtonWire stores credentials using TPM2-backed storage
+When the user runs "veilport login --store-password"
+Then Veilport stores credentials using TPM2-backed storage
 And reports "writable_session_store: tpm2" in account status
 ```
 
 ```gherkin
 Given systemd credentials are configured as the input source
 When the daemon starts
-Then ProtonWire reads credentials from systemd-provided credential files
+Then Veilport reads credentials from systemd-provided credential files
 And does not persist them elsewhere
 ```
 
@@ -678,13 +678,13 @@ And does not persist them elsewhere
 Given systemd credentials are configured as the input source
 And the user requests "credentials migrate --to loadcredential"
 When the command is validated
-Then ProtonWire rejects it because systemd credentials are not a writable backend
+Then Veilport rejects it because systemd credentials are not a writable backend
 ```
 
 ```gherkin
 Given no secure writable credential store is available
-When the user runs "protonwire login --store-password"
-Then ProtonWire refuses password storage by default
+When the user runs "veilport login --store-password"
+Then Veilport refuses password storage by default
 And explains how to explicitly enable encrypted local fallback
 ```
 
@@ -749,7 +749,7 @@ And explains how to explicitly enable encrypted local fallback
 ```gherkin
 Given the local server cache is older than the effective refresh interval
 And the next eligible refresh time has arrived
-When the user runs "protonwire connect uk"
+When the user runs "veilport connect uk"
 Then the app performs one conditional server-metadata refresh before choosing a server
 And schedules no subsequent automatic refresh for at least three hours
 ```
@@ -778,7 +778,7 @@ Then validation fails with the minimum supported interval of three hours
 ```gherkin
 Given the Proton API is unavailable
 And the local server cache is within the emergency cache window
-When the user runs "protonwire connect fastest"
+When the user runs "veilport connect fastest"
 Then the app may use cached metadata
 And the status output must show that cached metadata was used
 ```
@@ -786,8 +786,8 @@ And the status output must show that cached metadata was used
 Manual refresh examples:
 
 ```bash
-protonwire servers refresh
-protonwire servers refresh --yes
+veilport servers refresh
+veilport servers refresh --yes
 ```
 
 When run before the next automatic refresh is eligible, interactive clients must display an equivalent warning:
@@ -801,7 +801,7 @@ Refresh now anyway? [y/N]
 
 ### 7.3 Smart Server Selection {#73-smart-server-selection}
 
-**FR-14:** The app must support distinct, named selection policies. `official` is the default for Proton Fastest intents and sorts eligible servers by Proton's catalog `Score`, matching the pinned official Android behavior. `balanced` is ProtonWire's added weighted policy. `load` and `latency` are explicit user-selected policies. Status must identify the policy and signal provenance.
+**FR-14:** The app must support distinct, named selection policies. `official` is the default for Proton Fastest intents and sorts eligible servers by Proton's catalog `Score`, matching the pinned official Android behavior. `balanced` is Veilport's added weighted policy. `load` and `latency` are explicit user-selected policies. Status must identify the policy and signal provenance.
 
 **FR-15:** The user must be able to select by:
 
@@ -828,7 +828,7 @@ Refresh now anyway? [y/N]
 - Preferred cities
 - Feature constraints
 
-**FR-16:** Only the ProtonWire `balanced` policy uses a weighted scoring model. It must not replace or be labeled as official Fastest behavior.
+**FR-16:** Only the Veilport `balanced` policy uses a weighted scoring model. It must not replace or be labeled as official Fastest behavior.
 
 Default scoring formula:
 
@@ -859,9 +859,9 @@ server_selection:
 
 **FR-18:** If the user asks for `latency`, server choice must use a fresh-enough cached local probe or actively measure a bounded shortlist before connecting. Probing must never scan the full catalog, run as a background polling loop, or interpret an unanswered probe as proof that a VPN endpoint is offline.
 
-**FR-19:** Server selection must not invent or expose a throughput score. Official selection may use Proton's opaque catalog `Score`; ProtonWire selection may use only Proton-exposed load/status/features plus locally measurable latency, connection success, and stability history. A `speed` sort mode or weight in CLI, IPC, profiles, or configuration must fail validation as unsupported rather than being silently ignored.
+**FR-19:** Server selection must not invent or expose a throughput score. Official selection may use Proton's opaque catalog `Score`; Veilport selection may use only Proton-exposed load/status/features plus locally measurable latency, connection success, and stability history. A `speed` sort mode or weight in CLI, IPC, profiles, or configuration must fail validation as unsupported rather than being silently ignored.
 
-**FR-19A:** Official score is opaque upstream data, not an estimated throughput value. If an official Fastest request has no usable Proton score or backend selector, ProtonWire must request an eligible catalog refresh or return `official-score-unavailable`; it must not silently substitute its balanced model.
+**FR-19A:** Official score is opaque upstream data, not an estimated throughput value. If an official Fastest request has no usable Proton score or backend selector, Veilport must request an eligible catalog refresh or return `official-score-unavailable`; it must not silently substitute its balanced model.
 
 **FR-19B:** Latency probes default to unprivileged TCP/UDP mechanisms, are limited to the configured shortlist, reuse per-endpoint results for a configured minimum age, have global and per-endpoint rate limits, and stop on cancellation. ICMP is opt-in and is the only probe mode allowed to request `CAP_NET_RAW`.
 
@@ -875,33 +875,33 @@ server_selection:
 
 **FR-23:** Exact server requests must never silently fall back to another server.
 
-**FR-23G:** For a free plan, ProtonWire must request the fastest eligible free connection and backend-authorized random server changes. It must display the authoritative cooldown and must never simulate paid location selection locally.
+**FR-23G:** For a free plan, Veilport must request the fastest eligible free connection and backend-authorized random server changes. It must display the authoritative cooldown and must never simulate paid location selection locally.
 
-**FR-23H:** P2P, Tor, Secure Core, Gateway, and dedicated-server requests must be explicit constraints. ProtonWire must not silently downgrade to a Standard server.
+**FR-23H:** P2P, Tor, Secure Core, Gateway, and dedicated-server requests must be explicit constraints. Veilport must not silently downgrade to a Standard server.
 
 Example commands:
 
 ```bash
-protonwire connect fastest
-protonwire connect group proton:anti-censorship
-protonwire connect group proton:fastest-excluding-my-country
-protonwire connect group protonwire:fastest-asia
-protonwire connect country GB
-protonwire connect country GB --by latency
-protonwire connect country NL --by load
-protonwire connect country CH --by balanced
-protonwire connect city "London" --by latency
-protonwire connect state "California" --by latency
-protonwire connect server "UK#42"
-protonwire connect p2p
-protonwire connect tor
-protonwire connect gateway <GATEWAY_NAME>
-protonwire change-server
-protonwire connect fastest --exclude-country US --exclude-country AU
-protonwire connect fastest --exclude-city London --exclude-server "CH#42"
-protonwire connect fastest --require p2p --require port-forwarding
-protonwire connect fastest --netshield malware
-protonwire select fastest --dry-run --json
+veilport connect fastest
+veilport connect group proton:anti-censorship
+veilport connect group proton:fastest-excluding-my-country
+veilport connect group veilport:fastest-asia
+veilport connect country GB
+veilport connect country GB --by latency
+veilport connect country NL --by load
+veilport connect country CH --by balanced
+veilport connect city "London" --by latency
+veilport connect state "California" --by latency
+veilport connect server "UK#42"
+veilport connect p2p
+veilport connect tor
+veilport connect gateway <GATEWAY_NAME>
+veilport change-server
+veilport connect fastest --exclude-country US --exclude-country AU
+veilport connect fastest --exclude-city London --exclude-server "CH#42"
+veilport connect fastest --require p2p --require port-forwarding
+veilport connect fastest --netshield malware
+veilport select fastest --dry-run --json
 ```
 
 Selection request example:
@@ -930,7 +930,7 @@ Selection request example:
 **Acceptance Criteria**
 
 ```gherkin
-Given the user requests "protonwire connect country GB --by latency"
+Given the user requests "veilport connect country GB --by latency"
 When multiple UK servers are available
 Then the app measures or retrieves latency for candidate UK servers
 And selects the lowest-latency eligible server
@@ -938,7 +938,7 @@ And records the selection reason in the connection state
 ```
 
 ```gherkin
-Given the user requests "protonwire connect fastest --exclude-country US --exclude-country DE"
+Given the user requests "veilport connect fastest --exclude-country US --exclude-country DE"
 When the lowest Proton-score server is in the United States
 Then that server is excluded
 And the next eligible server by Proton score is selected
@@ -947,13 +947,13 @@ And the next eligible server by Proton score is selected
 ```gherkin
 Given the user requests the official Fastest target
 When eligible servers have Proton catalog scores
-Then ProtonWire orders them by Proton score after hard filters
-And performs no latency probe unless the user explicitly requests a ProtonWire ranking policy
+Then Veilport orders them by Proton score after hard filters
+And performs no latency probe unless the user explicitly requests a Veilport ranking policy
 ```
 
 ```gherkin
 Given no server supports both P2P and port forwarding
-When the user runs "protonwire connect fastest --require p2p --require port-forwarding"
+When the user runs "veilport connect fastest --require p2p --require port-forwarding"
 Then the app must not connect
 And the CLI must return a constraints-not-satisfied error
 ```
@@ -984,12 +984,12 @@ And the CLI must return a constraints-not-satisfied error
 Example commands:
 
 ```bash
-protonwire connect secure-core
-protonwire connect secure-core --exit-country GB
-protonwire connect secure-core --entry-country CH --exit-country GB
-protonwire connect secure-core --by latency
-protonwire connect secure-core --exclude-entry-country US
-protonwire connect secure-core --exclude-exit-country AU
+veilport connect secure-core
+veilport connect secure-core --exit-country GB
+veilport connect secure-core --entry-country CH --exit-country GB
+veilport connect secure-core --by latency
+veilport connect secure-core --exclude-entry-country US
+veilport connect secure-core --exclude-exit-country AU
 ```
 
 Example JSON status:
@@ -1015,7 +1015,7 @@ Example JSON status:
 ```gherkin
 Given the user requests Secure Core with GB as exit country
 When eligible Secure Core routes exist
-Then ProtonWire selects the eligible Secure Core route using the requested policy, or Proton score by default
+Then Veilport selects the eligible Secure Core route using the requested policy, or Proton score by default
 And status output shows both entry and exit servers
 ```
 
@@ -1023,7 +1023,7 @@ And status output shows both entry and exit servers
 Given Secure Core is requested
 And no eligible route satisfies the requested constraints
 When the user runs the connect command
-Then ProtonWire must not fall back to non-Secure-Core servers
+Then Veilport must not fall back to non-Secure-Core servers
 And must return a no-eligible-secure-core-route error
 ```
 
@@ -1036,8 +1036,8 @@ The normative built-in catalog is `docs/connection-groups.yaml`. The core repres
 ```text
 ConnectionGroup
   id: GroupId
-  origin: proton | protonwire
-  definition_source: proton-api | official-client-compat | protonwire
+  origin: proton | veilport
+  definition_source: proton-api | official-client-compat | veilport
   display label plus stable localization keys when localized
   target selector
   ranking policy and permitted request-time ranking overrides
@@ -1047,11 +1047,11 @@ ConnectionGroup
   source revision or taxonomy revision
 ```
 
-**FR-23I:** `protonwire-core` must own one connection-group registry generated and validated from `docs/connection-groups.yaml`. The CLI, TUI, GUI, profile editor, auto-connect settings, and frontend API must consume that registry through shared schemas and must not maintain hard-coded client-specific preset lists.
+**FR-23I:** `veilport-core` must own one connection-group registry generated and validated from `docs/connection-groups.yaml`. The CLI, TUI, GUI, profile editor, auto-connect settings, and frontend API must consume that registry through shared schemas and must not maintain hard-coded client-specific preset lists.
 
-**FR-23J:** Built-in IDs must be stable and namespaced. `proton:*` identifies behavior reproduced from an official Proton selector or preset; `protonwire:*` identifies an added ProtonWire group. Display labels may be localized or renamed without changing IDs.
+**FR-23J:** Built-in IDs must be stable and namespaced. `proton:*` identifies behavior reproduced from an official Proton selector or preset; `veilport:*` identifies an added Veilport group. Display labels may be localized or renamed without changing IDs.
 
-**FR-23K:** When a public Muon/Proton API response exposes a canonical group ID, server subset, selector, entitlement, or override, core must preserve and apply it rather than reconstructing a different definition locally. When no public runtime definition exists, ProtonWire may use a compatibility definition verified against a pinned official-client source revision. An incompatible or unrepresentable upstream definition must be marked `blocked-upstream`; it must not be silently approximated.
+**FR-23K:** When a public Muon/Proton API response exposes a canonical group ID, server subset, selector, entitlement, or override, core must preserve and apply it rather than reconstructing a different definition locally. When no public runtime definition exists, Veilport may use a compatibility definition verified against a pinned official-client source revision. An incompatible or unrepresentable upstream definition must be marked `blocked-upstream`; it must not be silently approximated.
 
 **FR-23L:** The v1 catalog must expose these Proton-compatible groups:
 
@@ -1070,22 +1070,22 @@ The last five presets reproduce the official Android initial-profile definitions
 
 **FR-23M:** Official group definitions are read-only. Users may pin, unpin, connect, inspect, or copy an official group into an editable profile, but may not edit or delete the `proton:*` definition. A copied profile must record `derived_from_group`, snapshot the visible selector and overrides, and stop inheriting future group changes unless the user explicitly chooses a live group reference.
 
-**FR-23N:** ProtonWire must additionally expose these built-in regional groups:
+**FR-23N:** Veilport must additionally expose these built-in regional groups:
 
 | Stable ID | Display label | Geographic membership |
 |---|---|---|
-| `protonwire:fastest-africa` | Fastest Africa | UN M49 Africa (`002`) |
-| `protonwire:fastest-asia` | Fastest Asia | UN M49 Asia (`142`) |
-| `protonwire:fastest-europe` | Fastest Europe | UN M49 Europe (`150`) |
-| `protonwire:fastest-north-america` | Fastest North America | Northern America (`021`), Central America (`013`), and Caribbean (`029`) |
-| `protonwire:fastest-south-america` | Fastest South America | UN M49 South America (`005`) |
-| `protonwire:fastest-oceania` | Fastest Oceania | UN M49 Oceania (`009`) |
+| `veilport:fastest-africa` | Fastest Africa | UN M49 Africa (`002`) |
+| `veilport:fastest-asia` | Fastest Asia | UN M49 Asia (`142`) |
+| `veilport:fastest-europe` | Fastest Europe | UN M49 Europe (`150`) |
+| `veilport:fastest-north-america` | Fastest North America | Northern America (`021`), Central America (`013`), and Caribbean (`029`) |
+| `veilport:fastest-south-america` | Fastest South America | UN M49 South America (`005`) |
+| `veilport:fastest-oceania` | Fastest Oceania | UN M49 Oceania (`009`) |
 
 **FR-23O:** Regional membership must come from a vendored, checksummed UN M49 snapshot normalized to ISO 3166-1 alpha-2 country codes. Its source date and checksum must be recorded. Each supported country must resolve deterministically to one primary continental group; changes require a reviewed data update and generated mapping tests. Runtime locale, translated country names, server coordinates, and ad hoc client lists must not determine membership.
 
-**FR-23P:** Group resolution must apply hard filters in this order: authoritative server subset/catalog visibility, account entitlement, online state, target geography/type, physical-country exclusion, explicit user exclusions, required features, and protocol compatibility. Core then applies the catalog's declared ranking policy. Pinned `proton:*` Fastest presets use Proton score and reject request-time ranking overrides that would change their official semantics. ProtonWire regional groups use Proton score by default and may declare `load`, `latency`, or `balanced` as explicit, status-visible request overrides. No group may expose or derive an estimated throughput/speed value.
+**FR-23P:** Group resolution must apply hard filters in this order: authoritative server subset/catalog visibility, account entitlement, online state, target geography/type, physical-country exclusion, explicit user exclusions, required features, and protocol compatibility. Core then applies the catalog's declared ranking policy. Pinned `proton:*` Fastest presets use Proton score and reject request-time ranking overrides that would change their official semantics. Veilport regional groups use Proton score by default and may declare `load`, `latency`, or `balanced` as explicit, status-visible request overrides. No group may expose or derive an estimated throughput/speed value.
 
-**FR-23Q:** “My country” means the user's physical country before the VPN, not the VPN exit country, account country, UI locale, or current tunnel address. Resolution uses, in order, an explicit per-request country, an explicitly configured `connection_groups.physical_country`, or the latest Proton user-location country obtained through Muon while disconnected. ProtonWire must never silently use third-party IP geolocation or infer a country from locale/timezone. If no physical country is known, a country-excluding group must return `physical-country-required` with instructions for setting it; it must not connect without the exclusion.
+**FR-23Q:** “My country” means the user's physical country before the VPN, not the VPN exit country, account country, UI locale, or current tunnel address. Resolution uses, in order, an explicit per-request country, an explicitly configured `connection_groups.physical_country`, or the latest Proton user-location country obtained through Muon while disconnected. Veilport must never silently use third-party IP geolocation or infer a country from locale/timezone. If no physical country is known, a country-excluding group must return `physical-country-required` with instructions for setting it; it must not connect without the exclusion.
 
 **FR-23R:** Built-in catalog listing and local regional membership must make no network request. A Muon user-location request may occur single-flight only when a user explicitly resolves a country-dependent group and no usable country is cached; it must be cached, carry provenance and observation time, and create no periodic polling loop. Repeated location requests must have a persisted minimum three-hour interval and honor longer Muon `Retry-After`, rate-limit, and block suppression; users can avoid a wait by supplying the country explicitly, not by forcing another request. Any API-supplied group metadata must be co-fetched or cached under the daemon-wide server-catalog scheduler and its three-hour automatic minimum rather than creating a separate client or group refresh timer.
 
@@ -1100,15 +1100,15 @@ The last five presets reproduce the official Android initial-profile definitions
 Example commands:
 
 ```bash
-protonwire group list
-protonwire group list --origin proton
-protonwire group show proton:anti-censorship
-protonwire connect group proton:anti-censorship
-protonwire connect group proton:fastest-excluding-my-country --physical-country GB
-protonwire connect group protonwire:fastest-asia
-protonwire connect group protonwire:fastest-europe --by latency
-protonwire group pin protonwire:fastest-europe
-protonwire group copy-to-profile proton:anti-censorship my-anti-censorship
+veilport group list
+veilport group list --origin proton
+veilport group show proton:anti-censorship
+veilport connect group proton:anti-censorship
+veilport connect group proton:fastest-excluding-my-country --physical-country GB
+veilport connect group veilport:fastest-asia
+veilport connect group veilport:fastest-europe --by latency
+veilport group pin veilport:fastest-europe
+veilport group copy-to-profile proton:anti-censorship my-anti-censorship
 ```
 
 **Acceptance Criteria**
@@ -1124,7 +1124,7 @@ And status identifies the official group and the physical-country exclusion
 
 ```gherkin
 Given eligible servers exist in Asia and Europe
-When the user connects to "protonwire:fastest-asia"
+When the user connects to "veilport:fastest-asia"
 Then every candidate belongs to the vendored UN M49 Asia mapping
 And core selects the lowest Proton-score eligible server without producing an estimated speed or an implicit probe sweep
 ```
@@ -1133,7 +1133,7 @@ And core selects the lowest Proton-score eligible server without producing an es
 Given no physical country is configured or cached
 When the Proton user-location request is unavailable
 And the user connects to "proton:fastest-excluding-my-country"
-Then ProtonWire does not connect
+Then Veilport does not connect
 And returns a physical-country-required error through CLI, TUI, and GUI
 ```
 
@@ -1148,11 +1148,11 @@ And listing causes no Proton API request
 
 **FR-24:** The daemon must create a Linux TUN interface and pass its owned file descriptor to ProTUN. ProTUN must perform all WireGuard packet processing and protocol transport.
 
-**FR-25:** Default interface name must be `protonwire0`.
+**FR-25:** Default interface name must be `veilport0`.
 
 **FR-26:** The interface name must be configurable.
 
-**FR-27:** The daemon must provide ProTUN with prioritized peer IDs, entry IPs, WireGuard public keys, UDP/TCP/TLS port candidates, exit labels, connectivity state, LocalAgent settings, and the configured SNI strategy. ProTUN `v2.2.1` does not negotiate Linux TUN addresses through its public API: ProtonWire must configure the client/gateway/DNS addresses required by the pinned ProTUN/`pvpnclient` integration contract (initially `10.2.0.2/32` → `10.2.0.1` and, when enabled, `2a07:b944::2:2/128` → `2a07:b944::2:1`), detect route/address conflicts before commit, and update this contract only with an upstream versioned test. LocalAgent-probed MTU may be applied after connection; it is not an address source.
+**FR-27:** The daemon must provide ProTUN with prioritized peer IDs, entry IPs, WireGuard public keys, UDP/TCP/TLS port candidates, exit labels, connectivity state, LocalAgent settings, and the configured SNI strategy. ProTUN `v2.2.1` does not negotiate Linux TUN addresses through its public API: Veilport must configure the client/gateway/DNS addresses required by the pinned ProTUN/`pvpnclient` integration contract (initially `10.2.0.2/32` → `10.2.0.1` and, when enabled, `2a07:b944::2:2/128` → `2a07:b944::2:1`), detect route/address conflicts before commit, and update this contract only with an upstream versioned test. LocalAgent-probed MTU may be applied after connection; it is not an address source.
 
 **FR-28:** The daemon must support reconnecting with a new endpoint.
 
@@ -1160,7 +1160,7 @@ And listing causes no Proton API request
 
 **FR-30:** The daemon must expose RX/TX counters.
 
-**FR-31:** The daemon must cleanly remove stale TUN interfaces and tagged policy state on startup if they were created by ProtonWire.
+**FR-31:** The daemon must cleanly remove stale TUN interfaces and tagged policy state on startup if they were created by Veilport.
 
 **FR-32:** The daemon must not delete or modify TUN interfaces, routes, DNS state, firewall tables, or manager configuration it did not create unless explicitly configured.
 
@@ -1178,34 +1178,34 @@ And listing causes no Proton API request
 
 ```gherkin
 Given the daemon has valid Muon session and server metadata
-When the user runs "protonwire connect server UK#42"
-Then the daemon creates protonwire0 and passes its TUN file descriptor to ProTUN
+When the user runs "veilport connect server UK#42"
+Then the daemon creates veilport0 and passes its TUN file descriptor to ProTUN
 And ProTUN chooses an eligible peer/protocol/port from the supplied candidates
 And LocalAgent confirms the connection and server-applied settings
 ```
 
 ### 7.4A Protocol Selection and Smart Protocol {#74a-protocol-selection-and-smart-protocol}
 
-**FR-32E:** ProtonWire must expose `smart`, `wireguard-udp`, `wireguard-tcp`, and `stealth` modes, all implemented by ProTUN.
+**FR-32E:** Veilport must expose `smart`, `wireguard-udp`, `wireguard-tcp`, and `stealth` modes, all implemented by ProTUN.
 
-**FR-32F:** Smart Protocol is the default. ProtonWire supplies eligible candidate peers and ports; ProTUN performs transport fallback and returns the actual chosen protocol and port.
+**FR-32F:** Smart Protocol is the default. Veilport supplies eligible candidate peers and ports; ProTUN performs transport fallback and returns the actual chosen protocol and port.
 
 **FR-32G:** A manually selected protocol must constrain candidates to that transport. A manual request must never silently change protocol unless the caller separately enables fallback.
 
 **FR-32H:** Protocol capability reporting must derive from the pinned ProTUN build and current server candidates, not hard-coded UI labels.
 
-**FR-32I:** OpenVPN and IKEv2 must be reported as `legacy-excluded`, not as temporarily unavailable ProtonWire features.
+**FR-32I:** OpenVPN and IKEv2 must be reported as `legacy-excluded`, not as temporarily unavailable Veilport features.
 
-**FR-32J:** ProtonWire must request ProTUN/LocalAgent circumvention routing when censorship policy requires it and expose whether the server applied or refused the setting. Muon alternative routing and LocalAgent circumvention routing are distinct layers and both must be supported.
+**FR-32J:** Veilport must request ProTUN/LocalAgent circumvention routing when censorship policy requires it and expose whether the server applied or refused the setting. Muon alternative routing and LocalAgent circumvention routing are distinct layers and both must be supported.
 
 Example commands:
 
 ```bash
-protonwire protocols list
-protonwire connect fastest --protocol smart
-protonwire connect fastest --protocol wireguard-udp
-protonwire connect fastest --protocol wireguard-tcp
-protonwire connect fastest --protocol stealth
+veilport protocols list
+veilport connect fastest --protocol smart
+veilport connect fastest --protocol wireguard-udp
+veilport connect fastest --protocol wireguard-tcp
+veilport connect fastest --protocol stealth
 ```
 
 Protocol status example:
@@ -1229,7 +1229,7 @@ Protocol status example:
 
 ```gherkin
 Given UDP is blocked but TCP and TLS candidates are reachable
-When the user runs "protonwire connect fastest --protocol smart"
+When the user runs "veilport connect fastest --protocol smart"
 Then ProTUN falls back without a traffic leak
 And status reports the actual protocol and port selected
 ```
@@ -1237,7 +1237,7 @@ And status reports the actual protocol and port selected
 ```gherkin
 Given the user requests "--protocol stealth"
 When no selected peer has an eligible TLS/Stealth port
-Then ProtonWire does not connect with another protocol
+Then Veilport does not connect with another protocol
 And returns a machine-readable protocol-unavailable error
 ```
 
@@ -1250,12 +1250,12 @@ And returns a machine-readable protocol-unavailable error
 Recommended tables:
 
 ```text
-51820  protonwire-main
-51821  protonwire-bypass
-51822  protonwire-lan
+51820  veilport-main
+51821  veilport-bypass
+51822  veilport-lan
 ```
 
-These are preferred IDs, not unconditional constants. Startup must inspect `/etc/iproute2/rt_tables` and active rules/routes, reuse only a table already proven to be ProtonWire-owned, or allocate conflict-free IDs and persist the mapping. ProtonWire must never flush a table merely because its numeric ID matches a preferred value.
+These are preferred IDs, not unconditional constants. Startup must inspect `/etc/iproute2/rt_tables` and active rules/routes, reuse only a table already proven to be Veilport-owned, or allocate conflict-free IDs and persist the mapping. Veilport must never flush a table merely because its numeric ID matches a preferred value.
 
 **FR-35:** Full-tunnel mode must route `0.0.0.0/0` and `::/0` through the ProTUN-backed TUN interface unless split tunneling says otherwise.
 
@@ -1265,7 +1265,7 @@ These are preferred IDs, not unconditional constants. Startup must inspect `/etc
 
 **FR-38:** Route changes must be transactional where possible.
 
-**FR-39:** Disconnect must remove ProtonWire-owned routes and rules and leave concurrently changed unowned state intact. It must not restore a stale whole-table snapshot over changes made by another network manager while connected.
+**FR-39:** Disconnect must remove Veilport-owned routes and rules and leave concurrently changed unowned state intact. It must not restore a stale whole-table snapshot over changes made by another network manager while connected.
 
 **FR-40:** The daemon must detect route drift and repair it while connected.
 
@@ -1274,7 +1274,7 @@ These are preferred IDs, not unconditional constants. Startup must inspect `/etc
 ```gherkin
 Given the VPN is connected in full-tunnel mode
 When the user runs "ip route get 1.1.1.1"
-Then the selected route must use the ProtonWire routing table
+Then the selected route must use the Veilport routing table
 And the packet path must go through the ProTUN-backed TUN interface
 ```
 
@@ -1284,7 +1284,7 @@ And the packet path must go through the ProTUN-backed TUN interface
 
 **FR-42:** The app must support custom DNS servers.
 
-**FR-43:** The app must support DNS modes: `proton`, `custom`, `system`, and `none`. `none` means ProtonWire does not select or mutate a resolver; it does not mean DNS is automatically safe.
+**FR-43:** The app must support DNS modes: `proton`, `custom`, `system`, and `none`. `none` means Veilport does not select or mutate a resolver; it does not mean DNS is automatically safe.
 
 **FR-44:** Under strict DNS leak protection, `system` is valid only when every active system resolver is proven to route through the VPN or is an explicitly permitted LAN resolver. `none` is valid only when the caller declares externally managed resolver endpoints that pass the same route/firewall proof. Otherwise validation fails; a generic override must not silently weaken leak protection.
 
@@ -1300,15 +1300,15 @@ And the packet path must go through the ProTUN-backed TUN interface
 
 **FR-49A:** Custom DNS and NetShield are mutually exclusive because NetShield requires Proton's filtering DNS. Enabling one must reject or explicitly disable the other; imported profiles must never resolve this conflict silently.
 
-**FR-49B:** DNS firewall policy must cover UDP/TCP 53 and any DNS transport ProtonWire itself configures. ProtonWire cannot claim to intercept application-owned DoH/DoT that it cannot identify; split-domain documentation and status must preserve that limitation.
+**FR-49B:** DNS firewall policy must cover UDP/TCP 53 and any DNS transport Veilport itself configures. Veilport cannot claim to intercept application-owned DoH/DoT that it cannot identify; split-domain documentation and status must preserve that limitation.
 
 Example commands:
 
 ```bash
-protonwire config set dns.mode proton
-protonwire config set dns.mode custom
-protonwire config set dns.servers 9.9.9.9,149.112.112.112
-protonwire config set dns.policy through-vpn
+veilport config set dns.mode proton
+veilport config set dns.mode custom
+veilport config set dns.servers 9.9.9.9,149.112.112.112
+veilport config set dns.policy through-vpn
 ```
 
 **Acceptance Criteria**
@@ -1337,10 +1337,10 @@ Then DNS queries to 9.9.9.9 must route through the ProTUN-backed tunnel
 Example commands:
 
 ```bash
-protonwire connect fastest --netshield malware
-protonwire connect fastest --netshield ads-trackers-malware
-protonwire config set netshield ads-trackers-malware
-protonwire config set netshield off
+veilport connect fastest --netshield malware
+veilport connect fastest --netshield ads-trackers-malware
+veilport config set netshield ads-trackers-malware
+veilport config set netshield off
 ```
 
 **Acceptance Criteria**
@@ -1360,7 +1360,7 @@ And status output must show "netshield: malware"
 
 **FR-58:** `permanent` mode must block non-VPN traffic even when the VPN is disconnected.
 
-**FR-59:** Kill switch must use an atomically replaced, dedicated `inet protonwire` nftables table by default. Rule generation and validation must not interpolate a shell command. Handles/comments and a persisted generation ID establish ownership; no unowned table or chain may be flushed.
+**FR-59:** Kill switch must use an atomically replaced, dedicated `inet veilport` nftables table by default. Rule generation and validation must not interpolate a shell command. Handles/comments and a persisted generation ID establish ownership; no unowned table or chain may be flushed.
 
 **FR-60:** iptables fallback may be provided only where nftables is unavailable.
 
@@ -1379,11 +1379,11 @@ And status output must show "netshield: malware"
 Example commands:
 
 ```bash
-protonwire config set kill-switch on
-protonwire config set kill-switch permanent
-protonwire config set kill-switch off
-protonwire killswitch enable
-protonwire killswitch disable
+veilport config set kill-switch on
+veilport config set kill-switch permanent
+veilport config set kill-switch off
+veilport killswitch enable
+veilport killswitch disable
 ```
 
 **Acceptance Criteria**
@@ -1419,23 +1419,23 @@ Then non-VPN internet traffic must remain blocked until the daemon restores poli
 
 **FR-72:** The daemon must attempt to attach already-running processes to split-tunnel policy when requested.
 
-**FR-73:** If an already-running process cannot be safely attached, ProtonWire must report that process as partially applied or failed rather than claiming success. Moving a task to a cgroup affects only packets from sockets that policy can classify after the move; existing connected sockets and conntrack entries may keep their old path. ProtonWire must report this limitation and recommend restarting the application; it must not disruptively purge unrelated conntrack state by default.
+**FR-73:** If an already-running process cannot be safely attached, Veilport must report that process as partially applied or failed rather than claiming success. Moving a task to a cgroup affects only packets from sockets that policy can classify after the move; existing connected sockets and conntrack entries may keep their old path. Veilport must report this limitation and recommend restarting the application; it must not disruptively purge unrelated conntrack state by default.
 
 **FR-74:** The CLI must provide launch commands:
 
 ```bash
-protonwire run --vpn firefox
-protonwire run --bypass qbittorrent
+veilport run --vpn firefox
+veilport run --bypass qbittorrent
 ```
 
 **FR-75:** The CLI must provide attach commands:
 
 ```bash
-protonwire split attach --pid 12345 --vpn
-protonwire split attach --pid 12345 --bypass
-protonwire split attach --process-name firefox --vpn
-protonwire split attach --process-name qbittorrent --bypass
-protonwire split attach-existing --profile torrent
+veilport split attach --pid 12345 --vpn
+veilport split attach --pid 12345 --bypass
+veilport split attach --process-name firefox --vpn
+veilport split attach --process-name qbittorrent --bypass
+veilport split attach-existing --profile torrent
 ```
 
 **FR-76:** The daemon must support named split-tunnel profiles.
@@ -1459,16 +1459,16 @@ protonwire split attach-existing --profile torrent
 Example commands:
 
 ```bash
-protonwire config set split-tunnel.mode exclude
-protonwire split add app /usr/bin/firefox --bypass
-protonwire split add cidr 192.168.1.0/24 --bypass
-protonwire split add uid 1001 --vpn
-protonwire split add domain example.com --bypass
-protonwire split add domain "*.example.org" --vpn
-protonwire split add port tcp/443 --vpn
-protonwire split attach --pid 12345 --bypass
-protonwire run --bypass /usr/bin/qbittorrent
-protonwire run --vpn /usr/bin/firefox
+veilport config set split-tunnel.mode exclude
+veilport split add app /usr/bin/firefox --bypass
+veilport split add cidr 192.168.1.0/24 --bypass
+veilport split add uid 1001 --vpn
+veilport split add domain example.com --bypass
+veilport split add domain "*.example.org" --vpn
+veilport split add port tcp/443 --vpn
+veilport split attach --pid 12345 --bypass
+veilport run --bypass /usr/bin/qbittorrent
+veilport run --vpn /usr/bin/firefox
 ```
 
 Domain rule example:
@@ -1491,7 +1491,7 @@ split_tunnel:
 ```gherkin
 Given split tunneling is set to exclude mode
 And /usr/bin/qbittorrent is configured to bypass VPN
-When the user launches "protonwire run --bypass /usr/bin/qbittorrent"
+When the user launches "veilport run --bypass /usr/bin/qbittorrent"
 Then qBittorrent traffic must route outside the ProTUN-backed tunnel
 And all other default internet traffic must route through the tunnel
 ```
@@ -1500,7 +1500,7 @@ And all other default internet traffic must route through the tunnel
 Given split tunneling is set to include mode
 And /usr/bin/firefox is configured for VPN
 When Firefox is already running
-And the user runs "protonwire split attach --process-name firefox --vpn"
+And the user runs "veilport split attach --process-name firefox --vpn"
 Then the daemon attempts to attach matching Firefox processes to the VPN routing policy
 And reports success, partial success, or failure per process
 ```
@@ -1515,7 +1515,7 @@ And refreshes the IP set according to DNS TTL
 ```gherkin
 Given an application uses DNS over HTTPS internally
 When domain-based split tunneling is configured for that application's destination domain
-Then ProtonWire must document that the domain may not be observable
+Then Veilport must document that the domain may not be observable
 And must not claim guaranteed domain-based routing for that application
 ```
 
@@ -1546,10 +1546,10 @@ And must not claim guaranteed domain-based routing for that application
 Example commands:
 
 ```bash
-protonwire connect fastest --port-forwarding
-protonwire config set port-forwarding on
-protonwire port show
-protonwire port watch
+veilport connect fastest --port-forwarding
+veilport config set port-forwarding on
+veilport port show
+veilport port watch
 ```
 
 Status example:
@@ -1572,7 +1572,7 @@ Status example:
 Given port forwarding is enabled
 When the user connects to a P2P-capable server that supports NAT-PMP
 Then the daemon requests a NAT-PMP mapping
-And "protonwire port show" returns the active forwarded port
+And "veilport port show" returns the active forwarded port
 ```
 
 ```gherkin
@@ -1597,9 +1597,9 @@ And explain that port forwarding and Moderate NAT are mutually exclusive
 Example commands:
 
 ```bash
-protonwire config set nat strict
-protonwire config set nat moderate
-protonwire connect fastest --nat moderate
+veilport config set nat strict
+veilport config set nat moderate
+veilport connect fastest --nat moderate
 ```
 
 **Acceptance Criteria**
@@ -1624,9 +1624,9 @@ And status output must show "nat: moderate"
 Example commands:
 
 ```bash
-protonwire config set vpn-accelerator on
-protonwire config set vpn-accelerator off
-protonwire connect fastest --vpn-accelerator off
+veilport config set vpn-accelerator on
+veilport config set vpn-accelerator off
+veilport connect fastest --vpn-accelerator off
 ```
 
 **Acceptance Criteria**
@@ -1658,16 +1658,16 @@ fe80::/10
 
 **FR-108:** LAN access must be enforced consistently with kill switch.
 
-**FR-108A:** When LAN access and `lan-name-resolution` are enabled, ProtonWire must permit only the link-local multicast and explicitly configured local-resolver traffic needed to resolve LAN device names. It must support `.local` mDNS on Linux, keep ordinary DNS on the selected protected DNS path, and never send local-only names to Proton DNS. The setting defaults to `off`, is ineffective while LAN access is blocked, and status must report the active local-name resolution mechanism.
+**FR-108A:** When LAN access and `lan-name-resolution` are enabled, Veilport must permit only the link-local multicast and explicitly configured local-resolver traffic needed to resolve LAN device names. It must support `.local` mDNS on Linux, keep ordinary DNS on the selected protected DNS path, and never send local-only names to Proton DNS. The setting defaults to `off`, is ineffective while LAN access is blocked, and status must report the active local-name resolution mechanism.
 
 Example commands:
 
 ```bash
-protonwire config set lan-access on
-protonwire config set lan-access off
-protonwire config set lan-name-resolution on
-protonwire lan add 192.168.50.0/24
-protonwire lan remove 192.168.50.0/24
+veilport config set lan-access on
+veilport config set lan-access off
+veilport config set lan-name-resolution on
+veilport lan add 192.168.50.0/24
+veilport lan remove 192.168.50.0/24
 ```
 
 **Acceptance Criteria**
@@ -1767,7 +1767,7 @@ And kill switch policy remains enforced during reconnection
 
 **FR-116A:** Profiles must support create, edit, duplicate, delete, import, export, pin, unpin, and atomic connect operations.
 
-**FR-116B:** ProtonWire must maintain bounded recent connections and allow a recent entry or profile to become the default connection.
+**FR-116B:** Veilport must maintain bounded recent connections and allow a recent entry or profile to become the default connection.
 
 **FR-116C:** A Connect and Go action may open one validated `https` URL, optionally requesting private/incognito browser mode, or launch one explicitly configured executable only after connection reaches the server-confirmed connected state. The action must run as the requesting user through an unprivileged frontend, never as root, and must require confirmation when imported from a profile.
 
@@ -1795,22 +1795,22 @@ profiles:
 Example commands:
 
 ```bash
-protonwire profile create torrent-nl
-protonwire profile edit torrent-nl
-protonwire profile duplicate torrent-nl torrent-backup
-protonwire profile pin torrent-nl
-protonwire profile default torrent-nl
-protonwire connect profile torrent-nl
-protonwire profile export torrent-nl > torrent-nl.yaml
-protonwire profile import torrent-nl.yaml
-protonwire profile create travel --from-group protonwire:fastest-europe
+veilport profile create torrent-nl
+veilport profile edit torrent-nl
+veilport profile duplicate torrent-nl torrent-backup
+veilport profile pin torrent-nl
+veilport profile default torrent-nl
+veilport connect profile torrent-nl
+veilport profile export torrent-nl > torrent-nl.yaml
+veilport profile import torrent-nl.yaml
+veilport profile create travel --from-group veilport:fastest-europe
 ```
 
 **Acceptance Criteria**
 
 ```gherkin
 Given a profile named "torrent-nl" exists
-When the user runs "protonwire connect profile torrent-nl"
+When the user runs "veilport connect profile torrent-nl"
 Then all profile settings must be applied atomically
 ```
 
@@ -1840,9 +1840,9 @@ Then all profile settings must be applied atomically
 
 **FR-127A:** The core, daemon, shared client SDK, CLI, TUI, GUI, tests, packaging, schemas, and release automation must live in one repository and one Cargo workspace with one committed root `Cargo.lock`.
 
-**FR-127B:** v1 must ship three first-party unprivileged clients: the `protonwire` CLI, the Ratatui-based `protonwire-tui`, and the Tauri-based `protonwire-gui`.
+**FR-127B:** v1 must ship three first-party unprivileged clients: the `veilport` CLI, the Ratatui-based `veilport-tui`, and the Tauri-based `veilport-gui`.
 
-**FR-127C:** `protonwire-core` must be the sole application-behavior implementation. All three clients must perform operations through `protonwire-client`; they must not link ProTUN, Muon, `protonwire-core`, `protonwire-net`, or `protonwire-store`.
+**FR-127C:** `veilport-core` must be the sole application-behavior implementation. All three clients must perform operations through `veilport-client`; they must not link ProTUN, Muon, `veilport-core`, `veilport-net`, or `veilport-store`.
 
 **FR-127D:** The shared client SDK must provide typed commands, queries, prompts, errors, view models, event subscriptions, protocol negotiation, reconnect, missed-event detection, and atomic full-state resynchronization.
 
@@ -1850,7 +1850,7 @@ Then all profile settings must be applied atomically
 
 **FR-127F:** The TUI must use Ratatui, support keyboard-only operation, resize safely, render connection and server updates without blocking its event loop, provide searchable server/profile views, and restore the terminal after normal exit, error, panic, or handled termination signal.
 
-**FR-127G:** The GUI must use Tauri with bundled local presentation assets. Its Rust shell may expose only narrow typed commands backed by `protonwire-client`; remote code, arbitrary shell execution, unrestricted file access, and direct arbitrary network access from the webview are forbidden.
+**FR-127G:** The GUI must use Tauri with bundled local presentation assets. Its Rust shell may expose only narrow typed commands backed by `veilport-client`; remote code, arbitrary shell execution, unrestricted file access, and direct arbitrary network access from the webview are forbidden.
 
 **FR-127H:** Credentials and challenge responses may exist in client memory only long enough to complete the requested flow. The Tauri webview must never persist them in browser storage, caches, analytics, crash reports, URLs, or logs. TUI and CLI input must disable terminal echo for secret values.
 
@@ -1862,18 +1862,18 @@ Then all profile settings must be applied atomically
 
 **FR-128:** The daemon must detect and explain network conflicts involving another default-route VPN/TUN, route ownership, DNS ownership, nftables priority, outer-socket reachability, and network-manager drift. Detection must not disable third-party security software or mutate unowned state.
 
-**FR-129:** Connection-quality feedback is `blocked-upstream` until an authorized public endpoint, schema, client identifier, and Muon request path are verified. When unblocked, submission is opt-in per event, shows the exact payload before sending, and never includes traffic, DNS, credentials, or full IP addresses. ProtonWire must not invent or reverse-engineer a private endpoint to satisfy parity.
+**FR-129:** Connection-quality feedback is `blocked-upstream` until an authorized public endpoint, schema, client identifier, and Muon request path are verified. When unblocked, submission is opt-in per event, shows the exact payload before sending, and never includes traffic, DNS, credentials, or full IP addresses. Veilport must not invent or reverse-engineer a private endpoint to satisfy parity.
 
 Example commands:
 
 ```bash
-protonwire status
-protonwire status --json
-protonwire events
-protonwire logs --since 10m
-protonwire debug bundle
-protonwire debug capture start --max-size 64MiB --output capture.pcap
-protonwire debug capture stop
+veilport status
+veilport status --json
+veilport events
+veilport logs --since 10m
+veilport debug bundle
+veilport debug capture start --max-size 64MiB --output capture.pcap
+veilport debug capture stop
 ```
 
 Example JSON status:
@@ -1893,7 +1893,7 @@ Example JSON status:
   },
   "tunnel": {
     "engine": "protun",
-    "interface": "protonwire0",
+    "interface": "veilport0",
     "protocol": "wireguard-tcp",
     "port": 443,
     "latest_handshake_seconds_ago": 12,
@@ -1920,7 +1920,7 @@ Example JSON status:
 
 ```gherkin
 Given the VPN is connected
-When the user runs "protonwire status --json"
+When the user runs "veilport status --json"
 Then the output must be valid JSON
 And include connection state, selected server, ProTUN state, requested and applied features, network integration, and restrictions
 ```
@@ -1939,7 +1939,7 @@ And include connection state, selected server, ProTUN state, requested and appli
 
 **NFR-4:** Server selection using cached metadata must complete within 500 ms for 20,000 servers.
 
-**NFR-5:** Latency probing must support bounded parallelism, per-endpoint and global rate limits, cancellation, and a cache. It is on-demand for an explicit ProtonWire policy only; there is no scheduled catalog-wide probe loop.
+**NFR-5:** Latency probing must support bounded parallelism, per-endpoint and global rate limits, cancellation, and a cache. It is on-demand for an explicit Veilport policy only; there is no scheduled catalog-wide probe loop.
 
 **NFR-6:** The daemon’s idle RSS should target under 50 MB.
 
@@ -1973,7 +1973,7 @@ And include connection state, selected server, ProTUN state, requested and appli
 
 ### 8.3 Reliability {#83-reliability}
 
-**NFR-17:** Daemon must recover from crash by reconciling only cryptographically or structurally tagged ProtonWire-owned state; it must never infer ownership from a common interface name, table number, or nftables priority alone.
+**NFR-17:** Daemon must recover from crash by reconciling only cryptographically or structurally tagged Veilport-owned state; it must never infer ownership from a common interface name, table number, or nftables priority alone.
 
 **NFR-18:** Permanent kill switch must survive daemon crash and restart.
 
@@ -1995,7 +1995,7 @@ And include connection state, selected server, ProTUN state, requested and appli
 
 **NFR-25A:** Must work without systemd-networkd.
 
-**NFR-25B:** Must interoperate with NetworkManager and systemd-networkd when either owns the physical uplink, without allowing either to own or recreate ProtonWire's TUN interface.
+**NFR-25B:** Must interoperate with NetworkManager and systemd-networkd when either owns the physical uplink, without allowing either to own or recreate Veilport's TUN interface.
 
 **NFR-26:** Must support NixOS through a flake module.
 
@@ -2017,7 +2017,7 @@ And include connection state, selected server, ProTUN state, requested and appli
 
 **NFR-34:** Release builds must be reproducible from publicly obtainable source packages and registries. Builds must fail with a clear diagnostic when the pinned Proton registry is unavailable; vendoring, checksums, and an offline source archive are required before stable release.
 
-**NFR-35:** Every shipped Rust dependency must have a declared SPDX-compatible license or a reviewed upstream license file. ProtonWire is licensed GPL-3.0-or-later and every linked dependency must be compatible. **RESOLVED 2026-10-08:** protun v3.0.1's source bundles a GPLv3 `LICENSE` file, and the Proton-registry train (muon 3.x, pvpnclient 4.x) is cleared with it by owner decision — their archives still publish no license manifest field or bundled text (verified 2026-10-29; evidence and scope in docs/LICENSE-CLEARANCE.md). **Extended 2026-12-05** by owner decision to the protun v4.0.1 train (byte-identical GPLv3 `LICENSE`; pvpnclient 6.0.0 and the two new licenseless crates `proton-vpn-captive-portal-prober` and `proton-vpn-socks-proxy`), so `license-scan` keeps all 19 names on the unlicensed drift baseline. The distribution blocker (OQ-2) is cleared; the pre-release SBOM and per-crate license scan (NFR-37) remain.
+**NFR-35:** Every shipped Rust dependency must have a declared SPDX-compatible license or a reviewed upstream license file. Veilport is licensed GPL-3.0-or-later and every linked dependency must be compatible. **RESOLVED 2026-10-08:** protun v3.0.1's source bundles a GPLv3 `LICENSE` file, and the Proton-registry train (muon 3.x, pvpnclient 4.x) is cleared with it by owner decision — their archives still publish no license manifest field or bundled text (verified 2026-10-29; evidence and scope in docs/LICENSE-CLEARANCE.md). **Extended 2026-12-05** by owner decision to the protun v4.0.1 train (byte-identical GPLv3 `LICENSE`; pvpnclient 6.0.0 and the two new licenseless crates `proton-vpn-captive-portal-prober` and `proton-vpn-socks-proxy`), so `license-scan` keeps all 19 names on the unlicensed drift baseline. The distribution blocker (OQ-2) is cleared; the pre-release SBOM and per-crate license scan (NFR-37) remain.
 
 **NFR-36:** The ProTUN/Muon adapters must have contract tests against the pinned version and an upgrade test against the candidate next version. Beta API changes must not propagate into the frontend API or configuration schema.
 
@@ -2035,7 +2035,7 @@ And include connection state, selected server, ProTUN state, requested and appli
 
 **NFR-41A:** Confirmed manual interval overrides are excluded from the automatic request budget but must be separately counted and exposed in diagnostics so repeated user-driven refreshes remain visible.
 
-**NFR-42:** The workspace compiler floor is at least Rust 1.85 because ProTUN and Muon use edition 2024. Their manifests do not declare `rust-version`, so ProtonWire must establish and continuously test its actual MSRV rather than infer an unsupported upstream guarantee.
+**NFR-42:** The workspace compiler floor is at least Rust 1.85 because ProTUN and Muon use edition 2024. Their manifests do not declare `rust-version`, so Veilport must establish and continuously test its actual MSRV rather than infer an unsupported upstream guarantee.
 
 ---
 
@@ -2044,47 +2044,47 @@ And include connection state, selected server, ProTUN state, requested and appli
 ### 9.1 Top-Level Commands {#91-top-level-commands}
 
 ```bash
-protonwire login
-protonwire logout
-protonwire account
-protonwire credentials
-protonwire protocols
-protonwire integration
-protonwire connect <target>
-protonwire change-server
-protonwire disconnect
-protonwire reconnect
-protonwire status
-protonwire servers
-protonwire servers refresh
-protonwire group
-protonwire select <target>
-protonwire config
-protonwire profile
-protonwire split
-protonwire dns
-protonwire port
-protonwire killswitch
-protonwire lan
-protonwire daemon
-protonwire debug
+veilport login
+veilport logout
+veilport account
+veilport credentials
+veilport protocols
+veilport integration
+veilport connect <target>
+veilport change-server
+veilport disconnect
+veilport reconnect
+veilport status
+veilport servers
+veilport servers refresh
+veilport group
+veilport select <target>
+veilport config
+veilport profile
+veilport split
+veilport dns
+veilport port
+veilport killswitch
+veilport lan
+veilport daemon
+veilport debug
 ```
 
 ### 9.2 Connect Syntax {#92-connect-syntax}
 
 ```bash
-protonwire connect fastest
-protonwire connect random
-protonwire connect country <COUNTRY_CODE>
-protonwire connect state <STATE_OR_REGION>
-protonwire connect city <CITY_NAME>
-protonwire connect server <SERVER_NAME>
-protonwire connect p2p
-protonwire connect tor
-protonwire connect gateway <GATEWAY_NAME>
-protonwire connect secure-core
-protonwire connect group <NAMESPACED_GROUP_ID>
-protonwire connect profile <PROFILE_NAME>
+veilport connect fastest
+veilport connect random
+veilport connect country <COUNTRY_CODE>
+veilport connect state <STATE_OR_REGION>
+veilport connect city <CITY_NAME>
+veilport connect server <SERVER_NAME>
+veilport connect p2p
+veilport connect tor
+veilport connect gateway <GATEWAY_NAME>
+veilport connect secure-core
+veilport connect group <NAMESPACED_GROUP_ID>
+veilport connect profile <PROFILE_NAME>
 ```
 
 ### 9.3 Selection Modifiers {#93-selection-modifiers}
@@ -2115,51 +2115,51 @@ protonwire connect profile <PROFILE_NAME>
 --dry-run
 ```
 
-`--by` is valid only for targets whose contract permits a ranking choice. Immutable `proton:*` presets reject it because changing the ranking would no longer reproduce the official definition. ProtonWire regional groups allow the catalog-declared overrides and report the derived policy in status.
+`--by` is valid only for targets whose contract permits a ranking choice. Immutable `proton:*` presets reject it because changing the ranking would no longer reproduce the official definition. Veilport regional groups allow the catalog-declared overrides and report the derived policy in status.
 
 ### 9.4 Protocol Commands {#94-protocol-commands}
 
 ```bash
-protonwire protocols list
-protonwire connect fastest --protocol smart
-protonwire connect fastest --protocol wireguard-udp
-protonwire connect fastest --protocol wireguard-tcp
-protonwire connect fastest --protocol stealth
+veilport protocols list
+veilport connect fastest --protocol smart
+veilport connect fastest --protocol wireguard-udp
+veilport connect fastest --protocol wireguard-tcp
+veilport connect fastest --protocol stealth
 ```
 
 ### 9.5 Secure Core Commands {#95-secure-core-commands}
 
 ```bash
-protonwire connect secure-core
-protonwire connect secure-core --exit-country GB
-protonwire connect secure-core --entry-country CH --exit-country GB
-protonwire connect secure-core --by latency
+veilport connect secure-core
+veilport connect secure-core --exit-country GB
+veilport connect secure-core --entry-country CH --exit-country GB
+veilport connect secure-core --by latency
 ```
 
 ### 9.6 Credential Commands {#96-credential-commands}
 
 ```bash
-protonwire credentials status
-protonwire credentials migrate --to keyring
-protonwire credentials migrate --to tpm2
-protonwire credentials migrate --to encrypted-local
-protonwire credentials import-provisioned-session --to keyring|tpm2|encrypted-local
-protonwire credentials forget-password
+veilport credentials status
+veilport credentials migrate --to keyring
+veilport credentials migrate --to tpm2
+veilport credentials migrate --to encrypted-local
+veilport credentials import-provisioned-session --to keyring|tpm2|encrypted-local
+veilport credentials forget-password
 ```
 
 ### 9.7 Split Tunnel Commands {#97-split-tunnel-commands}
 
 ```bash
-protonwire split attach --pid <PID> --vpn
-protonwire split attach --pid <PID> --bypass
-protonwire split attach --process-name <NAME> --vpn
-protonwire split attach --process-name <NAME> --bypass
-protonwire split attach-existing --profile <PROFILE>
-protonwire split add domain example.com --vpn
-protonwire split add domain "*.example.com" --bypass
-protonwire split remove domain example.com
-protonwire split domains list
-protonwire split domains refresh
+veilport split attach --pid <PID> --vpn
+veilport split attach --pid <PID> --bypass
+veilport split attach --process-name <NAME> --vpn
+veilport split attach --process-name <NAME> --bypass
+veilport split attach-existing --profile <PROFILE>
+veilport split add domain example.com --vpn
+veilport split add domain "*.example.com" --bypass
+veilport split remove domain example.com
+veilport split domains list
+veilport split domains refresh
 ```
 
 ### 9.8 Exit Codes {#98-exit-codes}
@@ -2188,12 +2188,12 @@ protonwire split domains refresh
 
 ### 9.9 Ratatui TUI {#99-ratatui-tui}
 
-`protonwire-tui` must be a first-class Ratatui application, not a terminal wrapper around CLI output. It consumes `protonwire-client` view models and event subscriptions and provides these primary views:
+`veilport-tui` must be a first-class Ratatui application, not a terminal wrapper around CLI output. It consumes `veilport-client` view models and event subscriptions and provides these primary views:
 
 ```text
 Dashboard         Connection state, server, protocol, IPs, statistics, active features
 Locations         Search/filter countries, states, cities, servers, P2P, Tor, Secure Core, Gateway
-Groups            Official and ProtonWire groups, availability, details, pins, copy, connect
+Groups            Official and Veilport groups, availability, details, pins, copy, connect
 Profiles          Create, edit, duplicate, import/export, pin, default, connect, Connect and Go
 Connection        Protocol, NetShield, NAT, forwarding, Accelerator, DNS, LAN, IPv4/IPv6
 Split tunneling   Apps/processes, UID/GID, cgroup, IP/CIDR, domain, port/protocol policies
@@ -2206,13 +2206,13 @@ The TUI must expose discoverable key help, keyboard-only focus traversal, confir
 
 ### 9.10 Tauri GUI {#910-tauri-gui}
 
-`protonwire-gui` must be a Tauri desktop application whose local UI assets render the same views and operations as the TUI. The Tauri Rust shell owns the shared client SDK connection, maps an explicit allowlist of typed GUI commands to SDK calls, and emits sanitized state/events to the webview.
+`veilport-gui` must be a Tauri desktop application whose local UI assets render the same views and operations as the TUI. The Tauri Rust shell owns the shared client SDK connection, maps an explicit allowlist of typed GUI commands to SDK calls, and emits sanitized state/events to the webview.
 
 The v1 GUI must include:
 
 - Dashboard and quick connect/change-server/disconnect controls
 - Searchable locations and full special-server selection
-- Searchable official and ProtonWire connection groups with provenance, availability, pins, copy-to-profile, and connect actions
+- Searchable official and Veilport connection groups with provenance, availability, pins, copy-to-profile, and connect actions
 - Profile creation and management
 - Complete connection, DNS, kill-switch, LAN, split-tunnel, and feature settings
 - Login, supported 2FA/WebAuthn, entitlement, session flows, and visible SSO/human-verification upstream-gate status
@@ -2249,13 +2249,13 @@ And a restarted client must resynchronize to the current state without changing 
 Default config path:
 
 ```text
-/etc/protonwire/config.yaml
+/etc/veilport/config.yaml
 ```
 
 User override path:
 
 ```text
-$XDG_CONFIG_HOME/protonwire/config.yaml
+$XDG_CONFIG_HOME/veilport/config.yaml
 ```
 
 The unprivileged client loads and parses its own user override and submits a bounded typed overlay for its UID. The daemon reparses and validates the typed request rather than trusting client-side validation. User overlays are allowlisted to per-UID profiles, selectors, presentation preferences, and feature requests within administrator-defined ceilings. They cannot change daemon paths, integration mode, credential source/store policy, systemd credential names, metadata request budgets, permanent kill-switch floor, another UID's state, or any other host-global setting. The root daemon must never expand `~`, derive a home directory, or follow a user-controlled config path. System/headless policy comes only from the root-owned system configuration and daemon store.
@@ -2263,13 +2263,13 @@ The unprivileged client loads and parses its own user override and submits a bou
 Runtime state path:
 
 ```text
-/var/lib/protonwire/state.json
+/var/lib/veilport/state.json
 ```
 
 Cache path:
 
 ```text
-/var/cache/protonwire/
+/var/cache/veilport/
 ```
 
 Example configuration:
@@ -2278,12 +2278,12 @@ Example configuration:
 schema_version: 2
 
 daemon:
-  socket_path: /run/protonwire/protonwire.sock
+  socket_path: /run/veilport/veilport.sock
   # Group the socket is chowned to so unprivileged clients can reach it.
-  # Defaults to the packaged `protonwire` group (the package creates it);
+  # Defaults to the packaged `veilport` group (the package creates it);
   # an explicit null opts out of the chown.
-  socket_group: protonwire
-  interface_name: protonwire0
+  socket_group: veilport
+  interface_name: veilport0
   log_level: info
   network_integration: auto  # auto|native|network-manager|networkd
 
@@ -2299,9 +2299,9 @@ account:
   prefer_token_storage: true
   encrypted_local_fallback: false
   systemd_credential_names:
-    session: protonwire-session
-    username: protonwire-username
-    password: protonwire-password
+    session: veilport-session
+    username: veilport-username
+    password: veilport-password
 
 server_selection:
   metadata_cache:
@@ -2459,7 +2459,7 @@ The authenticated Unix UID and active-owner authorization are server-side reques
 ```rust
 pub enum SelectionPolicy {
     OfficialProtonScore,
-    ProtonWireBalanced,
+    VeilportBalanced,
     LowestLoad,
     LowestMeasuredLatency,
     Random,
@@ -2536,7 +2536,7 @@ DaemonUnavailable
 
 ### 12.2 Recovery Rules {#122-recovery-rules}
 
-**ER-1:** If ProTUN setup fails before firewall policy is applied, remove staged ProtonWire-owned routes and conditionally restore only DNS state whose ownership/version still matches.
+**ER-1:** If ProTUN setup fails before firewall policy is applied, remove staged Veilport-owned routes and conditionally restore only DNS state whose ownership/version still matches.
 
 **ER-2:** If ProTUN setup fails after kill switch is applied, keep kill switch enforced and report failure.
 
@@ -2651,7 +2651,7 @@ DaemonUnavailable
 
 **SEC-25:** A tracing filter must drop known secret-bearing upstream events before serialization. Tests inject unique canaries through Muon login/TOTP/fork and ProTUN LocalAgent paths and search every configured sink, debug bundle, journal capture, panic, and error payload. Production diagnostics may not enable dependency `trace` dynamically.
 
-**SEC-26:** Recovery and cleanup operate only on state carrying ProtonWire ownership evidence. Interface name, route-table number, nftables table name, cgroup name, or process name by itself is not sufficient evidence for deletion or mutation.
+**SEC-26:** Recovery and cleanup operate only on state carrying Veilport ownership evidence. Interface name, route-table number, nftables table name, cgroup name, or process name by itself is not sufficient evidence for deletion or mutation.
 
 **SEC-27:** Per-UID configuration overlays are untrusted IPC input. Core must enforce the schema's field-level authority classes and administrator floors after peer-UID authentication; client-side parsing, ownership of a user config file, or membership in the daemon socket group must not authorize system-only changes.
 
@@ -2664,44 +2664,44 @@ DaemonUnavailable
 Required v1 release artifacts:
 
 ```text
-protonwire-cli
-protonwire-tui
-protonwire-gui
-protonwire-daemon
-protonwire-systemd
-protonwire                 # convenience meta-package
+veilport-cli
+veilport-tui
+veilport-gui
+veilport-daemon
+veilport-systemd
+veilport                 # convenience meta-package
 ```
 
 Optional integration packages:
 
 ```text
-protonwire-completions
-protonwire-nix
-protonwire-credential-agent  # optional per-user keyring broker
-protonwire-integration-networkmanager
-protonwire-integration-networkd
+veilport-completions
+veilport-nix
+veilport-credential-agent  # optional per-user keyring broker
+veilport-integration-networkmanager
+veilport-integration-networkd
 ```
 
-The CLI/TUI packages must remain installable without a GUI stack. Installing `protonwire-gui` may pull its Tauri/WebKit desktop runtime, but the daemon, core, CLI, TUI, NixOS module, and headless deployments must not depend on that package or a graphical session.
+The CLI/TUI packages must remain installable without a GUI stack. Installing `veilport-gui` may pull its Tauri/WebKit desktop runtime, but the daemon, core, CLI, TUI, NixOS module, and headless deployments must not depend on that package or a graphical session.
 
 ### 14.2 Systemd Unit {#142-systemd-unit}
 
 ```ini
 [Unit]
-Description=ProtonWire VPN Daemon
+Description=Veilport VPN Daemon
 After=network-online.target
 Wants=network-online.target
-RequiresMountsFor=/var/lib/protonwire /var/cache/protonwire
+RequiresMountsFor=/var/lib/veilport /var/cache/veilport
 
 [Service]
 Type=notify
-ExecStart=/usr/bin/protonwire-daemon
+ExecStart=/usr/bin/veilport-daemon
 Restart=on-failure
 RestartSec=2
-RuntimeDirectory=protonwire
-StateDirectory=protonwire
-CacheDirectory=protonwire
-ConfigurationDirectory=protonwire
+RuntimeDirectory=veilport
+StateDirectory=veilport
+CacheDirectory=veilport
+ConfigurationDirectory=veilport
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=true
@@ -2713,27 +2713,27 @@ ProtectKernelModules=true
 LockPersonality=true
 RestrictSUIDSGID=true
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
-ReadWritePaths=/run/protonwire /var/lib/protonwire /var/cache/protonwire
+ReadWritePaths=/run/veilport /var/lib/veilport /var/cache/veilport
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-This is a baseline, not a claim that every distribution can use an identical sandbox. Cgroup delegation, resolver integration, and optional ICMP probes require explicit reviewed adjustments. ICMP support is an opt-in drop-in adding `CAP_NET_RAW`; it is not in the default unit. The daemon has no writable access to `/etc/protonwire`.
+This is a baseline, not a claim that every distribution can use an identical sandbox. Cgroup delegation, resolver integration, and optional ICMP probes require explicit reviewed adjustments. ICMP support is an opt-in drop-in adding `CAP_NET_RAW`; it is not in the default unit. The daemon has no writable access to `/etc/veilport`.
 
 Permanent kill switch additionally requires an early one-shot unit with no stop action:
 
 ```ini
 [Unit]
-Description=Restore ProtonWire permanent kill switch
+Description=Restore Veilport permanent kill switch
 DefaultDependencies=no
 Before=network-pre.target
-RequiresMountsFor=/var/lib/protonwire
-ConditionPathExists=/var/lib/protonwire/permanent-killswitch.json
+RequiresMountsFor=/var/lib/veilport
+ConditionPathExists=/var/lib/veilport/permanent-killswitch.json
 
 [Service]
 Type=oneshot
-ExecStart=/usr/lib/protonwire/protonwire-firewall restore-permanent
+ExecStart=/usr/lib/veilport/veilport-firewall restore-permanent
 RemainAfterExit=yes
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=true
@@ -2748,26 +2748,26 @@ The helper accepts no caller-supplied rules, validates the root-owned compiled p
 
 ### 14.3 NixOS Flake Module {#143-nixos-flake-module}
 
-ProtonWire must provide NixOS support as a flake module.
+Veilport must provide NixOS support as a flake module.
 
 The flake must expose:
 
 ```nix
 {
   packages.${system}.default = ...;          # daemon + CLI
-  packages.${system}.protonwire = ...;       # all first-party clients
-  packages.${system}.protonwire-cli = ...;
-  packages.${system}.protonwire-tui = ...;
-  packages.${system}.protonwire-gui = ...;
-  packages.${system}.protonwire-daemon = ...;
-  packages.${system}.protonwire-credential-agent = ...;
+  packages.${system}.veilport = ...;       # all first-party clients
+  packages.${system}.veilport-cli = ...;
+  packages.${system}.veilport-tui = ...;
+  packages.${system}.veilport-gui = ...;
+  packages.${system}.veilport-daemon = ...;
+  packages.${system}.veilport-credential-agent = ...;
   apps.${system}.default = ...;              # CLI
-  apps.${system}.protonwire = ...;           # CLI
-  apps.${system}.protonwire-tui = ...;
-  apps.${system}.protonwire-gui = ...;
-  apps.${system}.protonwire-credential-agent = ...;
+  apps.${system}.veilport = ...;           # CLI
+  apps.${system}.veilport-tui = ...;
+  apps.${system}.veilport-gui = ...;
+  apps.${system}.veilport-credential-agent = ...;
   nixosModules.default = ...;
-  nixosModules.protonwire = ...;
+  nixosModules.veilport = ...;
 }
 ```
 
@@ -2777,16 +2777,16 @@ Example `flake.nix` consumer usage:
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    protonwire.url = "github:thorion3006/protonwire";
+    veilport.url = "github:thorion3006/veilport";
   };
 
-  outputs = { self, nixpkgs, protonwire, ... }: {
+  outputs = { self, nixpkgs, veilport, ... }: {
     nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
-        protonwire.nixosModules.protonwire
+        veilport.nixosModules.veilport
         {
-          services.protonwire = {
+          services.veilport = {
             enable = true;
             autoConnect = true;
             defaultProfile = "default";
@@ -2819,19 +2819,19 @@ Declarative provisioning example using sops-nix or agenix-managed files:
 
 ```nix
 {
-  services.protonwire = {
+  services.veilport = {
     enable = true;
 
     login = {
       mode = "declarative";
       credentialSource = "systemd";
       writableSessionStore = "tpm2";
-      sessionCredential = "protonwire-session";
+      sessionCredential = "veilport-session";
       importProvisionedSession = true; # explicit first-import authorization
     };
 
     systemdCredentials = {
-      "protonwire-session" = "/run/secrets/protonwire/session-envelope";
+      "veilport-session" = "/run/secrets/veilport/session-envelope";
     };
 
     autoConnect = true;
@@ -2863,7 +2863,7 @@ Declarative provisioning example using sops-nix or agenix-managed files:
 
 **FR-143D:** Declarative login must be compatible with secret managers such as sops-nix and agenix through root-readable runtime paths. Evaluation must assert that no plaintext secret, password, token, or session envelope is placed in the world-readable Nix store or literal unit options.
 
-**FR-143E:** The flake module must expose options for all major ProtonWire features.
+**FR-143E:** The flake module must expose options for all major Veilport features.
 
 **FR-143F:** The module must support auto-connect at boot.
 
@@ -2874,21 +2874,78 @@ Declarative provisioning example using sops-nix or agenix-managed files:
 **Acceptance Criteria**
 
 ```gherkin
-Given ProtonWire is enabled through the NixOS flake module
+Given Veilport is enabled through the NixOS flake module
 And login.mode is interactive
 When the system is rebuilt
 Then the daemon is installed and enabled
-And the user can complete login using "protonwire login"
+And the user can complete login using "veilport login"
 ```
 
 ```gherkin
-Given ProtonWire is enabled through the NixOS flake module
+Given Veilport is enabled through the NixOS flake module
 And login.mode is declarative
 And systemd credential inputs are configured outside the Nix store
 When the daemon starts
 Then it reads credentials from systemd credentials
 And auto-connects using the configured default profile
 ```
+
+### 14.4 Upgrade from the Pre-Rename Build {#144-upgrade-from-the-pre-rename-build}
+
+The product was called ProtonWire before. A host running that build must
+upgrade in place without losing the login, the kill-switch posture or the
+kill-switch ownership record, and without leaving a stale legacy kill
+switch, route or link behind. The user-facing reference is README
+"Upgrading from ProtonWire".
+
+Start-up order (the daemon, before anything else touches state):
+
+1. Config: `/etc/veilport/config.yaml` is loaded; the legacy
+   `/etc/protonwire/config.yaml` is read through the same strict load only
+   when the new file is absent, and ignored with a warning when both
+   exist. An explicit `--config` is never redirected.
+2. Legacy socket: an old daemon still listening on
+   `/run/protonwire/protonwire.sock` refuses start-up (exit 1); a stale,
+   root-owned legacy socket and its directory are removed. Only the new
+   socket is ever bound.
+3. State and cache: `/var/lib/protonwire` moves to `/var/lib/veilport`
+   once, before any store opens — one `rename(2)`, a copy-then-swap across
+   filesystems, or a resumable merge into an empty pre-mounted target. If
+   both trees hold data the new one wins and the old one is kept with a
+   warning (never merged). An untrusted legacy tree (fs-trust walk) or a
+   failed move refuses start-up with exit 15 and leaves the legacy tree
+   intact (fail closed: never a silent fresh start). The cache moves when
+   the new one is absent, otherwise it is removed; a cache failure never
+   blocks.
+4. Kernel objects and host files, after the kill-switch record loads and
+   before a preserved switch is released or anything connects: the legacy
+   `inet protonwire` table is removed (posture `off`/`on`) or converted in
+   one batch to `inet veilport` at the same generation (posture
+   `permanent`) only when exactly one table carries exactly one
+   `pw-gen-<16 hex>` marker equal to the record; otherwise it is left and
+   logged with the manual command. A link named `protonwire0` is never
+   deleted (the old build's tun died with its descriptor, so a survivor is
+   foreign) and is reported. The legacy resolv.conf temp and early-boot
+   unit are removed only with proof.
+
+Rules:
+
+- Only new names are created. A legacy object is deleted only with
+  ownership proof; a foreign one is never deleted.
+- User-facing identifiers (the config path, `PROTONWIRE_SOCKET`, the
+  legacy default socket path for clients, the default systemd credential
+  names, the default socket group, `protonwire:fastest-*` group ids, the
+  `protonwire` group origin, rt_tables names) are deprecated aliases for
+  one release with a one-line warning; the new spelling wins when both
+  are present. The legacy socket group is used only with positive
+  evidence the host ran the old build (a found legacy state tree, config
+  or socket, or the marker recorded when the state tree was migrated).
+  `PROTONWIRE_DEV_UNSAFE_SOCKET` has no alias.
+- Frozen: the `PWCACHE` magic, every schema version, the policy-rule
+  priority band and the fwmark range, and the inner state file names.
+- Every legacy spelling lives in the `legacy` modules (store, net, client,
+  core groups) and the daemon's `upgrade` module, each marked for removal
+  after the first Veilport release.
 
 ---
 
@@ -2942,7 +2999,7 @@ And auto-connects using the configured default profile
 
 **M-22:** A virtual-clock 24-hour catalog-refresh test produces no more than eight scheduled Proton metadata request windows, regardless of connected client count, daemon reconnects, or network-manager events. Confirmed manual overrides are excluded from that automatic budget and reported separately.
 
-**M-23:** Every built-in official and ProtonWire connection group passes its semantic, entitlement, geographic-membership, no-silent-downgrade, and CLI/TUI/GUI parity tests against one generated catalog revision.
+**M-23:** Every built-in official and Veilport connection group passes its semantic, entitlement, geographic-membership, no-silent-downgrade, and CLI/TUI/GUI parity tests against one generated catalog revision.
 
 ---
 
@@ -2963,8 +3020,8 @@ systemd-networkd, optional integration target
 cgroup v2, required only when app/process split tunneling is enabled
 TPM2 stack, optional
 Secret Service / KWallet / GNOME Keyring, optional
-A UTF-8 terminal, required only for protonwire-tui
-Tauri's supported Linux webview/runtime packages, required only for protonwire-gui
+A UTF-8 terminal, required only for veilport-tui
+Tauri's supported Linux webview/runtime packages, required only for veilport-gui
 ```
 
 Forbidden:
@@ -3012,7 +3069,7 @@ The workspace must configure Proton's public sparse registry:
 index = "sparse+https://rust-registry.proton.me/index/"
 ```
 
-The current resolver target for pinned ProTUN v4.0.1 is Muon `3.0.0` and transitive `pvpnclient` `6.0.0`. ProTUN's `~6.0.0` constraint permits `pvpnclient` `6.0.0`, which requires `proton-boringtun` `^4.9` with feature `disable-queuing` (resolved at `4.9.0`) and `proton-vpn-local-agent` `^0.13` (resolved at `0.13.0`) and brings `proton-vpn-socks-proxy` `0.2.2` and `proton-vpn-captive-portal-prober` `0.1.0`; ProTUN also pins `proton-pfff-module` `=0.8.12` (an upstream FIXME: the last version using ring). Both ProTUN's and pvpnclient's Muon `^3` constraints unify with the direct exact pin (`3.0.0` — still the registry's only 3.x release; Muon 4+ needs a newer ProTUN). The ProTUN tag has no lockfile, so these are ProtonWire resolution decisions, not upstream lockfile guarantees. The license clearance (OQ-2, 2026-10-08; extended to the v4.0.1 train 2026-12-05) resolves the distribution blocker; the pre-release SBOM scan (NFR-37) remains.
+The current resolver target for pinned ProTUN v4.0.1 is Muon `3.0.0` and transitive `pvpnclient` `6.0.0`. ProTUN's `~6.0.0` constraint permits `pvpnclient` `6.0.0`, which requires `proton-boringtun` `^4.9` with feature `disable-queuing` (resolved at `4.9.0`) and `proton-vpn-local-agent` `^0.13` (resolved at `0.13.0`) and brings `proton-vpn-socks-proxy` `0.2.2` and `proton-vpn-captive-portal-prober` `0.1.0`; ProTUN also pins `proton-pfff-module` `=0.8.12` (an upstream FIXME: the last version using ring). Both ProTUN's and pvpnclient's Muon `^3` constraints unify with the direct exact pin (`3.0.0` — still the registry's only 3.x release; Muon 4+ needs a newer ProTUN). The ProTUN tag has no lockfile, so these are Veilport resolution decisions, not upstream lockfile guarantees. The license clearance (OQ-2, 2026-10-08; extended to the v4.0.1 train 2026-12-05) resolves the distribution blocker; the pre-release SBOM scan (NFR-37) remains.
 
 ---
 
@@ -3020,7 +3077,7 @@ The current resolver target for pinned ProTUN v4.0.1 is Muon `3.0.0` and transit
 
 ### 17.1 Unit Tests {#171-unit-tests}
 
-**T-1:** Validate Proton-score ordering for official Fastest, weighted load/latency/stability scoring only for ProtonWire `balanced`, missing-score refusal, and rejection of an unsupported `speed` sort mode or weight in every input schema.
+**T-1:** Validate Proton-score ordering for official Fastest, weighted load/latency/stability scoring only for Veilport `balanced`, missing-score refusal, and rejection of an unsupported `speed` sort mode or weight in every input schema.
 
 **T-2:** Validate country exclusion.
 
@@ -3146,7 +3203,7 @@ Run in Linux network namespaces.
 
 **IT-24:** Resolve every official and regional connection group through core against a Muon-provided catalog subset and entitlement fixture; verify one shared result across CLI, TUI, and GUI, no hidden-server enumeration, no group-specific polling timer, and a single-flight on-demand Proton user-location request only when required with persisted three-hour/request-suppression behavior.
 
-**IT-25:** Verify preferred route-table ID conflicts allocate a different table, and crash cleanup refuses lookalike interfaces/routes/nftables/cgroups without ProtonWire ownership evidence.
+**IT-25:** Verify preferred route-table ID conflicts allocate a different table, and crash cleanup refuses lookalike interfaces/routes/nftables/cgroups without Veilport ownership evidence.
 
 **IT-26:** Verify `resolv.conf` symlink/owner/change races, strict `system`/`none` route proofs, explicit off-tunnel DNS confirmation, and no unowned resolver state overwrite.
 
@@ -3254,7 +3311,7 @@ Run in Linux network namespaces.
 - Fastest Africa, Asia, Europe, North America, South America, and Oceania using vendored UN M49 data
 - Load sorting
 - Latency probing
-- Proton-score official Fastest and separate ProtonWire balanced policy
+- Proton-score official Fastest and separate Veilport balanced policy
 - Exclusion rules
 - Secure Core route selection
 - P2P, Tor, Gateway, state/region, and exact physical-server selection
@@ -3346,7 +3403,7 @@ Run in Linux network namespaces.
 
 **OQ-8:** Which versioned session-envelope import/export format can be safely provisioned through systemd credentials without coupling NixOS configuration to Muon's private serialized representation?
 
-**OQ-9:** Should NetworkManager integration be observation-only, or should ProtonWire also publish transient device/DNS state through NetworkManager for desktop visibility while retaining tunnel ownership?
+**OQ-9:** Should NetworkManager integration be observation-only, or should Veilport also publish transient device/DNS state through NetworkManager for desktop visibility while retaining tunnel ownership?
 
 **OQ-10:** Which systemd-networkd and systemd-resolved versions form the supported D-Bus/netlink compatibility floor?
 
@@ -3354,17 +3411,17 @@ Run in Linux network namespaces.
 
 **OQ-12:** Is official-style profile synchronization server-side or app-local on each platform, and may third-party clients interoperate with it?
 
-**OQ-13:** Will Muon expose canonical Proton connection-group definitions and the Proton user-location response with stable IDs and cache guidance, or must ProtonWire continue maintaining pinned official-client compatibility templates?
+**OQ-13:** Will Muon expose canonical Proton connection-group definitions and the Proton user-location response with stable IDs and cache guidance, or must Veilport continue maintaining pinned official-client compatibility templates?
 
 **OQ-14:** Will Proton remove the TOTP-at-info and selector/cookie-at-trace emissions from Muon/`pvpnclient`, publish a security logging contract, and provide a supported way to suppress sensitive dependency events?
 
-**OQ-15:** Will ProTUN expose a versioned Linux interface-address/DNS contract and declare `rust-version`? Until then ProtonWire must contract-test the values observed in pinned ProTUN/`pvpnclient` source and establish its own MSRV.
+**OQ-15:** Will ProTUN expose a versioned Linux interface-address/DNS contract and declare `rust-version`? Until then Veilport must contract-test the values observed in pinned ProTUN/`pvpnclient` source and establish its own MSRV.
 
 ---
 
 ## 20. Clarifying Notes {#20-clarifying-notes}
 
-**CN-1:** ProTUN is the protocol engine. ProtonWire creates the Linux TUN device and manages host policy but does not implement WireGuard cryptography, WireGuard TCP, Stealth, Smart Protocol, certificates, or LocalAgent behavior.
+**CN-1:** ProTUN is the protocol engine. Veilport creates the Linux TUN device and manages host policy but does not implement WireGuard cryptography, WireGuard TCP, Stealth, Smart Protocol, certificates, or LocalAgent behavior.
 
 **CN-2:** “No hard NetworkManager dependency” means `native` and `networkd` modes install and run without NetworkManager. NetworkManager remains a supported optional uplink adapter.
 
@@ -3374,7 +3431,7 @@ Run in Linux network namespaces.
 
 **CN-5:** “Split tunneling by app” on Linux must use cgroup v2, process tracking, and policy routing. Path-name matching alone is not sufficient.
 
-**CN-6:** A `--by speed` mode is intentionally unsupported because Proton does not expose an authoritative throughput metric. ProtonWire must not present a locally inferred value as Proton server data.
+**CN-6:** A `--by speed` mode is intentionally unsupported because Proton does not expose an authoritative throughput metric. Veilport must not present a locally inferred value as Proton server data.
 
 **CN-7:** Port forwarding requires compatible server selection and NAT-PMP lease management.
 
@@ -3384,9 +3441,9 @@ Run in Linux network namespaces.
 
 **CN-10:** Domain-based split tunneling is required in v1, but must explicitly document limitations involving CDNs, DoH, DoT, hardcoded IPs, and shared hosting.
 
-**CN-11:** Already-running process attachment is best-effort. A cgroup move cannot reliably reroute existing sockets/conntrack flows, so ProtonWire must report exact attachment status and recommend an application restart rather than pretending all traffic moved.
+**CN-11:** Already-running process attachment is best-effort. A cgroup move cannot reliably reroute existing sockets/conntrack flows, so Veilport must report exact attachment status and recommend an application restart rather than pretending all traffic moved.
 
-**CN-12:** Password storage is allowed only through an approved writable store. Plaintext storage is forbidden. systemd credentials are externally provisioned immutable input, not a ProtonWire storage backend.
+**CN-12:** Password storage is allowed only through an approved writable store. Plaintext storage is forbidden. systemd credentials are externally provisioned immutable input, not a Veilport storage backend.
 
 **CN-13:** NixOS support means a flake module, not merely a package.
 
@@ -3398,25 +3455,25 @@ Run in Linux network namespaces.
 
 **CN-17:** ProTUN and Muon are beta/public-registry dependencies. ProTUN's tag has no Cargo lockfile, and Muon/`pvpnclient` source packages lack applicable license declarations. Internal adapters, the root exact lock, checksum/source archives, and release gates are mandatory risk containment.
 
-**CN-18:** NetworkManager and systemd-networkd never own `protonwire0`, ProTUN, split-tunnel policy, or kill-switch policy.
+**CN-18:** NetworkManager and systemd-networkd never own `veilport0`, ProTUN, split-tunnel policy, or kill-switch policy.
 
-**CN-19:** The official Linux client currently treats split tunneling and kill switch as conflicting. ProtonWire's tested coexistence is an intentional added feature, not a parity deviation.
+**CN-19:** The official Linux client currently treats split tunneling and kill switch as conflicting. Veilport's tested coexistence is an intentional added feature, not a parity deviation.
 
-**CN-20:** OpenVPN and IKEv2 are intentionally legacy-excluded. Their presence in an older or platform-specific official client does not block ProtonWire v1.
+**CN-20:** OpenVPN and IKEv2 are intentionally legacy-excluded. Their presence in an older or platform-specific official client does not block Veilport v1.
 
-**CN-21:** “Core handles everything” means `protonwire-core` is the sole application state machine and behavior implementation. The daemon supplies its privilege boundary and infrastructure adapters; clients supply presentation only.
+**CN-21:** “Core handles everything” means `veilport-core` is the sole application state machine and behavior implementation. The daemon supplies its privilege boundary and infrastructure adapters; clients supply presentation only.
 
 **CN-22:** CLI, TUI, and GUI are all v1 deliverables. They may have medium-specific presentation capabilities, but none may omit an applicable VPN capability or create its own behavioral semantics.
 
 **CN-23:** The three-hour refresh floor protects Proton's server-catalog API from unnecessary polling. It does not apply to session/certificate expiry handling, LocalAgent control traffic, connection events, latency probes against selected candidates, or split-tunnel DNS TTLs.
 
-**CN-24:** A manual refresh is a user-confirmed exception to ProtonWire's local three-hour automatic interval, not an override of Proton's rate-limit or block instructions. It never becomes a saved “always force” preference.
+**CN-24:** A manual refresh is a user-confirmed exception to Veilport's local three-hour automatic interval, not an override of Proton's rate-limit or block instructions. It never becomes a saved “always force” preference.
 
 **CN-25:** The `proton:` namespace means the group targets source-pinned official-compatible behavior; it is not itself a `verified` status and does not claim the group is currently delivered by Proton's backend. `definition_source` distinguishes an API-supplied definition from a pinned official-client compatibility template, while the parity manifest records verification state.
 
-**CN-26:** “Fastest” is a selection intent, not an estimated speed measurement. Official Fastest and default regional Fastest use Proton's opaque catalog score after hard filters. ProtonWire's `balanced`, `load`, and measured-`latency` policies are separate, explicit choices and expose no throughput estimate.
+**CN-26:** “Fastest” is a selection intent, not an estimated speed measurement. Official Fastest and default regional Fastest use Proton's opaque catalog score after hard filters. Veilport's `balanced`, `load`, and measured-`latency` policies are separate, explicit choices and expose no throughput estimate.
 
-**CN-27:** Physical-country exclusion is fail-closed. ProtonWire never substitutes the VPN exit country, locale, or a third-party geolocation result when the user's pre-VPN country is unavailable.
+**CN-27:** Physical-country exclusion is fail-closed. Veilport never substitutes the VPN exit country, locale, or a third-party geolocation result when the user's pre-VPN country is unavailable.
 
 **CN-28:** Regional group names use a documented six-continent convenience view over a pinned UN M49 dataset. North America deliberately combines Northern America, Central America, and the Caribbean; South America remains separate.
 
@@ -3428,7 +3485,7 @@ Run in Linux network namespaces.
 
 **CN-32:** The three-hour minimum governs Proton catalog/location API requests. It does not authorize aggressive endpoint probing: local latency probes are separately bounded, cached, on-demand, and never catalog-wide background scans.
 
-**CN-33:** `/etc/protonwire/config.yaml` and NixOS module options are administrator policy. `$XDG_CONFIG_HOME/protonwire/config.yaml` is a per-UID convenience overlay with an allowlisted schema, not a way to replace global networking, refresh, credential, or protection policy.
+**CN-33:** `/etc/veilport/config.yaml` and NixOS module options are administrator policy. `$XDG_CONFIG_HOME/veilport/config.yaml` is a per-UID convenience overlay with an allowlisted schema, not a way to replace global networking, refresh, credential, or protection policy.
 
 ---
 
@@ -3495,17 +3552,17 @@ The project is considered v1 complete when:
 3. Writable credential storage follows per-user keyring agent, TPM2, then explicit encrypted fallback order; systemd credentials are modeled as read-only input. Muon account sessions and ProTUN certificate/private-key/internal-session records are distinct, provisioned sessions cannot replay over newer writable state, durable-write health is visible, and no raw password is persisted by default.
 4. Every production tunnel uses pinned ProTUN and an owned Linux TUN FD; no parallel kernel-WireGuard, `wireguard-go`, Python, or `wg-quick` control path exists.
 5. Smart Protocol, WireGuard UDP, WireGuard TCP, and Stealth connect successfully, obey manual fallback policy, survive network changes, and report the actual peer/protocol/port.
-6. Fastest, Fastest excluding my country, random, every official/ProtonWire connection group, country, state/region, city, exact server, P2P, Tor, Secure Core entry/exit, Gateway, and dedicated-server selection pass entitlement-aware tests; official Fastest uses Proton score and never silently switches to ProtonWire's weighted model.
+6. Fastest, Fastest excluding my country, random, every official/Veilport connection group, country, state/region, city, exact server, P2P, Tor, Secure Core entry/exit, Gateway, and dedicated-server selection pass entitlement-aware tests; official Fastest uses Proton score and never silently switches to Veilport's weighted model.
 7. Free accounts use only backend-authorized fastest/change-server behavior and honor the authoritative cooldown.
 8. Standard, Secure Core, P2P, Tor, Gateway, and connection-group profile targets support create/edit/duplicate/delete/import/export/pin/default/recent operations, and Connect and Go runs only as the confirmed unprivileged user.
 9. NetShield levels and statistics, VPN Accelerator, strict/moderate NAT, port forwarding/lease publication, IPv4/IPv6, server MTU, and restrictions are requested and reconciled against LocalAgent-applied state.
 10. Custom DNS and NetShield, plus port forwarding and Moderate NAT, enforce their incompatibility rules without silent changes.
 11. Standard and permanent kill switches, DNS leak prevention, IPv6 leak prevention, LAN allow/block, auto-connect, and reconnect remain fail-closed through daemon and network-manager restarts.
-12. Split tunneling supports official include/exclude app and IP/CIDR behavior plus ProtonWire process, UID, GID, cgroup, domain, port/protocol, and best-effort running-process attachment while preserving kill-switch guarantees.
+12. Split tunneling supports official include/exclude app and IP/CIDR behavior plus Veilport process, UID, GID, cgroup, domain, port/protocol, and best-effort running-process attachment while preserving kill-switch guarantees.
 13. Human and JSON status plus the shared client API expose connection state, server/route, ProTUN state/statistics, requested/applied features, port forwarding, integration adapter, restrictions, and stable errors.
 14. Network-conflict detection, bounded opt-in FD-based packet capture, redacted debug bundles, and opt-in crash reports pass privacy and permission tests. Connection feedback is unavailable unless its upstream gate is cleared.
 15. The CLI, Ratatui TUI, and Tauri GUI ship from the same monorepo, use only the shared client SDK, pass the generated capability matrix, and expose every applicable core capability without root access, ProTUN/Muon linking, duplicated behavior, or a second network stack.
-16. The full conformance suite passes in `native`, `network-manager`, and `networkd` modes; NetworkManager and systemd-networkd remain optional and never own `protonwire0` or privacy policy.
+16. The full conformance suite passes in `native`, `network-manager`, and `networkd` modes; NetworkManager and systemd-networkd remain optional and never own `veilport0` or privacy policy.
 17. CLI, TUI, GUI, daemon, credential agent, early firewall helper, systemd, Debian, Fedora, Arch, Nix, and NixOS flake artifacts build from the single root lockfile; headless packages do not pull GUI dependencies, and the NixOS module supports interactive login and read-only systemd-credential provisioning without secrets in the Nix store.
 18. `docs/official-parity.yaml` validates and every applicable `required` capability is `verified`; all exceptions are explicitly `blocked-upstream`, `not-applicable`, or `legacy-excluded` with current evidence.
 19. ProTUN, Muon, `pvpnclient`, and every transitive crate pass license/source review, exact checksum pinning, SBOM, vulnerability audit, and reproducible offline-source build. No stable binary is distributed before this gate passes.

@@ -34,7 +34,7 @@ pub enum DnsMode {
     /// proof (FR-44: every active resolver routes through the VPN
     /// or is an explicitly permitted LAN resolver).
     System,
-    /// ProtonWire selects and mutates nothing (NOT "DNS is safe" —
+    /// Veilport selects and mutates nothing (NOT "DNS is safe" —
     /// FR-43's explicit disclaimer; the caller must declare
     /// externally managed endpoints that pass the same proof).
     None,
@@ -204,7 +204,7 @@ pub fn apply_resolv_conf(
 ) -> Result<(), DnsError> {
     let content = render_resolv_conf(servers);
     let path = &evidence.path;
-    let tmp = path.with_extension("protonwire.tmp");
+    let tmp = path.with_extension(RESOLV_TMP_EXTENSION);
     std::fs::write(&tmp, &content)?;
     // Atomic rename over (or over the symlink — rename replaces the
     // LINK, not the target, which is the safe direction: the
@@ -268,9 +268,25 @@ pub fn revert_resolv_conf(evidence: &ResolvConfEvidence) -> Result<(), DnsError>
     Ok(())
 }
 
+/// The first line of every resolv.conf this daemon writes.
+pub const MANAGED_HEADER: &str = "# Managed by Veilport — DO NOT EDIT";
+
+/// The extension of the atomic-replace temp file next to the managed
+/// resolv.conf (`/etc/resolv.conf` → `/etc/resolv.veilport.tmp`).
+pub const RESOLV_TMP_EXTENSION: &str = "veilport.tmp";
+
+/// Whether `content` is a resolv.conf this daemon (or, for one
+/// release, the previous build: [`crate::legacy::LEGACY_RESOLV_HEADER`])
+/// wrote — the header is a HINT, never ownership: restore decides by
+/// the captured inode evidence alone.
+pub fn is_managed_resolv_conf(content: &str) -> bool {
+    let first = content.lines().next().unwrap_or_default();
+    first.starts_with(MANAGED_HEADER) || crate::legacy::has_legacy_resolv_header(content)
+}
+
 /// Render a resolv.conf for the given servers.
 pub fn render_resolv_conf(servers: &[DnsServer]) -> String {
-    let mut content = String::from("# Managed by ProtonWire — DO NOT EDIT\n");
+    let mut content = format!("{MANAGED_HEADER}\n");
     for server in servers {
         content.push_str(&format!("nameserver {}\n", server.address));
     }
@@ -393,7 +409,7 @@ mod tests {
         let content = render_resolv_conf(&servers);
         assert!(content.contains("nameserver 10.2.0.1"));
         assert!(content.contains("nameserver 10.2.0.2"));
-        assert!(content.starts_with("# Managed by ProtonWire"));
+        assert!(content.starts_with("# Managed by Veilport"));
     }
 
     #[test]

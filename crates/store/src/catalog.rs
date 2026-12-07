@@ -44,7 +44,7 @@
 //! ## Cache
 //!
 //! [`CatalogCache`] persists the raw upstream body plus its revision
-//! (`ETag`) under `/var/cache/protonwire` (via
+//! (`ETag`) under `/var/cache/veilport` (via
 //! [`crate::paths::ConfigPaths::cache_dir`]). Loads are strict: the
 //! fs_trust walk rejects symlinked or group/world-writable components
 //! (a poisoned cache would steer routing), the cached body is re-parsed
@@ -845,7 +845,7 @@ pub struct CacheFileKey {
     mtime: (i64, i64),
 }
 
-/// Atomic store for the server catalog under `/var/cache/protonwire`
+/// Atomic store for the server catalog under `/var/cache/veilport`
 /// (typically `servers.json` inside
 /// [`crate::paths::ConfigPaths::cache_dir`]).
 #[derive(Debug, Clone)]
@@ -868,7 +868,7 @@ impl CatalogCache {
     /// missing leaf allowed) runs before any read, then the document and
     /// its body are validated against the live model. A missing cache is
     /// `Ok(None)`. This is the production loader — the daemon runs as
-    /// root over a root-owned `/var/cache/protonwire` tree.
+    /// root over a root-owned `/var/cache/veilport` tree.
     pub fn load_strict(
         &self,
         trust_root: &Path,
@@ -1598,7 +1598,7 @@ mod tests {
         )
     }
 
-    // --- The /var/cache/protonwire cache (FR-10, FR-13B, FR-13E) -----------
+    // --- The /var/cache/veilport cache (FR-10, FR-13B, FR-13E) -----------
 
     fn cache_dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
@@ -1891,13 +1891,13 @@ mod tests {
 
     /// Parses a captured production body (for example the
     /// `servers.json.rejected` a drift left behind) against the live
-    /// model: `PROTONWIRE_CATALOG_SAMPLE=<path> cargo test -p
-    /// protonwire-store -- --ignored captured_production`. Never run by
+    /// model: `VEILPORT_CATALOG_SAMPLE=<path> cargo test -p
+    /// veilport-store -- --ignored captured_production`. Never run by
     /// default: no production body is committed.
     #[test]
-    #[ignore = "needs PROTONWIRE_CATALOG_SAMPLE"]
+    #[ignore = "needs VEILPORT_CATALOG_SAMPLE"]
     fn a_captured_production_body_parses() {
-        let path = std::env::var("PROTONWIRE_CATALOG_SAMPLE").expect("PROTONWIRE_CATALOG_SAMPLE");
+        let path = std::env::var("VEILPORT_CATALOG_SAMPLE").expect("VEILPORT_CATALOG_SAMPLE");
         let body = std::fs::read(path).unwrap();
         let doc = CatalogDocument::from_bytes(&body).unwrap_or_else(|e| panic!("{e}"));
         assert!(!doc.logical_servers.is_empty());

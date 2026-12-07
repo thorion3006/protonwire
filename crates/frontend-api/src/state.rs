@@ -28,7 +28,7 @@ impl std::fmt::Display for VpnState {
     }
 }
 
-/// Host network integration mode (PRD 6.6). ProtonWire always owns the tunnel
+/// Host network integration mode (PRD 6.6). Veilport always owns the tunnel
 /// and privacy policy; the mode only controls uplink observation and DNS
 /// cooperation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

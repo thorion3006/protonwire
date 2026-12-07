@@ -34,11 +34,11 @@ use super::sections::{
 };
 
 /// The production per-UID overlay base: a daemon-owned tree under the
-/// state root (`/var/lib/protonwire`, PRD section 10's runtime-state
+/// state root (`/var/lib/veilport`, PRD section 10's runtime-state
 /// path), each uid owning one document at
 /// `<base>/<uid>/config.yaml` ([`overlay_path`]). Root-owned daemon
 /// store, never a user home — see the module documentation.
-pub const PRODUCTION_OVERLAY_BASE: &str = "/var/lib/protonwire/overlays";
+pub const PRODUCTION_OVERLAY_BASE: &str = "/var/lib/veilport/overlays";
 
 /// Derives the per-UID overlay document path `<base>/<uid>/config.yaml`.
 ///
@@ -639,7 +639,7 @@ mod tests {
     /// formatting itself).
     #[test]
     fn overlay_path_is_derived_from_the_raw_uid_and_traversal_free() {
-        let base = std::path::Path::new("/var/lib/protonwire/overlays");
+        let base = std::path::Path::new("/var/lib/veilport/overlays");
         for uid in [0, 1, 1000, 42, u32::MAX] {
             let path = super::overlay_path(base, uid);
             assert_eq!(

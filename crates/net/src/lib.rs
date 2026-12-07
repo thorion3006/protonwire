@@ -1,13 +1,13 @@
 //! Linux network control and integration adapters (PRD 6.6, Milestone 5).
 //!
-//! ProtonWire owns the TUN interface and all privacy policy in every mode;
+//! Veilport owns the TUN interface and all privacy policy in every mode;
 //! the integration mode only controls uplink observation and DNS
 //! cooperation. Every adapter implements [`NetworkAdapter`] with identical
 //! guarantees:
 //!
 //! * discover default-route interfaces, gateways, DNS domains, connectivity
 //! * notify the daemon of link/address/route/network-switch events
-//! * install and remove only ProtonWire-owned state, idempotently
+//! * install and remove only Veilport-owned state, idempotently
 //! * survive manager restarts without a leak window
 //! * never touch the user's uplink profiles or `.network` files
 //!
@@ -15,7 +15,7 @@
 //! fallback: a hand-rolled `netlink-sys` request loop) lands with Milestone
 //! 5 per `docs/spike-2026-08.md`.
 
-use protonwire_frontend_api::NetworkIntegration;
+use veilport_frontend_api::NetworkIntegration;
 
 /// The uplink/network-manager surface core programs against.
 pub trait NetworkAdapter: Send + Sync {
@@ -93,6 +93,11 @@ pub mod nft_dump;
 /// IT-1 today, this crate's M5 suite next); the runner is
 /// `cargo xtask netns-it`.
 pub mod netns;
+
+/// The upgrade path from the previous (pre-rename) build: every legacy name this crate knows, and the startup
+/// [`legacy::cleanup_legacy`] pass. Remove after the first Veilport
+/// release.
+pub mod legacy;
 
 #[cfg(test)]
 mod tests {

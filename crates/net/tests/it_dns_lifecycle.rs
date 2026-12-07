@@ -7,11 +7,11 @@
 //! (FR-46). The file backend runs against a real /etc/resolv.conf
 //! in the namespace (isolated from the host).
 
-use protonwire_net::dns::{
+use veilport_net::dns::{
     DnsBackend, DnsError, DnsServer, apply_resolv_conf, capture_resolv_conf, detect_backend,
     revert_resolv_conf,
 };
-use protonwire_net::netns;
+use veilport_net::netns;
 
 #[test]
 fn it_dns_lifecycle() {
@@ -56,7 +56,7 @@ fn it_dns_lifecycle() {
         "the applied resolv.conf carries the tunnel's resolver"
     );
     assert!(
-        applied.starts_with("# Managed by ProtonWire"),
+        applied.starts_with("# Managed by Veilport"),
         "the applied file carries our marker"
     );
 

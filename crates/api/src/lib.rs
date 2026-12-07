@@ -2,7 +2,7 @@
 //!
 //! Muon is the *only* production path for SRP login, TOTP/FIDO2 payload
 //! submission, session state, cookies, normal Proton API requests,
-//! alternative routing, and session-fork flows. ProtonWire-owned typed
+//! alternative routing, and session-fork flows. Veilport-owned typed
 //! models may describe endpoints Muon does not model, but they must still
 //! travel through Muon rather than a second Proton HTTP/auth stack.
 //!
@@ -154,10 +154,10 @@ pub struct Fido2Payload {
 impl std::fmt::Debug for Fido2Payload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Fido2Payload")
-            .field("client_data", &protonwire_core::redact::REDACTED)
-            .field("authenticator_data", &protonwire_core::redact::REDACTED)
-            .field("signature", &protonwire_core::redact::REDACTED)
-            .field("credential_id", &protonwire_core::redact::REDACTED)
+            .field("client_data", &veilport_core::redact::REDACTED)
+            .field("authenticator_data", &veilport_core::redact::REDACTED)
+            .field("signature", &veilport_core::redact::REDACTED)
+            .field("credential_id", &veilport_core::redact::REDACTED)
             .finish()
     }
 }

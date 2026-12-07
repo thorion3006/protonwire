@@ -2,28 +2,28 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-14
-- **Decision owners:** ProtonWire maintainers
-- **Related:** `docs/PRD-proton-wire.md`, `docs/official-parity.yaml`, `docs/connection-groups.yaml`
+- **Decision owners:** Veilport maintainers
+- **Related:** `docs/PRD-veilport.md`, `docs/official-parity.yaml`, `docs/connection-groups.yaml`
 
 ## Context
 
-ProtonWire needs a headless automation interface, a rich terminal application, and a desktop application without creating three implementations of authentication, Proton API behavior, tunnel lifecycle, selection, profiles, or network policy. TUN, routing, DNS, nftables, split tunneling, and socket marking also require a privilege boundary that must survive any client exiting or crashing.
+Veilport needs a headless automation interface, a rich terminal application, and a desktop application without creating three implementations of authentication, Proton API behavior, tunnel lifecycle, selection, profiles, or network policy. TUN, routing, DNS, nftables, split tunneling, and socket marking also require a privilege boundary that must survive any client exiting or crashing.
 
 ## Decision
 
-ProtonWire will be developed and released from one monorepo. One `protonwire-core` application service owns all product behavior and authoritative state. A thin privileged `protonwire-daemon` hosts core and its Linux infrastructure adapters.
+Veilport will be developed and released from one monorepo. One `veilport-core` application service owns all product behavior and authoritative state. A thin privileged `veilport-daemon` hosts core and its Linux infrastructure adapters.
 
 Three unprivileged first-party clients ship in v1:
 
-1. `protonwire`: Clap CLI and automation interface.
-2. `protonwire-tui`: Ratatui terminal application.
-3. `protonwire-gui`: Tauri desktop application with bundled local UI assets.
+1. `veilport`: Clap CLI and automation interface.
+2. `veilport-tui`: Ratatui terminal application.
+3. `veilport-gui`: Tauri desktop application with bundled local UI assets.
 
-All three clients use `protonwire-client`, the shared typed SDK for commands, queries, prompts, events, protocol negotiation, reconnect, and full-state resynchronization. The Tauri Rust shell is a narrow bridge from an allowlisted webview command surface to this SDK. An optional `protonwire-credential-agent` is a fourth process but not a client: it is a same-UID, policy-free broker for opaque Secret Service/KWallet records so the root daemon never adopts an arbitrary desktop D-Bus session.
+All three clients use `veilport-client`, the shared typed SDK for commands, queries, prompts, events, protocol negotiation, reconnect, and full-state resynchronization. The Tauri Rust shell is a narrow bridge from an allowlisted webview command surface to this SDK. An optional `veilport-credential-agent` is a fourth process but not a client: it is a same-UID, policy-free broker for opaque Secret Service/KWallet records so the root daemon never adopts an arbitrary desktop D-Bus session.
 
 ```text
 CLI ───────┐
-Ratatui ───┼──> protonwire-client ──> versioned Unix IPC ──> daemon ──> core
+Ratatui ───┼──> veilport-client ──> versioned Unix IPC ──> daemon ──> core
 Tauri ─────┘                                                     │
                                                                 ├── Muon
                                                                 ├── ProTUN
@@ -71,6 +71,6 @@ Tauri ─────┘                                                     │
 - Independent client implementations: rejected because security and feature behavior would drift.
 - Embedding core directly in every client: rejected because privileged state would be duplicated and client failure could affect tunnel ownership.
 - Letting the root daemon join a user's desktop D-Bus session for keyring access: rejected because it crosses user/session boundaries and makes headless behavior ambiguous.
-- Treating `LoadCredential=` as application-managed storage: rejected because systemd credentials are immutable for a service lifetime and are provisioned outside ProtonWire.
+- Treating `LoadCredential=` as application-managed storage: rejected because systemd credentials are immutable for a service lifetime and are provisioned outside Veilport.
 - Making NetworkManager or systemd-networkd the VPN owner: rejected because either would become a hard architectural dependency.
-- Shipping GUI or TUI after v1: rejected because all three are first-class ProtonWire clients.
+- Shipping GUI or TUI after v1: rejected because all three are first-class Veilport clients.

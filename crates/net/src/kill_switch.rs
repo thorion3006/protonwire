@@ -1,12 +1,12 @@
 //! The nftables kill switch (FR-56..65, M5 slice 4): a dedicated,
-//! ATOMICALLY REPLACED `inet protonwire` table whose output base
+//! ATOMICALLY REPLACED `inet veilport` table whose output base
 //! chain defaults to DROP — non-VPN traffic dies in the kernel
 //! (G-7), v4 AND v6 (FR-62: an inet-family default drop needs no
 //! per-family rules to leak-proof both).
 //!
 //! Ownership (FR-59): the table carries a MARKER CHAIN named
-//! `pw-gen-<16-hex>` — the generation of the apply that created it,
-//! persisted by the daemon alongside its table mapping. A `protonwire`
+//! `vp-gen-<16-hex>` — the generation of the apply that created it,
+//! persisted by the daemon alongside its table mapping. A `veilport`
 //! table WITHOUT our marker is a LOOKALIKE: apply refuses, nothing is
 //! flushed, the caller fails closed (FR-65). Rules are built as
 //! netlink data — no shell, no interpolated `nft` command.
@@ -42,13 +42,13 @@ use rustables::{
     list_chains_for_table, list_tables,
 };
 
-/// The kill switch's dedicated table (FR-59: `inet protonwire`).
-pub const TABLE_NAME: &str = "protonwire";
+/// The kill switch's dedicated table (FR-59: `inet veilport`).
+pub const TABLE_NAME: &str = "veilport";
 /// The output base chain: policy DROP is the kill.
-pub const OUTPUT_CHAIN: &str = "pw-output";
+pub const OUTPUT_CHAIN: &str = "vp-output";
 /// The ownership marker chain's name prefix; the suffix is the
 /// 16-hex apply generation.
-pub const MARKER_PREFIX: &str = "pw-gen-";
+pub const MARKER_PREFIX: &str = "vp-gen-";
 
 /// What a connected session needs permitted through the kill switch
 /// (FR-61's exact allowlist — everything else drops).
@@ -101,7 +101,14 @@ impl GenerationId {
     /// Parse a chain name back into a generation — `None` for
     /// anything that is not OUR marker (the ownership check).
     pub fn from_chain_name(name: &str) -> Option<Self> {
-        let hex = name.strip_prefix(MARKER_PREFIX)?;
+        Self::from_chain_name_with_prefix(name, MARKER_PREFIX)
+    }
+
+    /// [`GenerationId::from_chain_name`] against an explicit prefix —
+    /// the legacy-table cleanup ([`crate::legacy`]) parses the previous
+    /// build's marker prefix through this, nothing else does.
+    pub(crate) fn from_chain_name_with_prefix(name: &str, prefix: &str) -> Option<Self> {
+        let hex = name.strip_prefix(prefix)?;
         if hex.len() != 16 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
@@ -112,7 +119,7 @@ impl GenerationId {
 /// What apply should do with the nftables state it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyDecision {
-    /// No `protonwire` table exists — a fresh install.
+    /// No `veilport` table exists — a fresh install.
     FreshApply,
     /// The table's marker matches the PERSISTED prior generation —
     /// an OWNED replace (atomic delete+recreate in one batch).
@@ -152,7 +159,7 @@ pub fn decide_live(
 #[derive(Debug, thiserror::Error)]
 pub enum KillSwitchError {
     #[error(
-        "a `protonwire` nftables table exists without our marker chain — a lookalike; nothing flushed, failing closed (FR-59)"
+        "a `veilport` nftables table exists without our marker chain — a lookalike; nothing flushed, failing closed (FR-59)"
     )]
     Lookalike,
     #[error("netfilter: {0}")]
@@ -183,22 +190,38 @@ impl From<std::io::Error> for KillSwitchError {
     }
 }
 
-/// Tables named `protonwire` (nftables identity is family AND name; rustables keeps the family accessor crate-private, so a same-name other-family table is indistinguishable from here). ZERO = no table; ONE = the candidate; MORE = ambiguity, which the caller treats as a lookalike (refuse — never guess). Ownership is NOT this name match: it is the PERSISTED-PRIOR-verified marker; a same-name wrong-family table carries no marker of ours and refuses on its own.
+/// Tables named `veilport` (nftables identity is family AND name; rustables keeps the family accessor crate-private, so a same-name other-family table is indistinguishable from here). ZERO = no table; ONE = the candidate; MORE = ambiguity, which the caller treats as a lookalike (refuse — never guess). Ownership is NOT this name match: it is the PERSISTED-PRIOR-verified marker; a same-name wrong-family table carries no marker of ours and refuses on its own.
 fn tables_named_us() -> Result<Vec<Table>, KillSwitchError> {
+    tables_named(TABLE_NAME)
+}
+
+/// Every live nftables table called `name` (any family — see
+/// [`tables_named_us`] for why the family cannot be told apart).
+pub(crate) fn tables_named(name: &str) -> Result<Vec<Table>, KillSwitchError> {
     Ok(list_tables()?
         .into_iter()
-        .filter(|table| table.get_name().is_some_and(|name| name == TABLE_NAME))
+        .filter(|table| table.get_name().is_some_and(|found| found == name))
         .collect())
 }
 
-/// The marker generations found in the live `protonwire` table
+/// The marker generations found in the live `veilport` table
 /// (zero or one in practice; a marker-shaped chain set).
 fn marker_generations(table: &Table) -> Result<Vec<GenerationId>, KillSwitchError> {
+    marker_generations_with_prefix(table, MARKER_PREFIX)
+}
+
+/// The marker generations in `table` whose chain names carry
+/// `prefix` — [`MARKER_PREFIX`] for ours, the previous build's prefix
+/// for the legacy cleanup.
+pub(crate) fn marker_generations_with_prefix(
+    table: &Table,
+    prefix: &str,
+) -> Result<Vec<GenerationId>, KillSwitchError> {
     let mut found = Vec::new();
     for chain in list_chains_for_table(table)? {
         if let Some(generation) = chain
             .get_name()
-            .and_then(|name| GenerationId::from_chain_name(name.as_str()))
+            .and_then(|name| GenerationId::from_chain_name_with_prefix(name.as_str(), prefix))
         {
             found.push(generation);
         }
@@ -402,6 +425,29 @@ pub fn apply(
     generation: GenerationId,
     persisted_prior: Option<GenerationId>,
 ) -> Result<(), KillSwitchError> {
+    apply_replacing(
+        tun_ifname,
+        uplink_ifname,
+        policy,
+        generation,
+        persisted_prior,
+        None,
+    )
+}
+
+/// [`apply`], additionally deleting `replaced` (a table the caller
+/// has ALREADY proven ours — the legacy-named switch of the previous
+/// build, [`crate::legacy`]) in the SAME netlink batch that creates
+/// the new table: the host is never without a switch in between, and
+/// a refused or failed batch leaves both tables as they were.
+pub(crate) fn apply_replacing(
+    tun_ifname: &str,
+    uplink_ifname: &str,
+    policy: &KillSwitchPolicy,
+    generation: GenerationId,
+    persisted_prior: Option<GenerationId>,
+    replaced: Option<&Table>,
+) -> Result<(), KillSwitchError> {
     // A ZERO bypass mark is a config error, not a disabled feature
     // (the round-2 P1 + sec-audit F3 + rust-review #2): mark==0
     // matches every UNMARKED packet — the entire non-VPN population
@@ -461,6 +507,9 @@ pub fn apply(
     if let Some(table) = existing {
         batch.add(&table, MsgType::Del);
     }
+    if let Some(replaced) = replaced {
+        batch.add(replaced, MsgType::Del);
+    }
     let table = Table::new(ProtocolFamily::Inet).with_name(TABLE_NAME);
     batch.add(&table, MsgType::Add);
     batch.add(
@@ -498,12 +547,12 @@ pub fn validate(
     let fail = |message: &str| KillSwitchError::Validation(message.to_owned());
     let named = tables_named_us()?;
     if named.len() > 1 {
-        return Err(fail("multiple protonwire tables — ambiguous, refusing"));
+        return Err(fail("multiple veilport tables — ambiguous, refusing"));
     }
     let table = named
         .into_iter()
         .next()
-        .ok_or_else(|| fail("no protonwire table exists"))?;
+        .ok_or_else(|| fail("no veilport table exists"))?;
     let markers = marker_generations(&table)?;
     if markers != vec![generation] {
         return Err(fail(&format!(
@@ -553,7 +602,7 @@ pub fn enforcement_probe(uplink_ifname: &str) -> Result<(), KillSwitchError> {
     // The send's errno is ambiguous on the bound path: the kernel
     // may surface the DROP itself as EPERM. The counter is the
     // truth — read it whether or not the send errored.
-    let _ = probe.send_to(b"pw-enforcement-probe", "192.0.2.1:9");
+    let _ = probe.send_to(b"vp-enforcement-probe", "192.0.2.1:9");
     let after = dropped_packets()?;
     if after > before {
         Ok(())
@@ -564,7 +613,7 @@ pub fn enforcement_probe(uplink_ifname: &str) -> Result<(), KillSwitchError> {
     }
 }
 
-/// The generation of the live `protonwire` table's marker — `None`
+/// The generation of the live `veilport` table's marker — `None`
 /// when no table exists or it carries no single marker (a lookalike
 /// shape). Read-only: callers use it to learn whether a FAILED apply
 /// had already committed their batch (validate()/enforcement_probe()
@@ -610,6 +659,15 @@ pub fn remove(persisted_prior: Option<GenerationId>) -> Result<(), KillSwitchErr
     }
 }
 
+/// Delete one table the caller has ALREADY proven ours (the legacy
+/// cleanup's marker-and-record proof) in a single batch.
+pub(crate) fn delete_table(table: &Table) -> Result<(), KillSwitchError> {
+    let mut batch = Batch::new();
+    batch.add(table, MsgType::Del);
+    batch.send()?;
+    Ok(())
+}
+
 /// Read back the PROBE counter rule's packet count — the
 /// enforcement proof surface. This is NOT the terminal drop's
 /// counter: the probe rule matches only the probe's identity
@@ -621,13 +679,13 @@ pub fn dropped_packets() -> Result<u64, KillSwitchError> {
     let named = tables_named_us()?;
     if named.len() > 1 {
         return Err(KillSwitchError::Validation(
-            "multiple protonwire tables — ambiguous evidence".into(),
+            "multiple veilport tables — ambiguous evidence".into(),
         ));
     }
     let table = named
         .into_iter()
         .next()
-        .ok_or_else(|| KillSwitchError::Validation("no protonwire table".into()))?;
+        .ok_or_else(|| KillSwitchError::Validation("no veilport table".into()))?;
     for chain in list_chains_for_table(&table)? {
         if !chain.get_name().is_some_and(|name| name == OUTPUT_CHAIN) {
             continue;
@@ -668,13 +726,13 @@ pub fn terminal_drop_packets() -> Result<u64, KillSwitchError> {
     let named = tables_named_us()?;
     if named.len() > 1 {
         return Err(KillSwitchError::Validation(
-            "multiple protonwire tables — ambiguous evidence".into(),
+            "multiple veilport tables — ambiguous evidence".into(),
         ));
     }
     let table = named
         .into_iter()
         .next()
-        .ok_or_else(|| KillSwitchError::Validation("no protonwire table".into()))?;
+        .ok_or_else(|| KillSwitchError::Validation("no veilport table".into()))?;
     for chain in list_chains_for_table(&table)? {
         if !chain.get_name().is_some_and(|name| name == OUTPUT_CHAIN) {
             continue;
@@ -726,12 +784,12 @@ mod tests {
 
     #[test]
     fn non_marker_names_are_not_ours() {
-        assert_eq!(GenerationId::from_chain_name("pw-output"), None);
-        assert_eq!(GenerationId::from_chain_name("pw-gen-nothex"), None);
-        assert_eq!(GenerationId::from_chain_name("pw-gen-"), None);
-        assert_eq!(GenerationId::from_chain_name("protonwire"), None);
+        assert_eq!(GenerationId::from_chain_name(OUTPUT_CHAIN), None);
+        assert_eq!(GenerationId::from_chain_name("vp-gen-nothex"), None);
+        assert_eq!(GenerationId::from_chain_name("vp-gen-"), None);
+        assert_eq!(GenerationId::from_chain_name("veilport"), None);
         assert_eq!(
-            GenerationId::from_chain_name("pw-gen-0000000000000001extra"),
+            GenerationId::from_chain_name("vp-gen-0000000000000001extra"),
             None
         );
     }

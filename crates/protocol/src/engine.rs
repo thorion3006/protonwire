@@ -1,6 +1,6 @@
 //! The connection engine (M4 PR-4): composes PR-1's translation,
 //! PR-2's persistent cache, and PR-3's TUN handle + mark seam into a
-//! ProTUN `Connection` behind ProtonWire-owned types (PRD 6.5 rule 8,
+//! ProTUN `Connection` behind Veilport-owned types (PRD 6.5 rule 8,
 //! FR-23E's connection-plane composition).
 //!
 //! One [`ConnectionEngine::connect`] call performs the whole
@@ -140,7 +140,7 @@ pub enum EngineMode {
 /// The engine's static configuration.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-    /// The TUN interface name (FR-25 default `protonwire0`, FR-26
+    /// The TUN interface name (FR-25 default `veilport0`, FR-26
     /// configurable).
     pub if_name: String,
     /// The FR-32B stable bypass mark applied to every outer socket.
@@ -1906,7 +1906,7 @@ mod tests {
     #[test]
     fn compose_mode_localagent_carries_the_request() {
         let mode = EngineMode::LocalAgent {
-            user_agent: "ProtonWire/0.1".to_owned(),
+            user_agent: "Veilport/0.1".to_owned(),
             app_version: "0.1.0".to_owned(),
             muon_env: EngineMuonEnv::Prod,
             settings: EngineAgentSettings {
@@ -1922,7 +1922,7 @@ mod tests {
                 muon_env,
                 .. // v3: certificate_duration (the engine doesn't pin it)
             } => {
-                assert_eq!(user_agent, "ProtonWire/0.1");
+                assert_eq!(user_agent, "Veilport/0.1");
                 assert_eq!(app_version, "0.1.0");
                 assert!(
                     matches!(muon_env, MuonEnv::Prod),
@@ -1954,7 +1954,7 @@ mod tests {
             ..Default::default()
         };
         let mode = EngineMode::LocalAgent {
-            user_agent: "ProtonWire/0.1".to_owned(),
+            user_agent: "Veilport/0.1".to_owned(),
             app_version: "0.1.0".to_owned(),
             muon_env: EngineMuonEnv::Prod,
             settings: configured,
@@ -1976,7 +1976,7 @@ mod tests {
                 ..
             } => {
                 // The engine's identity survives the override…
-                assert_eq!(user_agent, "ProtonWire/0.1");
+                assert_eq!(user_agent, "Veilport/0.1");
                 assert_eq!(app_version, "0.1.0");
                 assert!(matches!(muon_env, MuonEnv::Prod));
                 // …and the request is EXACTLY the override, field for

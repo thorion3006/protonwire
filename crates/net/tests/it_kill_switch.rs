@@ -6,14 +6,14 @@
 //! The full FR-59..65 contract: fresh apply + validate, the counted
 //! drop rule DROPPING a real leak probe (enforcement, not just
 //! ruleset presence), the loopback permit, an atomic re-apply at a
-//! new generation, and the LOOKALIKE refusal — a foreign `protonwire`
+//! new generation, and the LOOKALIKE refusal — a foreign `veilport`
 //! table without our marker is never flushed, apply fails closed.
 
-use protonwire_net::kill_switch::{
+use rustables::{Batch, MsgType, ProtocolFamily, Table};
+use veilport_net::kill_switch::{
     self, ApplyDecision, GenerationId, KillSwitchError, KillSwitchPolicy,
 };
-use protonwire_net::netns;
-use rustables::{Batch, MsgType, ProtocolFamily, Table};
+use veilport_net::netns;
 
 use std::net::UdpSocket;
 
@@ -94,8 +94,8 @@ fn it_kill_switch() {
             .execute()
             .await
             .expect("uplink stand-in address");
-        let mut executor = protonwire_net::route_txn::RtnetlinkExecutor::new(handle.clone());
-        let plan = protonwire_net::route_txn::plan_with(&mut executor, "", None)
+        let mut executor = veilport_net::route_txn::RtnetlinkExecutor::new(handle.clone());
+        let plan = veilport_net::route_txn::plan_with(&mut executor, "", None)
             .await
             .expect("survey");
         // THE CONNECT SEQUENCE'S CONTRACT (the round-1 P1): the kill
@@ -117,14 +117,14 @@ fn it_kill_switch() {
         kill_switch::apply(TUN_STANDIN, UPLINK_STANDIN, &policy, GenerationId(1), None)
             .expect("the switch arms before any routing");
         let desired =
-            protonwire_net::route_drift::desired_ops(&protonwire_net::route_drift::DesiredRoutes {
+            veilport_net::route_drift::desired_ops(&veilport_net::route_drift::DesiredRoutes {
                 plan: plan.clone(),
                 tun_oif,
                 bypass_mark: 0,
-                ipv6: protonwire_net::route_drift::Ipv6Desired::Blocked,
+                ipv6: veilport_net::route_drift::Ipv6Desired::Blocked,
                 kill_switch_armed: true,
             });
-        let mut txn = protonwire_net::route_txn::RouteTransaction::new(plan);
+        let mut txn = veilport_net::route_txn::RouteTransaction::new(plan);
         for op in desired {
             txn = txn.op(op).expect("plan table");
         }
@@ -222,11 +222,11 @@ fn it_kill_switch() {
         "no table, no live generation"
     );
 
-    // 6. THE LOOKALIKE: a foreign `protonwire` table (no marker) —
+    // 6. THE LOOKALIKE: a foreign `veilport` table (no marker) —
     //    apply REFUSES, fails closed, and the foreign table is
     //    intact (never flushed, FR-59).
     let mut foreign = Batch::new();
-    let table = Table::new(ProtocolFamily::Inet).with_name("protonwire");
+    let table = Table::new(ProtocolFamily::Inet).with_name("veilport");
     foreign.add(&table, MsgType::Add);
     foreign.send().expect("the foreign table installs");
     let refusal = kill_switch::apply(TUN_STANDIN, UPLINK_STANDIN, &policy, GenerationId(3), None)
@@ -242,12 +242,13 @@ fn it_kill_switch() {
     let present = rustables::list_tables()
         .expect("dump")
         .iter()
-        .any(|live| live.get_name().is_some_and(|name| name == "protonwire"));
+        .any(|live| live.get_name().is_some_and(|name| name == "veilport"));
     assert!(present, "the lookalike was NOT flushed");
     for chain in rustables::list_chains_for_table(&table).expect("chains") {
         if let Some(name) = chain.get_name() {
             assert!(
-                GenerationId::from_chain_name(name).is_none() && name != "pw-output",
+                GenerationId::from_chain_name(name).is_none()
+                    && name != veilport_net::kill_switch::OUTPUT_CHAIN,
                 "the foreign table carries none of our chains ({name})"
             );
         }
@@ -448,19 +449,19 @@ fn it_kill_switch_behavioral_permits() {
     runtime2.block_on(async {
         let (connection, handle, _) = rtnetlink::new_connection().expect("netlink");
         tokio::spawn(connection);
-        let mut executor = protonwire_net::route_txn::RtnetlinkExecutor::new(handle.clone());
-        let plan = protonwire_net::route_txn::plan_with(&mut executor, "", None)
+        let mut executor = veilport_net::route_txn::RtnetlinkExecutor::new(handle.clone());
+        let plan = veilport_net::route_txn::plan_with(&mut executor, "", None)
             .await
             .expect("plan");
         let desired =
-            protonwire_net::route_drift::desired_ops(&protonwire_net::route_drift::DesiredRoutes {
+            veilport_net::route_drift::desired_ops(&veilport_net::route_drift::DesiredRoutes {
                 plan: plan.clone(),
                 tun_oif,
                 bypass_mark: 0x21,
-                ipv6: protonwire_net::route_drift::Ipv6Desired::Blocked,
+                ipv6: veilport_net::route_drift::Ipv6Desired::Blocked,
                 kill_switch_armed: true,
             });
-        let mut txn = protonwire_net::route_txn::RouteTransaction::new(plan);
+        let mut txn = veilport_net::route_txn::RouteTransaction::new(plan);
         for op in desired {
             txn = txn.op(op).expect("plan table");
         }
