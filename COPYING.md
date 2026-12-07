@@ -26,3 +26,10 @@ so `cargo xtask license-scan` keeps all 19 names on the unlicensed drift
 baseline. The distribution blocker is cleared; the pre-release SBOM
 and per-crate license scan (PRD NFR-37) remain before the first shipped
 release.
+
+**Design and brand attribution:** the design tokens (`crates/design-tokens`)
+use Proton's spacing, radius and type-scale values (`@proton/styles`, ISC)
+and colour values (the Proton client palettes, GPL-3.0); the logo lockups
+contain glyph outlines from Inter (OFL-1.1). The notices are in
+[NOTICE](NOTICE), and every brand and design asset with its origin and
+licence is listed in [docs/brand/ASSETS.md](docs/brand/ASSETS.md).

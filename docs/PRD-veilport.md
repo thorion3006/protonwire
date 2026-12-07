@@ -346,7 +346,9 @@ veilport-gui
 
 veilport-design-tokens
   Presentation-only colours, spacing, radii, and type scale shared by the
-  TUI and GUI. Frontend-only; no core-side crate may depend on it.
+  TUI and GUI, plus the terminal colour helpers (NO_COLOR, colour depth,
+  16/256-colour fallback) that the CLI also uses; the CLI takes only
+  those helpers. Frontend-only; no core-side crate may depend on it.
 
 veilport-client
   Shared unprivileged Rust SDK used by all three clients. Handles IPC,
@@ -421,7 +423,7 @@ veilport/
 │   ├── policy/               # routing, split tunnel, kill switch, LAN policy
 │   ├── port-forwarding/      # NAT-PMP lease manager
 │   ├── store/                # credentials, cache, profiles, persistent state
-│   └── design-tokens/        # presentation tokens shared by TUI and GUI only
+│   └── design-tokens/        # presentation tokens: TUI and GUI; CLI terminal helpers only
 ├── apps/
 │   ├── daemon/               # privileged veilport-daemon host
 │   ├── credential-agent/     # optional unprivileged keyring broker, not a client

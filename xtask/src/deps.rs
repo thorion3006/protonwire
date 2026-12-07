@@ -137,6 +137,16 @@ const UI_PLACEMENT_PREFIXES: &[(&str, &str)] = &[("iced_", "apps/gui/")];
 /// so naming an `iced_*` sub-crate cannot sidestep `FRONTEND_TECH`.
 const FRONTEND_TECH_PREFIXES: &[&str] = &["iced_"];
 
+/// Workspace libraries only the frontend applications may depend on
+/// (PRD §6.1, NFR-39). `FRONTEND_TECH` already bars them from the
+/// core-side crates; this extends the bar to every other member (the
+/// daemon, the credential agent, the SDK, xtask). A member-name rule, not
+/// a `UI_PLACEMENT` entry: the CLI, TUI and GUI all use the tokens, and
+/// `UI_PLACEMENT` allows one directory per crate. The libraries
+/// themselves stay toolkit-free: no frontend technology and no other
+/// `veilport-*` crate.
+const FRONTEND_ONLY_LIBS: &[&str] = &["veilport-design-tokens"];
+
 pub fn run(root: &Path) -> Result<bool> {
     let metadata = cargo_metadata(root)?;
     let adjacency = resolve_adjacency(&metadata)?;
@@ -320,6 +330,31 @@ pub(crate) fn forbidden_edges(member: &str, deps: &[&str]) -> Vec<String> {
             {
                 violations.push(format!(
                     "{member} -> {dep} is forbidden: core-side crates stay frontend-agnostic (NFR-39)"
+                ));
+            }
+        }
+    }
+    // Core-side members were reported above (FRONTEND_TECH lists the
+    // frontend-only libraries), so only the remaining members are checked.
+    if !FRONTEND_APPS.contains(&member) && !CORE_SIDE.contains(&member) {
+        for dep in deps {
+            if FRONTEND_ONLY_LIBS.contains(dep) {
+                violations.push(format!(
+                    "{member} -> {dep} is forbidden: presentation tokens are for the frontends only (NFR-39)"
+                ));
+            }
+        }
+    }
+    if FRONTEND_ONLY_LIBS.contains(&member) {
+        for dep in deps {
+            if FRONTEND_TECH.contains(dep)
+                || FRONTEND_TECH_PREFIXES
+                    .iter()
+                    .any(|prefix| dep.starts_with(prefix))
+                || dep.starts_with("veilport-")
+            {
+                violations.push(format!(
+                    "{member} -> {dep} is forbidden: the design tokens stay toolkit-free plain data (NFR-39)"
                 ));
             }
         }
@@ -865,6 +900,63 @@ mod tests {
         assert!(forbidden_edges("veilport-store", &["zbus"]).is_empty());
         assert!(!forbidden_edges("veilport-store", &["veilport-gui"]).is_empty());
         assert!(forbidden_edges("veilport-core", &["serde", "protun"]).is_empty());
+    }
+
+    /// Slice 3: `veilport-design-tokens` is for the three frontends only;
+    /// the SDK, the daemon, the credential agent, xtask and the core side
+    /// may not take it (PRD §6.1, NFR-39).
+    #[test]
+    fn design_tokens_are_frontend_only() {
+        for app in FRONTEND_APPS {
+            assert!(
+                forbidden_edges(app, &["veilport-client", "veilport-design-tokens"]).is_empty(),
+                "{app} may use the tokens"
+            );
+        }
+        for member in [
+            "veilport-client",
+            "veilport-daemon",
+            "veilport-credential-agent",
+            "xtask",
+            "veilport-core",
+            "veilport-frontend-api",
+        ] {
+            let violations = forbidden_edges(member, &["veilport-design-tokens"]);
+            assert_eq!(violations.len(), 1, "{member}: {violations:?}");
+        }
+        assert_eq!(
+            forbidden_edges("veilport-daemon", &["veilport-design-tokens"]),
+            [
+                "veilport-daemon -> veilport-design-tokens is forbidden: presentation tokens are for the frontends only (NFR-39)"
+            ]
+        );
+        assert!(forbidden_edges("veilport-daemon", &["veilport-core", "serde"]).is_empty());
+    }
+
+    /// Slice 3: the tokens crate holds plain data; toolkit conversions live
+    /// in the app that uses the toolkit.
+    #[test]
+    fn design_tokens_stay_toolkit_free() {
+        for dep in [
+            "iced",
+            "iced_widget",
+            "iocraft",
+            "ratatui",
+            "crossterm",
+            "veilport-client",
+            "veilport-frontend-api",
+            "veilport-core",
+        ] {
+            assert_eq!(
+                forbidden_edges("veilport-design-tokens", &[dep]),
+                [format!(
+                    "veilport-design-tokens -> {dep} is forbidden: the design tokens stay toolkit-free plain data (NFR-39)"
+                )]
+            );
+        }
+        assert!(forbidden_edges("veilport-design-tokens", &[]).is_empty());
+        assert!(!ui_crate_placement("crates/design-tokens/Cargo.toml", &["iced"]).is_empty());
+        assert!(!ui_crate_placement("crates/design-tokens/Cargo.toml", &["iocraft"]).is_empty());
     }
 
     #[test]

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/core",
     "crates/frontend-api",
+    "crates/design-tokens",
     "crates/client",
     "crates/ipc",
     "crates/api",
@@ -25,6 +26,7 @@ members = [
 default-members = [
     "crates/core",
     "crates/frontend-api",
+    "crates/design-tokens",
     "crates/client",
     "crates/ipc",
     "crates/api",
@@ -146,6 +148,7 @@ sha2 = "0.11"
 # --- Workspace crates -----------------------------------------------------
 veilport-core = { path = "crates/core", version = "0.1.0" }
 veilport-frontend-api = { path = "crates/frontend-api", version = "0.1.0" }
+veilport-design-tokens = { path = "crates/design-tokens", version = "0.1.0" }
 veilport-client = { path = "crates/client", version = "0.1.0" }
 veilport-ipc = { path = "crates/ipc", version = "0.1.0" }
 veilport-api = { path = "crates/api", version = "0.1.0" }

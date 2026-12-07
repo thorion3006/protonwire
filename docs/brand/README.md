@@ -46,7 +46,9 @@ The app's interface uses Proton-like tokens: purple `#6D4AFF`/`#8A6EFF`, green `
 
 ## What we may and may not use
 
-**Allowed, with attribution recorded in `NOTICE`:**
+Every asset, with its origin and licence, is listed in [ASSETS.md](ASSETS.md). The UI tokens live in `crates/design-tokens`.
+
+**Allowed, with attribution recorded in [`NOTICE`](../../NOTICE):**
 - Proton's colour values. `@proton/colors` and the client palettes are GPL-3.0.
 - Proton's spacing, radius and type scales. `@proton/styles` is ISC.
 - Generic UI icons from `@proton/icons`, which are GPL-3.0.

@@ -1,0 +1,17 @@
+[package]
+name = "veilport-design-tokens"
+description = "Veilport's design tokens (colours, spacing, radii, type ramp) and terminal colour mapping, shared by the frontends only (PRD 6.1, NFR-39)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# Deliberately no dependencies, normal or dev: the tokens are plain data and
+# pure functions. Toolkit conversions (iced) live in the app that uses the
+# toolkit; `cargo xtask dep-graph` rejects frontend technology and any
+# `veilport-*` crate here.
+[dependencies]
