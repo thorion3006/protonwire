@@ -116,51 +116,98 @@ impl ReaderProbe for FdProbe<'_> {
     }
 }
 
-/// The message of the error [`StopAwareWriter`] returns when a stop
-/// interrupts a blocked write.
+/// The message of the error [`GuardedWriter`] returns when a stop ends a
+/// write that could not proceed.
 const STOPPED_WHILE_WRITING: &str = "the watch was stopped while writing";
 
-/// A writer whose interrupted write gives up once a stop is requested.
+/// The message of the error [`GuardedWriter`] returns when `--timeout`
+/// passes while a write could not proceed.
+const DEADLINE_WHILE_WRITING: &str = "the watch timeout passed while writing";
+
+/// The most one `write(2)` hands the kernel once the descriptor polls
+/// writable. A pipe that polls writable has at least a page (4 KiB) free
+/// and a terminal is far below its buffer size, so a write this small
+/// returns without blocking, and the stop flag and the deadline are seen
+/// again before the next one.
+const WRITE_CHUNK: usize = 512;
+
+/// The stream's writer: it never sits in a write that can block for long.
 ///
-/// The signal handlers are installed without `SA_RESTART`, so a write
-/// blocked on a full pipe (a stopped or slow reader) returns `EINTR` when
-/// SIGINT or SIGTERM arrives. `write_all` and buffered flushes retry
-/// `Interrupted`, which would block again with the stop ignored; this
-/// writer turns an interrupted write into an error of another kind while
-/// the stop flag is set. `inner` must not retry `Interrupted` itself, so
-/// the real watch writes to an unbuffered duplicate of fd 1, not through
-/// `io::stdout()`'s own buffer.
-pub(crate) struct StopAwareWriter<'a, W> {
-    inner: W,
+/// A reader that keeps stdout open but stops reading (a stopped `less`,
+/// a stalled consumer) fills the pipe, and a plain write then blocks
+/// until it drains, past SIGINT, SIGTERM and `--timeout`. This writer
+/// first waits for the descriptor to poll writable, in slices of at most
+/// [`SLICE`], checking the stop flag and the deadline between slices,
+/// then writes at most [`WRITE_CHUNK`] bytes. A stop or a passed deadline
+/// fails the write with [`STOPPED_WHILE_WRITING`] or
+/// [`DEADLINE_WHILE_WRITING`]; an `EINTR` is retried after the same
+/// checks. A reader that closed shows as `POLLERR`, so the write that
+/// follows fails with `EPIPE` as before. The fd stays in blocking mode:
+/// `O_NONBLOCK` would change the open file description stdout shares
+/// with the parent shell.
+pub(crate) struct GuardedWriter<'a> {
+    file: File,
     stop: &'a AtomicBool,
+    deadline: Option<Instant>,
 }
 
-impl<'a, W: Write> StopAwareWriter<'a, W> {
-    pub(crate) fn new(inner: W, stop: &'a AtomicBool) -> Self {
-        Self { inner, stop }
+impl<'a> GuardedWriter<'a> {
+    pub(crate) fn new(file: File, stop: &'a AtomicBool, deadline: Option<Instant>) -> Self {
+        Self {
+            file,
+            stop,
+            deadline,
+        }
     }
 
-    fn retry<T>(&mut self, mut call: impl FnMut(&mut W) -> io::Result<T>) -> io::Result<T> {
+    /// Fails once a stop is requested or the deadline has passed.
+    fn check(&self) -> io::Result<()> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::other(STOPPED_WHILE_WRITING));
+        }
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(io::Error::other(DEADLINE_WHILE_WRITING));
+        }
+        Ok(())
+    }
+
+    /// Waits until the descriptor polls writable (or reports an error or
+    /// hang-up, which the write that follows surfaces).
+    fn wait_writable(&self) -> io::Result<()> {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+        let slice = PollTimeout::try_from(SLICE).unwrap_or(PollTimeout::MAX);
         loop {
-            match call(&mut self.inner) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                    if self.stop.load(Ordering::Relaxed) {
-                        return Err(io::Error::other(STOPPED_WHILE_WRITING));
-                    }
-                }
-                other => return other,
+            self.check()?;
+            let mut fds = [PollFd::new(self.file.as_fd(), PollFlags::POLLOUT)];
+            match poll(&mut fds, slice) {
+                Ok(0) | Err(nix::errno::Errno::EINTR) => {}
+                Ok(_) => return Ok(()),
+                Err(errno) => return Err(io::Error::from(errno)),
             }
         }
     }
 }
 
-impl<W: Write> Write for StopAwareWriter<'_, W> {
+impl Write for GuardedWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.retry(|inner| inner.write(buf))
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            self.wait_writable()?;
+            let chunk = &buf[..buf.len().min(WRITE_CHUNK)];
+            match self.file.write(chunk) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.retry(Write::flush)
+        Ok(())
     }
 }
 
@@ -193,9 +240,9 @@ extern "C" fn record_stop(_signal: nix::libc::c_int) {
 /// The workspace denies `unsafe_code`; this is the CLI's one audited
 /// unsafe block, the same pattern as the TUI's: it is sound because the
 /// installed handler only writes a static atomic (see [`record_stop`]).
-/// No `SA_RESTART`: the loop must see the flag, its waits are bounded by
-/// [`SLICE`] either way, and a write blocked on a full pipe must return
-/// `EINTR` so [`StopAwareWriter`] can give up. `SA_RESETHAND`: the first
+/// No `SA_RESTART`: the loop must see the flag, and its waits (including
+/// [`GuardedWriter`]'s poll for a writable stdout) are bounded by
+/// [`SLICE`] either way. `SA_RESETHAND`: the first
 /// signal asks for the clean stop, and a second one of the same kind has
 /// its default effect again, so a repeated Ctrl-C still ends a watch that
 /// cannot stop by itself.
@@ -233,9 +280,9 @@ pub(crate) fn run(socket: Option<&Path>, timeout: Option<u64>, ctx: &Ctx) -> Res
         ClientSurface::Cli,
         veilport_client::security_checks_from_env(),
     );
-    // Items go to an unbuffered duplicate of fd 1, so an interrupted
-    // write reaches the StopAwareWriter instead of being retried inside
-    // std's stdout buffer; the BufWriter keeps an item in few writes, and
+    // Items go to a duplicate of fd 1 through the GuardedWriter, so no
+    // write blocks past a stop or the deadline (std's stdout buffer would
+    // write blocking); the BufWriter keeps an item in few writes, and
     // every item is flushed.
     let stdout = io::stdout();
     let raw = stdout
@@ -243,7 +290,7 @@ pub(crate) fn run(socket: Option<&Path>, timeout: Option<u64>, ctx: &Ctx) -> Res
         .try_clone_to_owned()
         .map(File::from)
         .map_err(|error| internal(format!("cannot open stdout for the stream: {error}")))?;
-    let mut out = io::BufWriter::new(StopAwareWriter::new(raw, &STOP_REQUESTED));
+    let mut out = io::BufWriter::new(GuardedWriter::new(raw, &STOP_REQUESTED, deadline));
     let mut probe = FdProbe(stdout.as_fd());
     let (updates, handle) = bridge::watch(config);
     let mut source = BridgeSource(updates);
@@ -314,8 +361,12 @@ pub(crate) fn run_watch(
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                     return Ok(WatchEnd::ReaderGone);
                 }
-                // A stop interrupted a blocked write (StopAwareWriter).
+                // A stop or the deadline ended a write that could not
+                // proceed (GuardedWriter).
                 Err(_) if stop.load(Ordering::Relaxed) => return Ok(WatchEnd::Stopped),
+                Err(_) if deadline.is_some_and(|deadline| Instant::now() >= deadline) => {
+                    return Ok(WatchEnd::Deadline);
+                }
                 Err(error) => return Err(CliError::Output(error)),
             }
         }
@@ -1175,77 +1226,96 @@ mod tests {
         file
     }
 
-    /// A writer blocked on a full pipe: every write is interrupted.
-    struct AlwaysInterrupted {
-        attempts: usize,
-        stop_after: usize,
-        stop: Arc<AtomicBool>,
+    /// A pipe whose reader stays open but never reads, filled to the
+    /// brim: the next write to `write` would block. The read end is
+    /// returned so the caller keeps it open.
+    fn a_full_pipe() -> (std::os::fd::OwnedFd, File) {
+        let (read, write) = nix::unistd::pipe().unwrap();
+        let write = File::from(write);
+        let stop = AtomicBool::new(false);
+        let filler = Some(Instant::now() + Duration::from_millis(200));
+        let mut guarded = GuardedWriter::new(write.try_clone().unwrap(), &stop, filler);
+        let error = guarded
+            .write_all(&vec![b'x'; 4 << 20])
+            .expect_err("a 4 MiB write cannot fit an unread pipe");
+        assert_eq!(error.to_string(), DEADLINE_WHILE_WRITING);
+        (read, write)
     }
 
-    impl Write for AlwaysInterrupted {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            self.attempts += 1;
-            if self.attempts >= self.stop_after {
-                self.stop.store(true, Ordering::Relaxed);
-            }
-            Err(io::Error::from(io::ErrorKind::Interrupted))
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Review finding: SIGINT/SIGTERM while a write is blocked. An
-    /// interrupted write is retried until a stop is requested, then gives
-    /// up, and the watch ends as stopped (exit 0) instead of blocking.
-    #[test]
-    fn a_stop_ends_a_write_that_keeps_being_interrupted() {
-        let stop = Arc::new(AtomicBool::new(false));
-        let blocked = AlwaysInterrupted {
-            attempts: 0,
-            stop_after: 3,
-            stop: Arc::clone(&stop),
-        };
-        let mut out = io::BufWriter::new(StopAwareWriter::new(blocked, &stop));
+    fn watch_into(
+        file: File,
+        stop: &AtomicBool,
+        deadline: Option<Instant>,
+    ) -> Result<WatchEnd, CliError> {
+        let mut out = io::BufWriter::new(GuardedWriter::new(file, stop, deadline));
         let mut source = FakeSource::new(script(), None);
         let end = run_watch(
             &mut source,
             &mut NoProbe,
-            &stop,
-            None,
+            stop,
+            deadline,
             OutputFormat::Json,
             TermStyle::plain(),
             &mut out,
             &mut Vec::new(),
-        )
-        .unwrap();
-        assert_eq!(end, WatchEnd::Stopped);
-        let (blocked, _) = out.into_parts();
-        assert_eq!(blocked.inner.attempts, 3, "retried until the stop");
-        // Without a stop the interruption is retried, as write_all would.
-        let stop = AtomicBool::new(false);
-        let mut flaky = StopAwareWriter::new(Interrupts(2, Vec::new()), &stop);
-        flaky.write_all(b"item\n").unwrap();
-        assert_eq!(flaky.inner.1, b"item\n");
+        );
+        drop(out.into_parts());
+        end
     }
 
-    /// Interrupted `n` times, then a normal writer.
-    struct Interrupts(usize, Vec<u8>);
+    /// Codex review (PR #57): `--timeout` ends a watch whose reader keeps
+    /// stdout open but stops reading. The write waits for a writable
+    /// pipe in bounded slices instead of blocking until it drains.
+    #[test]
+    fn the_deadline_ends_a_watch_stuck_on_a_full_pipe() {
+        let (_read, write) = a_full_pipe();
+        let stop = AtomicBool::new(false);
+        let started = Instant::now();
+        let end = watch_into(write, &stop, Some(started + Duration::from_millis(300))).unwrap();
+        assert_eq!(end, WatchEnd::Deadline);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "ended near the deadline"
+        );
+    }
 
-    impl Write for Interrupts {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if self.0 > 0 {
-                self.0 -= 1;
-                return Err(io::Error::from(io::ErrorKind::Interrupted));
-            }
-            self.1.extend_from_slice(buf);
-            Ok(buf.len())
-        }
+    /// Review finding: SIGINT/SIGTERM while stdout is full ends the watch
+    /// as stopped (exit 0) instead of blocking until the reader drains.
+    #[test]
+    fn a_stop_ends_a_watch_stuck_on_a_full_pipe() {
+        let (_read, write) = a_full_pipe();
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.store(true, Ordering::Relaxed);
+            })
+        };
+        let started = Instant::now();
+        let end = watch_into(write, &stop, None).unwrap();
+        signal.join().unwrap();
+        assert_eq!(end, WatchEnd::Stopped);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "ended soon after the stop"
+        );
+    }
 
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+    /// A pipe that is being read takes the whole item, in chunks, and a
+    /// reader that closed is still `EPIPE` (the watch's ReaderGone).
+    #[test]
+    fn the_guarded_writer_writes_in_chunks_and_reports_a_closed_reader() {
+        let (read, write) = nix::unistd::pipe().unwrap();
+        let stop = AtomicBool::new(false);
+        let mut guarded = GuardedWriter::new(File::from(write), &stop, None);
+        let item = vec![b'y'; WRITE_CHUNK * 3 + 7];
+        guarded.write_all(&item).unwrap();
+        let mut got = vec![0u8; item.len()];
+        io::Read::read_exact(&mut File::from(read), &mut got).unwrap();
+        assert_eq!(got, item);
+        let error = guarded.write_all(b"after").expect_err("the reader is gone");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]
