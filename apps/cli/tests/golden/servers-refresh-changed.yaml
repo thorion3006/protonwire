@@ -1,0 +1,6 @@
+outcome:
+  outcome: changed
+  data:
+    etag: '"etag-2"'
+coalesced: false
+next_eligible_unix: 4600

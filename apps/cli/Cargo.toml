@@ -19,3 +19,12 @@ veilport-client = { workspace = true }
 veilport-frontend-api = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }
+clap_complete = { workspace = true }
+serde = { workspace = true }
+serde_norway = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# JSON Schema validation of the golden documents (FR-127O); a test-only
+# dependency, chosen over `jsonschema` for its much smaller tree.
+boon = "0.6"

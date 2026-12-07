@@ -1,0 +1,9 @@
+State:                connected
+Network integration:  auto
+Connection owner UID: 1000
+Account hold:         pending-invoice (code 86150): An invoice is pending
+Features (requested): netshield=ads-trackers-malware accelerator=true port-forwarding=true
+Features (applied):   netshield=ads-trackers-malware accelerator=true
+Features (refused):   port-forwarding
+Forwarded port:       41234
+Daemon:               0.1.0 (protocol 7)

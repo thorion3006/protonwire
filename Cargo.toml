@@ -134,6 +134,7 @@ zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 
 # Clients --------------------------------------------------------------
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4" # shell completions from the clap definition (FR-127S)
 ratatui = "0.30"
 # `wry` selects the webview runtime; `default-features = false` otherwise
 # leaves Builder<R: Runtime> without a runtime to infer.

@@ -73,6 +73,8 @@ const FRONTEND_TECH: &[&str] = &[
     "veilport-gui",
     "veilport-client",
     "clap",
+    // Shell completion generation for the CLI (FR-127S, slice 5).
+    "clap_complete",
     // Target toolkits (ADR-0001 amendment, 2026-12-06).
     "iocraft",
     "iced",
@@ -873,6 +875,7 @@ mod tests {
     #[test]
     fn core_side_cannot_depend_on_frontend_tech() {
         assert!(!forbidden_edges("veilport-core", &["veilport-client", "clap"]).is_empty());
+        assert!(!forbidden_edges("veilport-frontend-api", &["clap_complete"]).is_empty());
         assert!(!forbidden_edges("veilport-frontend-api", &["ratatui"]).is_empty());
         for toolkit in [
             "iocraft",

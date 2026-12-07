@@ -1,0 +1,11 @@
+{
+  "outcome": {
+    "outcome": "rate-limited",
+    "data": {
+      "retry_after_seconds": 120
+    }
+  },
+  "coalesced": true,
+  "next_eligible_unix": 4600,
+  "suppression_until_unix": 1120
+}

@@ -1,0 +1,38 @@
+{
+  "state": "connected",
+  "network_integration": "auto",
+  "daemon_version": "0.1.0",
+  "protocol_version": 7,
+  "active_owner_uid": 1000,
+  "features": {
+    "requested": {
+      "netshield_level": "ads-trackers-malware",
+      "split_tcp": true,
+      "port_forwarding": true
+    },
+    "applied": {
+      "netshield_level": "ads-trackers-malware",
+      "split_tcp": true
+    },
+    "refused": [
+      "port-forwarding"
+    ]
+  },
+  "forwarded_port": {
+    "phase": "active",
+    "port": 41234,
+    "renew_at_unix": 1030,
+    "expires_at_unix": 1060,
+    "failures": 0
+  },
+  "agent_wait": {
+    "kind": "hard-jailed",
+    "jails": [
+      {
+        "reason": "pending-invoice",
+        "code": 86150,
+        "message": "An invoice is pending"
+      }
+    ]
+  }
+}

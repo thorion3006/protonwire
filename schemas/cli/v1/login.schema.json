@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LoginDocument",
+  "description": "`veilport login` after a session was established.",
+  "type": "object",
+  "properties": {
+    "user_id": {
+      "description": "The signed-in account's user id.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "user_id"
+  ]
+}

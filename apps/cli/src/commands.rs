@@ -1,15 +1,27 @@
 //! Command tree (PRD 9.1–9.7) and dispatch.
+//!
+//! Each command fetches its data, builds a typed document, and hands it to
+//! [`output::emit`], which prints the text rendering or the json/yaml
+//! document (FR-127O). The `render_*_text` functions write to a writer, so
+//! the golden tests run them without a daemon.
 
-use std::io::IsTerminal as _;
-use std::path::Path;
+use std::io::{self, IsTerminal as _, Write};
+use std::path::{Path, PathBuf};
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use veilport_client::ClientError;
+use veilport_frontend_api::cli::{
+    DaemonStatusDocument, LoginDocument, ServersDocument, StatusDocument,
+};
 use veilport_frontend_api::{
-    AgentFeatures, DaemonState, NatMode, NetshieldLevel, PhysicalCountrySource, RpcError,
-    RpcErrorCode, SelectionFeature, SelectionModifiers, SelectionProtocol,
+    AccountStatus, AgentFeatures, AgentWaitState, GroupDetails, GroupsCatalog, NatMode,
+    NetshieldLevel, PhysicalCountrySource, RpcError, RpcErrorCode, SelectionFeature,
+    SelectionModifiers, SelectionProtocol, SelectionResult, ServersRefreshOutcome,
+    ServersRefreshReport, VpnState,
 };
 
+use crate::output::{self, CliError, Ctx};
+use crate::style::{Style, paint};
 use crate::{connect, target::ConnectTargetArgs};
 
 /// One line summarizing a feature set for the human status view:
@@ -42,33 +54,29 @@ fn features_summary(features: &AgentFeatures) -> String {
     }
 }
 
-/// Every top-level command from PRD 9.1. Arguments are the full §9.2–9.7
-/// grammar where the milestone implements it; otherwise the surface is
-/// declared and refused with its planned milestone.
+/// Every top-level command from PRD 9.1. Commands that are not available
+/// yet are declared anyway and refuse with "not available yet", so the
+/// grammar is stable.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Sign in with your Proton account (Milestone 2).
+    /// Sign in with your Proton account (reads the username and password
+    /// from piped stdin).
     Login,
-    /// Sign out and clear the session (Milestone 2).
+    /// Sign out and clear the session.
     Logout,
-    /// Show account, plan, and entitlement (Milestone 2).
-    Account {
-        /// Machine-readable JSON — the typed FR-7H snapshot
-        /// serialized verbatim (PRD 9.1 automation surface).
-        #[arg(long)]
-        json: bool,
-    },
-    /// Credential storage management (Milestone 2).
+    /// Show account, plan, and entitlement.
+    Account,
+    /// Credential storage management.
     Credentials {
         #[command(subcommand)]
         sub: Option<CredentialsSub>,
     },
-    /// List available protocols (Milestone 4).
+    /// List available protocols (not available yet).
     Protocols,
-    /// Show or set the network integration adapter (Milestone 5).
+    /// Show or set the network integration adapter (not available yet).
     Integration,
-    /// Connect to a server or group (Milestone 4 for the tunnel;
-    /// `--dry-run` resolves and prints the selection now — Milestone 3).
+    /// Connect to a server or group (`--dry-run` resolves and prints the
+    /// selection without connecting).
     Connect {
         /// Target words, for example: fastest | country GB | server UK#42 |
         /// group proton:fastest-country (PRD 9.2).
@@ -143,38 +151,30 @@ pub enum Command {
         #[arg(long = "exit-country", value_name = "COUNTRY_CODE")]
         exit_country: Option<String>,
 
-        /// Resolve and print the selection without connecting (Milestone 3).
+        /// Resolve and print the selection without connecting.
         #[arg(long)]
         dry_run: bool,
-
-        /// Machine-readable output.
-        #[arg(long)]
-        json: bool,
     },
-    /// Change server within the current policy (Milestone 6).
+    /// Change server within the current policy (not available yet).
     ChangeServer,
-    /// Disconnect the active tunnel (Milestone 4).
+    /// Disconnect the active tunnel.
     Disconnect,
-    /// Reconnect with the last target (Milestone 4).
+    /// Reconnect with the last target (not available yet).
     Reconnect,
     /// Show connection status.
-    Status {
-        /// Machine-readable JSON status (PRD FR-118).
-        #[arg(long)]
-        json: bool,
-    },
-    /// List servers from the cached catalog (Milestone 2).
+    Status,
+    /// Show the cached server catalog, or refresh it.
     Servers {
         #[command(subcommand)]
         sub: Option<ServersSub>,
     },
     /// Connection groups: list and inspect the built-in catalog
-    /// (Milestone 3; PRD 9.1/§7.3B).
+    /// (PRD 9.1/§7.3B).
     Group {
         #[command(subcommand)]
         sub: Option<GroupSub>,
     },
-    /// Resolve a target without connecting (Milestone 3, PRD §7.3:
+    /// Resolve a target without connecting (PRD §7.3:
     /// `veilport select fastest --dry-run --json`) — a pure read of
     /// the daemon's selection surface; never establishes a tunnel.
     Select {
@@ -223,7 +223,7 @@ pub enum Command {
         require: Vec<String>,
 
         /// Protocol constraint (wireguard-udp|wireguard-tcp|stealth;
-        /// `smart` is the connection plane's, Milestone 4).
+        /// `smart` resolves only at connection time).
         #[arg(long)]
         protocol: Option<String>,
 
@@ -231,21 +231,16 @@ pub enum Command {
         /// script compatibility with `connect --dry-run`).
         #[arg(long)]
         dry_run: bool,
-
-        /// Machine-readable output: the typed FR-23T result document
-        /// serialized verbatim.
-        #[arg(long)]
-        json: bool,
     },
-    /// Show or set configuration (Milestone 2 for overlays).
+    /// Show or set configuration (not available yet).
     Config,
-    /// Profile management (Milestone 6).
+    /// Profile management (not available yet).
     Profile,
-    /// Split tunneling management (Milestone 7).
+    /// Split tunneling management (not available yet).
     Split,
-    /// DNS configuration (Milestone 5).
+    /// DNS configuration (not available yet).
     Dns,
-    /// Change the active connection's features (M6 S4).
+    /// Change the active connection's features.
     Features {
         #[command(subcommand)]
         sub: FeaturesSub,
@@ -255,20 +250,37 @@ pub enum Command {
         #[command(subcommand)]
         sub: Option<PortSub>,
     },
-    /// Kill switch control (Milestone 5).
+    /// Kill switch control (not available yet).
     Killswitch,
-    /// LAN access control (Milestone 5).
+    /// LAN access control (not available yet).
     Lan,
     /// Daemon lifecycle.
     Daemon {
         #[command(subcommand)]
         sub: DaemonSub,
     },
-    /// Diagnostics (Milestone 6).
+    /// Diagnostics (not available yet).
     Debug {
         #[command(subcommand)]
         sub: Option<DebugSub>,
     },
+    /// Print a shell completion script to stdout (FR-127S).
+    Completions {
+        /// The shell to generate for.
+        #[arg(value_enum)]
+        shell: CompletionShell,
+    },
+}
+
+/// The shells `completions` supports (PRD FR-127S).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CompletionShell {
+    /// GNU Bash.
+    Bash,
+    /// Z shell.
+    Zsh,
+    /// fish.
+    Fish,
 }
 
 /// `veilport credentials` subcommands (PRD 9.6).
@@ -276,32 +288,28 @@ pub enum Command {
 pub enum CredentialsSub {
     /// Show credential storage status.
     Status,
-    /// Migrate the writable session store.
+    /// Migrate the writable session store (not available yet).
     Migrate {
         /// Destination store.
         #[arg(long)]
         to: String,
     },
-    /// Import a provisioned systemd session.
+    /// Import a provisioned systemd session (not available yet).
     ImportProvisionedSession {
         /// Destination store.
         #[arg(long)]
         to: String,
     },
-    /// Drop any stored password.
+    /// Drop any stored password (not available yet).
     ForgetPassword,
 }
 
 /// `veilport servers` subcommands (PRD 9.4 manual refresh examples).
 #[derive(Debug, Subcommand)]
 pub enum ServersSub {
-    /// Force a catalog refresh (warned + confirmed; Milestone 2).
-    Refresh {
-        /// Skip the refresh confirmation prompt. The refresh-budget
-        /// warning is still printed when the refresh lands (PRD ~791).
-        #[arg(long)]
-        yes: bool,
-    },
+    /// Force a catalog refresh. An early refresh is warned and needs a
+    /// confirmation: `--yes`, or an interactive answer on a terminal.
+    Refresh,
 }
 
 /// `veilport group` subcommands (PRD §7.3B examples).
@@ -313,17 +321,11 @@ pub enum GroupSub {
         /// Filter by origin (proton|veilport).
         #[arg(long)]
         origin: Option<String>,
-        /// Machine-readable output: the typed catalog verbatim.
-        #[arg(long)]
-        json: bool,
     },
     /// Show one group's full definition.
     Show {
         /// The stable namespaced group id.
         id: String,
-        /// Machine-readable output.
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -338,7 +340,7 @@ pub enum DaemonSub {
     Status,
 }
 
-/// `veilport features` subcommands (M6 S4).
+/// `veilport features` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum FeaturesSub {
     /// Change the ACTIVE connection's features without reconnecting.
@@ -361,23 +363,18 @@ pub enum FeaturesSub {
     },
 }
 
-/// `veilport port` subcommands (M6 3b, FR-92/93).
+/// `veilport port` subcommands (FR-92/93).
 #[derive(Debug, Subcommand)]
 pub enum PortSub {
-    /// Show the forwarded port (exit 12 when none is assigned).
-    Show {
-        /// Machine-readable output: the lease document, or `{"port": null}`.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Print the forwarded port, then one line per change.
+    /// Show the forwarded port (exit 12 when none is assigned). The
+    /// json/yaml document is the lease, or `{"port": null}`.
+    Show,
+    /// Print the forwarded port, then one item per change (NDJSON with
+    /// `--output json`, `---`-separated documents with `--output yaml`).
     Watch {
         /// Stop after this many seconds (default: until interrupted).
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         timeout: Option<u64>,
-        /// One JSON document per line (NDJSON).
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -390,25 +387,45 @@ pub enum DebugSub {
     Logs,
     /// Produce a redacted diagnostic bundle.
     Bundle,
+    /// Packet capture on the tunnel interface.
+    Capture {
+        #[command(subcommand)]
+        sub: CaptureSub,
+    },
+}
+
+/// `veilport debug capture` subcommands (PRD §9.10 examples).
+#[derive(Debug, Subcommand)]
+pub enum CaptureSub {
+    /// Start a capture into a file.
+    Start {
+        /// Stop capturing at this size (for example 64MiB).
+        #[arg(long, value_name = "SIZE")]
+        max_size: Option<String>,
+        /// The capture file to write (`--file`, so it never collides with
+        /// the global `--output`).
+        #[arg(long, value_name = "PATH")]
+        file: PathBuf,
+    },
+    /// Stop the running capture.
+    Stop,
 }
 
 /// Dispatch outcome.
-type RunResult = Result<(), ClientError>;
+type RunResult = Result<(), CliError>;
 
-/// Runs one command. `no_input` gates interactive prompts (FR-127E).
+/// Runs one command under the invocation's output and input rules.
 ///
-/// Every path returns a typed error (mapped to PRD 9.8 exit codes by
-/// `main`); nothing exits the process from in here, so the dispatch stays
-/// unit-testable.
-pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResult {
-    let _ = no_input; // prompts arrive with Milestone 2 login flows
+/// Every path returns a typed error (mapped to PRD 9.8 exit codes and, for
+/// json/yaml, to an error document by `main`); nothing exits the process
+/// from in here, so the dispatch stays unit-testable.
+pub(crate) fn run(command: &Command, socket: Option<&Path>, ctx: &Ctx) -> RunResult {
     match command {
-        Command::Status { json } => status(socket, *json),
-        Command::Daemon { sub } => daemon(sub, socket),
+        Command::Status => status(socket, ctx),
+        Command::Daemon { sub } => daemon(sub, socket, ctx),
         Command::Port { sub } => match sub {
-            None => crate::port::show(socket, false),
-            Some(PortSub::Show { json }) => crate::port::show(socket, *json),
-            Some(PortSub::Watch { timeout, json }) => crate::port::watch(socket, *timeout, *json),
+            None | Some(PortSub::Show) => crate::port::show(socket, ctx),
+            Some(PortSub::Watch { timeout }) => crate::port::watch(socket, *timeout, ctx),
         },
         Command::Connect {
             target,
@@ -428,7 +445,6 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
             entry_country,
             exit_country,
             dry_run,
-            json,
         } => {
             // PRD 9.5: the Secure Core entry/exit flags ride ONLY the
             // `secure-core` target — a typed refusal on every other
@@ -436,10 +452,9 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
             if (entry_country.is_some() || exit_country.is_some())
                 && target.first().map(String::as_str) != Some("secure-core")
             {
-                return Err(ClientError::Rpc(RpcError::new(
-                    RpcErrorCode::InvalidParams,
+                return Err(invalid_params(
                     "--entry-country/--exit-country ride `connect secure-core` only (PRD 9.5)",
-                )));
+                ));
             }
             let parsed_target = ConnectTargetArgs::parse_with_secure_core(
                 target,
@@ -447,10 +462,10 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
                 exit_country.as_deref(),
             )?;
 
-            // `--dry-run` is the M3 selection surface: resolve and
-            // print, never connect — and it carries the FULL `select`
-            // modifier surface (round 15, P2: pre-fix clap rejected
-            // every modifier but --by/--protocol before this path).
+            // `--dry-run` is the selection surface: resolve and print,
+            // never connect — and it carries the FULL `select` modifier
+            // surface (round 15, P2: pre-fix clap rejected every
+            // modifier but --by/--protocol before this path).
             if *dry_run {
                 let modifiers = SelectionModifiers {
                     max_load: None,
@@ -466,12 +481,12 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
                     optional_features: Vec::new(),
                     required_protocol: parse_protocol(protocol.as_deref())?,
                 };
-                return select_command(socket, parsed_target, modifiers, *json);
+                return select_command(socket, parsed_target, modifiers, ctx);
             }
             // Declared-but-unhonored modifiers must refuse rather than
             // be discarded: sending the unmodified target would
-            // silently ignore them once Connect lands (M4).
-            if let Some((flag, milestone)) = connect_modifier_refusal(
+            // silently ignore them.
+            if let Some(flag) = connect_modifier_refusal(
                 by,
                 protocol,
                 physical_country,
@@ -485,14 +500,13 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
             ) {
                 return Err(ClientError::Rpc(RpcError::new(
                     RpcErrorCode::NotImplemented,
-                    format!(
-                        "`connect {flag}` is not implemented in milestone 1 (planned: {milestone})"
-                    ),
-                )));
+                    format!("`connect {flag}` is not available yet without --dry-run"),
+                ))
+                .into());
             }
-            // M6 slice 2: the connection-plane modifiers ride the
-            // connect request — the daemon resolves them against the
-            // configured posture and refuses T-18 conflicts typed.
+            // The connection-plane modifiers ride the connect request —
+            // the daemon resolves them against the configured posture
+            // and refuses T-18 conflicts typed.
             connect_command_with_modifiers(
                 socket,
                 parsed_target,
@@ -503,9 +517,8 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
                 )?,
             )
         }
-        // M6 S4: the live feature change — the daemon overlays the
-        // flags on the connection's current request and refuses T-18
-        // conflicts typed.
+        // The live feature change — the daemon overlays the flags on the
+        // connection's current request and refuses T-18 conflicts typed.
         Command::Features {
             sub:
                 FeaturesSub::Set {
@@ -521,19 +534,24 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
             )?;
             let mut client = connect(socket)?;
             client.update_features(modifiers)?;
-            println!("features updated; `veilport status` shows what the server applied");
+            if !ctx.structured() {
+                writeln!(
+                    io::stdout().lock(),
+                    "features updated; `veilport status` shows what the server applied"
+                )?;
+            }
             Ok(())
         }
         Command::Disconnect => {
             let mut client = connect(socket)?;
-            client.disconnect_vpn()
+            Ok(client.disconnect_vpn()?)
         }
-        // The M2 account/servers surface (Codex PR#4 round 2, P1: the
-        // SDK methods existed but no first-party client dispatched to
-        // them — `planned()` caught these commands first).
-        Command::Servers { sub } => servers_command(socket, sub, no_input),
-        Command::Account { json } => account_command(socket, *json),
-        // The M3 U7 selection/groups surface: dispatched to the client
+        // The account/servers surface (Codex PR#4 round 2, P1: the SDK
+        // methods existed but no first-party client dispatched to them —
+        // `planned()` caught these commands first).
+        Command::Servers { sub } => servers_command(socket, sub, ctx),
+        Command::Account => account_command(socket, ctx),
+        // The selection/groups surface: dispatched to the client
         // machinery, never the planned-refusal catch-all.
         Command::Select {
             target,
@@ -548,7 +566,6 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
             require,
             protocol,
             dry_run: _,
-            json,
         } => {
             let target = ConnectTargetArgs::parse(target)?;
             let modifiers = SelectionModifiers {
@@ -565,217 +582,304 @@ pub fn run(command: &Command, socket: Option<&Path>, no_input: bool) -> RunResul
                 optional_features: Vec::new(),
                 required_protocol: parse_protocol(protocol.as_deref())?,
             };
-            select_command(socket, target, modifiers, *json)
+            select_command(socket, target, modifiers, ctx)
         }
-        Command::Group { sub } => group_command(socket, sub),
+        Command::Group { sub } => group_command(socket, sub, ctx),
         Command::Logout => {
             let mut client = connect(socket)?;
-            client.logout()
+            Ok(client.logout()?)
         }
         Command::Login => {
-            let is_tty = std::io::stdin().is_terminal();
-            login_with_inputs(socket, is_tty, &mut read_stdin_line)
+            let is_tty = io::stdin().is_terminal();
+            login_with_inputs(socket, ctx, is_tty, &mut read_stdin_line)
         }
         Command::Credentials { sub } => match sub {
-            None | Some(CredentialsSub::Status) => credentials_status(socket),
-            // The writable-store operations are the S5c/post-M2 lane's.
+            None | Some(CredentialsSub::Status) => credentials_status(socket, ctx),
+            // The writable-store operations are not available yet.
             Some(_) => planned_refusal(command),
         },
+        Command::Completions { shell } => {
+            write_completions(*shell, &mut io::stdout().lock())?;
+            Ok(())
+        }
         // Everything else is declared surface with an honest refusal.
         cmd if planned(cmd) => planned_refusal(cmd),
         _ => unreachable!("all commands are either implemented or planned"),
     }
 }
 
+/// Writes the completion script for `shell`, generated from the clap
+/// definition (FR-127S). It never contacts the daemon.
+pub(crate) fn write_completions(shell: CompletionShell, out: &mut dyn Write) -> io::Result<()> {
+    use clap::CommandFactory as _;
+    let mut command = crate::Cli::command();
+    let mut buffer = Vec::new();
+    let generator = match shell {
+        CompletionShell::Bash => clap_complete::Shell::Bash,
+        CompletionShell::Zsh => clap_complete::Shell::Zsh,
+        CompletionShell::Fish => clap_complete::Shell::Fish,
+    };
+    clap_complete::generate(generator, &mut command, "veilport", &mut buffer);
+    out.write_all(&buffer)
+}
+
+/// The typed `InvalidParams` refusal.
+fn invalid_params(message: impl Into<String>) -> CliError {
+    ClientError::Rpc(RpcError::new(RpcErrorCode::InvalidParams, message)).into()
+}
+
 /// One line from real stdin (the login/confirmation input seam; tests
-/// inject their own reader).
-fn read_stdin_line() -> std::io::Result<String> {
+/// inject their own reader). EOF reads as an empty line.
+fn read_stdin_line() -> io::Result<String> {
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
+    io::stdin().read_line(&mut line)?;
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-/// The declared-surface refusal in the module's house style.
+/// The declared-surface refusal: neutral, with no schedule promised.
 fn planned_refusal(command: &Command) -> RunResult {
     Err(ClientError::Rpc(RpcError::new(
         RpcErrorCode::NotImplemented,
-        format!(
-            "`{}` is not implemented yet (planned: {})",
-            command_name(command),
-            planned_milestone(command),
-        ),
-    )))
+        format!("`{}` is not available yet", command_name(command)),
+    ))
+    .into())
 }
 
-/// `veilport servers [refresh --yes]` — the cached catalog, and the
-/// manual refresh with its warned+confirmed ceremony (FR-11/FR-13I).
-fn servers_command(socket: Option<&Path>, sub: &Option<ServersSub>, no_input: bool) -> RunResult {
-    use veilport_frontend_api::{ConfirmationRequirement, RpcErrorCode};
+/// `veilport servers [refresh]` — the cached catalog, and the manual
+/// refresh with its warned and confirmed ceremony (FR-11/FR-13I,
+/// FR-127Q).
+fn servers_command(socket: Option<&Path>, sub: &Option<ServersSub>, ctx: &Ctx) -> RunResult {
+    use veilport_frontend_api::ConfirmationRequirement;
     let mut client = connect(socket)?;
     match sub {
         None => {
-            let veilport_client::ServersSnapshot {
-                etag,
-                fetched_unix,
-                body,
-            } = client.servers_list()?;
-            let document: serde_json::Value = body
-                .as_deref()
-                .and_then(|text| serde_json::from_str(text).ok())
-                .unwrap_or(serde_json::Value::Null);
-            let logicals = document
-                .get("LogicalServers")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len())
-                .unwrap_or(0);
-            println!("Servers:            {logicals} (cached catalog)");
-            println!("ETag:               {}", etag.as_deref().unwrap_or("—"));
-            println!(
-                "Fetched (unix):     {}",
-                fetched_unix.map_or("—".to_owned(), |t| t.to_string())
-            );
+            let snapshot = client.servers_list()?;
+            let document = servers_document(&snapshot);
+            output::emit(
+                ctx.format,
+                &mut io::stdout().lock(),
+                &document,
+                render_servers_text,
+            )?;
             Ok(())
         }
-        Some(ServersSub::Refresh { yes }) => match client.servers_refresh(None) {
-            Ok(report) => refresh_report_result(&report),
+        Some(ServersSub::Refresh) => match client.servers_refresh(None) {
+            Ok(report) => refresh_report_result(&report, ctx),
             Err(ClientError::Rpc(rpc)) if rpc.code == RpcErrorCode::ConfirmationRequired => {
                 let Some(requirement) = ConfirmationRequirement::from_error(&rpc) else {
-                    return Err(ClientError::Rpc(rpc));
+                    return Err(ClientError::Rpc(rpc).into());
                 };
-                eprintln!("warning: {}", requirement.warning);
-                eprintln!(
+                // FR-127Q: the warning is printed whatever answers the
+                // confirmation, `--yes` included.
+                ctx.warn(&requirement.warning);
+                writeln!(
+                    io::stderr().lock(),
                     "  catalog age: {}s; next eligible at unix {}",
-                    requirement.catalog_age_seconds, requirement.next_eligible_unix,
-                );
-                if !*yes {
-                    if no_input {
-                        return Err(ClientError::Rpc(RpcError::new(
-                            RpcErrorCode::InvalidParams,
-                            "an early refresh needs --yes (or an interactive confirm); \
-                                 --no-input refuses the prompt",
-                        )));
-                    }
-                    print!("Refresh now? [y/N] ");
-                    use std::io::Write as _;
-                    std::io::stdout().flush().ok();
-                    let answer = read_stdin_line().unwrap_or_default();
-                    if !answer.eq_ignore_ascii_case("y") {
-                        println!("refresh declined");
-                        return Ok(());
-                    }
-                }
+                    requirement.catalog_age_seconds,
+                    requirement.next_eligible_unix,
+                )?;
+                confirm_early_refresh(
+                    &ctx.interaction,
+                    rpc,
+                    &mut io::stderr().lock(),
+                    &mut read_stdin_line,
+                )?;
                 let report = client.servers_refresh(Some(&requirement.confirmation_token))?;
-                refresh_report_result(&report)
+                refresh_report_result(&report, ctx)
             }
-            Err(other) => Err(other),
+            Err(other) => Err(other.into()),
         },
     }
+}
+
+/// The message of a declined early-refresh confirmation.
+const REFRESH_DECLINED: &str = "the early catalog refresh was declined";
+
+/// Asks the early-refresh confirmation of `rpc` (a `CONFIRMATION_REQUIRED`
+/// error). A declined confirmation is that error, exit 1, with the
+/// warning and timing in its details (the token is redacted from the
+/// document), so neither the empty stdout nor the exit code reads as a
+/// refresh.
+fn confirm_early_refresh(
+    interaction: &output::Interaction,
+    mut rpc: RpcError,
+    err: &mut dyn Write,
+    read: &mut dyn FnMut() -> io::Result<String>,
+) -> Result<(), CliError> {
+    if interaction.confirm("Refresh now?", err, read)? {
+        return Ok(());
+    }
+    rpc.message = REFRESH_DECLINED.to_owned();
+    Err(ClientError::Rpc(rpc).into())
+}
+
+/// The `servers` summary of the cached catalog.
+fn servers_document(snapshot: &veilport_client::ServersSnapshot) -> ServersDocument {
+    let logical_servers = snapshot
+        .body
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|document| {
+            document
+                .get("LogicalServers")
+                .and_then(|v| v.as_array())
+                .map(Vec::len)
+        })
+        .unwrap_or(0);
+    ServersDocument {
+        logical_servers,
+        etag: snapshot.etag.clone(),
+        fetched_unix: snapshot.fetched_unix,
+    }
+}
+
+pub(crate) fn render_servers_text(w: &mut dyn Write, document: &ServersDocument) -> io::Result<()> {
+    writeln!(
+        w,
+        "Servers:            {} (cached catalog)",
+        document.logical_servers
+    )?;
+    writeln!(
+        w,
+        "ETag:               {}",
+        document.etag.as_deref().unwrap_or("—")
+    )?;
+    writeln!(
+        w,
+        "Fetched (unix):     {}",
+        document
+            .fetched_unix
+            .map_or("—".to_owned(), |t| t.to_string())
+    )
 }
 
 /// Renders the report; an unsuccessful refresh (rate-limited or
 /// failed) renders AND returns a typed error — scripts must distinguish
 /// a refreshed catalog from an unsuccessful attempt by exit code
 /// (Codex PR#4 round 3).
-fn refresh_report_result(report: &veilport_frontend_api::ServersRefreshReport) -> RunResult {
-    use veilport_frontend_api::ServersRefreshOutcome;
-    print_refresh_report(report);
+fn refresh_report_result(report: &ServersRefreshReport, ctx: &Ctx) -> RunResult {
+    output::emit(
+        ctx.format,
+        &mut io::stdout().lock(),
+        report,
+        render_refresh_report_text,
+    )?;
+    refresh_outcome(report)
+}
+
+/// The exit contract of a refresh report.
+fn refresh_outcome(report: &ServersRefreshReport) -> RunResult {
     match &report.outcome {
         ServersRefreshOutcome::Changed { .. } | ServersRefreshOutcome::NotModified => Ok(()),
         ServersRefreshOutcome::RateLimited { .. } => Err(ClientError::Rpc(RpcError::new(
             RpcErrorCode::RateLimited,
             "the upstream rate-limited the refresh; the suppression deadline governs the \
              next attempt",
-        ))),
+        ))
+        .into()),
         ServersRefreshOutcome::Failed { reason } => Err(ClientError::Rpc(RpcError::new(
             RpcErrorCode::Internal,
             format!("the refresh failed: {reason}"),
-        ))),
+        ))
+        .into()),
     }
 }
 
-fn print_refresh_report(report: &veilport_frontend_api::ServersRefreshReport) {
-    use veilport_frontend_api::ServersRefreshOutcome;
+pub(crate) fn render_refresh_report_text(
+    w: &mut dyn Write,
+    report: &ServersRefreshReport,
+) -> io::Result<()> {
     match &report.outcome {
-        ServersRefreshOutcome::Changed { etag } => println!(
+        ServersRefreshOutcome::Changed { etag } => writeln!(
+            w,
             "Refreshed:          new revision ({})",
             etag.as_deref().unwrap_or("no etag")
-        ),
+        )?,
         ServersRefreshOutcome::NotModified => {
-            println!("Refreshed:          catalog unchanged (304)")
+            writeln!(w, "Refreshed:          catalog unchanged (304)")?
         }
         ServersRefreshOutcome::RateLimited {
             retry_after_seconds,
-        } => println!(
+        } => writeln!(
+            w,
             "Refreshed:          rate-limited (Retry-After {:?}); suppressed until unix {:?}",
             retry_after_seconds, report.suppression_until_unix
-        ),
+        )?,
         ServersRefreshOutcome::Failed { reason } => {
-            println!("Refreshed:          FAILED — {reason}")
+            writeln!(w, "Refreshed:          FAILED — {reason}")?
         }
     }
-    println!("Next eligible:      {}", report.next_eligible_unix);
+    writeln!(w, "Next eligible:      {}", report.next_eligible_unix)
 }
 
-/// `veilport account [--json]` — the FR-7H snapshot, human-rendered
-/// or serialized verbatim (the automation contract: `--json` prints
-/// the TYPED document, never a human rendering re-parsed).
-fn account_command(socket: Option<&Path>, json: bool) -> RunResult {
+/// `veilport account` — the FR-7H snapshot, human-rendered or
+/// serialized verbatim (the automation contract prints the TYPED
+/// document, never a human rendering re-parsed).
+fn account_command(socket: Option<&Path>, ctx: &Ctx) -> RunResult {
     let mut client = connect(socket)?;
     let account = client.get_account()?;
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&account).expect("the typed snapshot serializes")
-        );
-        return Ok(());
-    }
+    output::emit(
+        ctx.format,
+        &mut io::stdout().lock(),
+        &account,
+        render_account_text,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn render_account_text(w: &mut dyn Write, account: &AccountStatus) -> io::Result<()> {
     // The serde kebab/string forms are the display contract; the Debug
     // fallback covers a non-string serialization shape.
     let login_status = &account.login_status;
-    println!(
+    writeln!(
+        w,
         "Login status:       {}",
         serde_json::to_value(login_status)
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| format!("{login_status:?}"))
-    );
+    )?;
     let credential_source = &account.credential_source;
-    println!(
+    writeln!(
+        w,
         "Credential source:  {}",
         serde_json::to_value(credential_source)
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| format!("{credential_source:?}"))
-    );
-    println!(
+    )?;
+    writeln!(
+        w,
         "Writable store:     declared {}, priority {:?}",
         account.writable_store.declared, account.writable_store.priority
-    );
+    )?;
     // Absence is the wire contract's UNKNOWN (not-yet-wired) — never
     // fabricated into a verdict (Codex PR#4 round 3).
-    println!(
+    writeln!(
+        w,
         "Persistence health: {}",
         account.persistence_health.as_ref().map_or_else(
             || "unknown (no writable store reporting)".to_owned(),
             |h| serde_json::to_string(h).unwrap_or_else(|_| format!("{h:?}"))
         )
-    );
+    )?;
     if account.reauthentication_required {
-        println!(
+        writeln!(
+            w,
             "Reauthentication:   required (the connection engine could not get an API \
              session; log in again)"
-        );
+        )?;
     }
     Ok(())
 }
 
 /// `veilport credentials` (status view): the credential facts of the
 /// FR-7H snapshot.
-fn credentials_status(socket: Option<&Path>) -> RunResult {
-    account_command(socket, false)
+fn credentials_status(socket: Option<&Path>, ctx: &Ctx) -> RunResult {
+    account_command(socket, ctx)
 }
 
-// --- The M3 U7 selection/groups surface (§9.2/9.3/9.5, FR-23U) -------
+// --- The selection/groups surface (§9.2/9.3/9.5, FR-23U) -------------
 
 /// Parses the `--require` feature vocabulary (T-4). Unknown values are
 /// the typed InvalidParams refusal naming the vocabulary — never a
@@ -803,7 +907,7 @@ fn parse_features(values: &[String]) -> Result<Vec<SelectionFeature>, ClientErro
 
 /// Parses the `--protocol` selection constraint (§9.4's wireguard
 /// family; `smart` is refused with guidance — smart-protocol resolution
-/// is the connection plane's, Milestone 4).
+/// happens at connection time).
 fn parse_protocol(value: Option<&str>) -> Result<Option<SelectionProtocol>, ClientError> {
     match value {
         None => Ok(None),
@@ -812,8 +916,8 @@ fn parse_protocol(value: Option<&str>) -> Result<Option<SelectionProtocol>, Clie
         Some("stealth") => Ok(Some(SelectionProtocol::Stealth)),
         Some("smart") => Err(ClientError::Rpc(RpcError::new(
             RpcErrorCode::InvalidParams,
-            "`--protocol smart` resolves at connection time (milestone 4's smart-protocol \
-             engine); a dry-run selection takes an explicit transport",
+            "`--protocol smart` resolves at connection time; a dry-run selection takes an \
+             explicit transport",
         ))),
         Some(other) => Err(ClientError::Rpc(RpcError::new(
             RpcErrorCode::InvalidParams,
@@ -825,7 +929,7 @@ fn parse_protocol(value: Option<&str>) -> Result<Option<SelectionProtocol>, Clie
 }
 
 /// PRD 9.3's `--netshield off|malware|ads-trackers-malware|
-/// adult-ads-trackers-malware` (M6 slice 2).
+/// adult-ads-trackers-malware`.
 fn parse_netshield(value: &str) -> Result<NetshieldLevel, ClientError> {
     match value {
         "off" => Ok(NetshieldLevel::Off),
@@ -865,7 +969,7 @@ fn parse_modifiers(
     })
 }
 
-/// PRD 9.3's `--nat strict|moderate` (M6 slice 2).
+/// PRD 9.3's `--nat strict|moderate`.
 fn parse_nat(value: &str) -> Result<NatMode, ClientError> {
     match value {
         "strict" => Ok(NatMode::Strict),
@@ -879,24 +983,22 @@ fn parse_nat(value: &str) -> Result<NatMode, ClientError> {
 
 /// `veilport select <target> [modifiers]` and `connect --dry-run`:
 /// the pure read of the daemon's selection surface (never a tunnel).
-/// `--json` prints the TYPED FR-23T document verbatim (the automation
-/// contract — a human rendering is never re-parsed).
+/// json/yaml print the TYPED FR-23T document verbatim (a human
+/// rendering is never re-parsed).
 fn select_command(
     socket: Option<&Path>,
     target: veilport_frontend_api::ConnectTarget,
     modifiers: SelectionModifiers,
-    json: bool,
+    ctx: &Ctx,
 ) -> RunResult {
     let mut client = connect(socket)?;
     let result = client.select(target, modifiers)?;
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&*result).expect("the typed result serializes")
-        );
-        return Ok(());
-    }
-    print_selection_human(&result);
+    output::emit(
+        ctx.format,
+        &mut io::stdout().lock(),
+        &*result,
+        render_selection_text,
+    )?;
     Ok(())
 }
 
@@ -904,35 +1006,44 @@ fn select_command(
 /// terminal user needs (policy + provenance, group identity, the
 /// physical-country composition, and where every other candidate
 /// went).
-fn print_selection_human(result: &veilport_frontend_api::SelectionResult) {
-    println!(
+pub(crate) fn render_selection_text(w: &mut dyn Write, result: &SelectionResult) -> io::Result<()> {
+    writeln!(
+        w,
         "Selected:           {} ({}, tier {})",
         result.winner.name, result.winner.exit_country, result.winner.tier
-    );
-    println!(
+    )?;
+    writeln!(
+        w,
         "Policy:             {} ({})",
         result.selector.policy, result.winner.signals.provenance
-    );
+    )?;
     match (
         result.winner.signals.proton_score,
         result.winner.signals.load,
     ) {
-        (Some(score), Some(load)) => println!("Signals:            score {score:.2}, load {load}%"),
-        (Some(score), None) => println!("Signals:            score {score:.2}"),
-        (None, Some(load)) => println!("Signals:            load {load}%"),
+        (Some(score), Some(load)) => {
+            writeln!(w, "Signals:            score {score:.2}, load {load}%")?
+        }
+        (Some(score), None) => writeln!(w, "Signals:            score {score:.2}")?,
+        (None, Some(load)) => writeln!(w, "Signals:            load {load}%")?,
         (None, None) => {}
     }
     if let Some(latency) = result.winner.signals.latency_ms {
-        println!("Latency:            {latency} ms (bounded on-demand probe)");
+        writeln!(
+            w,
+            "Latency:            {latency} ms (bounded on-demand probe)"
+        )?;
     }
     if let Some(group) = &result.group {
-        println!(
+        writeln!(
+            w,
             "Group:              {} ({}, {})",
             group.group_id, group.origin, group.policy_provenance
-        );
+        )?;
     }
     if let Some(physical) = &result.physical_country {
-        println!(
+        writeln!(
+            w,
             "Physical country:   {} ({})",
             physical.country,
             match physical.source {
@@ -940,7 +1051,7 @@ fn print_selection_human(result: &veilport_frontend_api::SelectionResult) {
                 PhysicalCountrySource::Config => "config",
                 PhysicalCountrySource::CachedLocation => "cached location",
             }
-        );
+        )?;
     }
     let stages = result
         .hard_filters
@@ -949,7 +1060,8 @@ fn print_selection_human(result: &veilport_frontend_api::SelectionResult) {
         .map(|stage| format!("{} {}", stage.eliminated, stage.stage))
         .collect::<Vec<_>>()
         .join(", ");
-    println!(
+    writeln!(
+        w,
         "Considered:         {} candidates, {} survivor(s){}",
         result.hard_filters.considered,
         result.hard_filters.survivors,
@@ -958,122 +1070,150 @@ fn print_selection_human(result: &veilport_frontend_api::SelectionResult) {
         } else {
             format!("; eliminated: {stages}")
         }
-    );
+    )?;
     if !result.requested_features.is_empty() {
-        println!(
+        writeln!(
+            w,
             "Features:           [{}]",
             result.requested_features.join(", ")
-        );
+        )?;
     }
     if !result.feature_difference.is_empty() {
-        println!(
+        writeln!(
+            w,
             "Feature difference: {}",
             result.feature_difference.join(", ")
-        );
+        )?;
     }
+    Ok(())
 }
 
 /// `veilport group [list|show]` (FR-23U): the registry-served
 /// catalog with availability (FR-23S), or one group's definition.
-fn group_command(socket: Option<&Path>, sub: &Option<GroupSub>) -> RunResult {
+fn group_command(socket: Option<&Path>, sub: &Option<GroupSub>, ctx: &Ctx) -> RunResult {
     let mut client = connect(socket)?;
     match sub {
         // The bare `veilport group` is the list (PRD 9.1).
         None | Some(GroupSub::List { .. }) => {
-            let (origin, json) = match sub {
-                Some(GroupSub::List { origin, json }) => (origin.clone(), *json),
-                _ => (None, false),
+            let origin = match sub {
+                Some(GroupSub::List { origin }) => origin.clone(),
+                _ => None,
             };
             // The pre-rename `--origin` token still filters for one
-            // release, with a one-line warning (stderr, so `--json`
-            // stays clean).
+            // release, with a one-line warning (stderr, so the document
+            // on stdout stays clean).
             if let Some(notice) = origin
                 .as_deref()
                 .and_then(veilport_client::legacy::legacy_group_origin_notice)
             {
-                eprintln!("warning: {notice}");
+                ctx.warn(&notice);
             }
             let catalog = client.groups_list()?;
             let filtered = filtered_groups_catalog(&catalog, origin.as_deref());
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&filtered).expect("the typed catalog serializes")
-                );
-                return Ok(());
-            }
-            println!(
-                "Groups:             {} built-in (registry {}, taxonomy {})",
-                catalog.groups.len(),
-                catalog.catalog_revision,
-                catalog.taxonomy_revision
-            );
-            if let Some(wanted) = origin.as_deref() {
-                println!(
-                    "Origin filter:      {}",
-                    veilport_client::legacy::canonical_group_origin(wanted)
-                );
-            }
-            for group in &filtered.groups {
-                println!(
-                    "  {:<38} {:<12} {:<28} {}",
-                    group.id,
-                    group.origin,
-                    group.ranking_policy,
-                    availability_line(&group.availability)
-                );
-            }
+            output::emit(
+                ctx.format,
+                &mut io::stdout().lock(),
+                &filtered,
+                |w, filtered| render_group_list_text(w, &catalog, filtered, origin.as_deref()),
+            )?;
             Ok(())
         }
-        Some(GroupSub::Show { id, json }) => {
+        Some(GroupSub::Show { id }) => {
             let details = client.group_show(id)?;
-            if *json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&*details).expect("the typed details serialize")
-                );
-                return Ok(());
-            }
-            println!("Group:              {}", details.summary.id);
-            println!("Label:              {}", details.summary.label);
-            println!(
-                "Origin:             {} (defined by {})",
-                details.summary.origin, details.summary.definition_source
-            );
-            println!(
-                "Policy:             {}{}",
-                details.summary.ranking_policy,
-                if details.summary.allowed_ranking_overrides.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " (overrides: {})",
-                        details.summary.allowed_ranking_overrides.join(", ")
-                    )
-                }
-            );
-            println!(
-                "Target:             {}{}",
-                details.target,
-                details
-                    .target_detail
-                    .as_ref()
-                    .map_or_else(String::new, |detail| format!(" {detail}"))
-            );
-            if let Some(protocol) = &details.protocol_override {
-                println!("Protocol override:  {protocol}");
-            }
-            for [key, value] in &details.connection_overrides {
-                println!("Override:           {key} = {value} (composed at connect time)");
-            }
-            println!(
-                "Availability:       {}",
-                availability_line(&details.summary.availability)
-            );
-            println!("Sources:            {}", details.sources.join(", "));
+            output::emit(
+                ctx.format,
+                &mut io::stdout().lock(),
+                &*details,
+                render_group_details_text,
+            )?;
             Ok(())
         }
     }
+}
+
+/// The group list: the unfiltered catalog's counts, then one line per
+/// group that passed the origin filter.
+pub(crate) fn render_group_list_text(
+    w: &mut dyn Write,
+    catalog: &GroupsCatalog,
+    filtered: &GroupsCatalog,
+    origin: Option<&str>,
+) -> io::Result<()> {
+    writeln!(
+        w,
+        "Groups:             {} built-in (registry {}, taxonomy {})",
+        catalog.groups.len(),
+        catalog.catalog_revision,
+        catalog.taxonomy_revision
+    )?;
+    if let Some(wanted) = origin {
+        writeln!(
+            w,
+            "Origin filter:      {}",
+            veilport_client::legacy::canonical_group_origin(wanted)
+        )?;
+    }
+    for group in &filtered.groups {
+        writeln!(
+            w,
+            "  {:<38} {:<12} {:<28} {}",
+            group.id,
+            group.origin,
+            group.ranking_policy,
+            availability_line(&group.availability)
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn render_group_details_text(
+    w: &mut dyn Write,
+    details: &GroupDetails,
+) -> io::Result<()> {
+    writeln!(w, "Group:              {}", details.summary.id)?;
+    writeln!(w, "Label:              {}", details.summary.label)?;
+    writeln!(
+        w,
+        "Origin:             {} (defined by {})",
+        details.summary.origin, details.summary.definition_source
+    )?;
+    writeln!(
+        w,
+        "Policy:             {}{}",
+        details.summary.ranking_policy,
+        if details.summary.allowed_ranking_overrides.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (overrides: {})",
+                details.summary.allowed_ranking_overrides.join(", ")
+            )
+        }
+    )?;
+    writeln!(
+        w,
+        "Target:             {}{}",
+        details.target,
+        details
+            .target_detail
+            .as_ref()
+            .map_or_else(String::new, |detail| format!(" {detail}"))
+    )?;
+    if let Some(protocol) = &details.protocol_override {
+        writeln!(w, "Protocol override:  {protocol}")?;
+    }
+    for [key, value] in &details.connection_overrides {
+        writeln!(
+            w,
+            "Override:           {key} = {value} (composed at connect time)"
+        )?;
+    }
+    writeln!(
+        w,
+        "Availability:       {}",
+        availability_line(&details.summary.availability)
+    )?;
+    writeln!(w, "Sources:            {}", details.sources.join(", "))
 }
 
 /// The availability rendering the list and show surfaces share
@@ -1086,20 +1226,17 @@ fn availability_line(availability: &veilport_frontend_api::GroupAvailability) ->
     }
 }
 
-/// The `group list --origin X [--json]` document: the typed catalog with
-/// the origin filter APPLIED to its groups, revision stamps retained.
+/// The `group list --origin X` document: the typed catalog with the
+/// origin filter APPLIED to its groups, revision stamps retained.
 /// The filter is alias-aware on both sides: the deprecated pre-rename
 /// origin ([`veilport_client::legacy::LEGACY_GROUP_ORIGIN`]) reads as `veilport`, for a user's old filter and for an older
 /// daemon's catalog alike (one release).
-/// The pure seam behind the JSON arm (the round-1 `resolve_bind_location`
+/// The pure seam behind the document (the round-1 `resolve_bind_location`
 /// precedent — frontends cannot bind the IPC test server, so the
 /// document construction is what the suite pins; the one-line wiring is
 /// type-checked).
-fn filtered_groups_catalog(
-    catalog: &veilport_frontend_api::GroupsCatalog,
-    origin: Option<&str>,
-) -> veilport_frontend_api::GroupsCatalog {
-    veilport_frontend_api::GroupsCatalog {
+fn filtered_groups_catalog(catalog: &GroupsCatalog, origin: Option<&str>) -> GroupsCatalog {
+    GroupsCatalog {
         catalog_revision: catalog.catalog_revision.clone(),
         taxonomy_revision: catalog.taxonomy_revision.clone(),
         groups: catalog
@@ -1117,144 +1254,157 @@ fn filtered_groups_catalog(
 
 /// `veilport login` — interactive-source login over the SDK.
 ///
-/// Credentials arrive on NON-TTY stdin only (piped/scripted use): a
-/// terminal prompt would echo the password (no echo control in std,
-/// and the rpassword dependency waits for the M8 frontend polish with
-/// its own audit). On a TTY the command refuses with guidance —
-/// fail-closed, never an echoed secret.
+/// Credentials arrive on NON-TTY stdin only (piped/scripted use, a data
+/// channel rather than a prompt): a terminal prompt would echo the
+/// password (no echo control in std, and the rpassword dependency waits
+/// for its own audit). On a TTY the command refuses with
+/// `INPUT_REQUIRED` — fail-closed, never an echoed secret. A missing line
+/// (EOF or an empty value) refuses the same way before anything is sent,
+/// so the command never blocks and never sends an empty credential.
 fn login_with_inputs(
     socket: Option<&Path>,
+    ctx: &Ctx,
     is_tty: bool,
-    read_line: &mut dyn FnMut() -> std::io::Result<String>,
+    read_line: &mut dyn FnMut() -> io::Result<String>,
 ) -> RunResult {
     use veilport_frontend_api::LoginOutcome;
     if is_tty {
-        return Err(ClientError::Rpc(RpcError::new(
-            RpcErrorCode::InvalidParams,
+        return Err(CliError::InputRequired(
             "login reads credentials from stdin (username, then password) when piped; a \
              terminal prompt would echo the password — pipe them, or use the credential \
-             stores",
-        )));
+             stores"
+                .into(),
+        ));
     }
-    let read_err = |e: std::io::Error| {
-        ClientError::Rpc(RpcError::new(RpcErrorCode::InvalidParams, e.to_string()))
-    };
-    let username = read_line().map_err(read_err)?;
-    let password = read_line().map_err(read_err)?;
-    let mut client = connect(socket)?;
-    match client.begin_login(username, password)? {
-        LoginOutcome::Session { user_id, .. } => {
-            println!("Signed in as {user_id}.");
-            Ok(())
+    let mut required = |what: &str| -> Result<String, CliError> {
+        let value = read_line().map_err(|e| invalid_params(e.to_string()))?;
+        if value.is_empty() {
+            return Err(CliError::InputRequired(format!(
+                "login needs the {what} on stdin (username, then password, then a \
+                 two-factor code when the account asks for one)"
+            )));
         }
+        Ok(value)
+    };
+    let username = required("username")?;
+    let password = required("password")?;
+    let mut client = connect(socket)?;
+    let user_id = match client.begin_login(username, password)? {
+        LoginOutcome::Session { user_id, .. } => user_id,
         LoginOutcome::Challenge { totp_enabled, .. } => {
             if !totp_enabled {
                 return Err(ClientError::Rpc(RpcError::new(
                     RpcErrorCode::UnsupportedChallenge,
                     "the account requires a second factor this build cannot supply \
                      non-interactively",
-                )));
+                ))
+                .into());
             }
-            print!("Two-factor code: ");
-            use std::io::Write as _;
-            std::io::stdout().flush().ok();
-            let code = read_line().map_err(read_err)?;
+            let code = required("two-factor code")?;
             match client.submit_two_factor(code)? {
-                LoginOutcome::Session { user_id, .. } => {
-                    println!("Signed in as {user_id}.");
-                    Ok(())
+                LoginOutcome::Session { user_id, .. } => user_id,
+                other => {
+                    return Err(invalid_params(format!("login did not complete: {other:?}")));
                 }
-                other => Err(ClientError::Rpc(RpcError::new(
-                    RpcErrorCode::InvalidParams,
-                    format!("login did not complete: {other:?}"),
-                ))),
             }
         }
-        LoginOutcome::Blocked { reason } => Err(ClientError::Rpc(RpcError::new(
-            RpcErrorCode::UpstreamCapabilityBlocked,
-            format!("{reason:?}"),
-        ))),
-    }
-}
-
-/// PRD 9.8 exit code 0 path for `status`.
-fn status(socket: Option<&Path>, json: bool) -> RunResult {
-    let mut client = connect(socket)?;
-    let state = client.state()?;
-    if json {
-        println!("{}", status_json(&state));
-    } else {
-        print_status_human(&state);
-    }
+        LoginOutcome::Blocked { reason } => {
+            return Err(ClientError::Rpc(RpcError::new(
+                RpcErrorCode::UpstreamCapabilityBlocked,
+                format!("{reason:?}"),
+            ))
+            .into());
+        }
+    };
+    output::emit(
+        ctx.format,
+        &mut io::stdout().lock(),
+        &LoginDocument { user_id },
+        |w, document| writeln!(w, "Signed in as {}.", document.user_id),
+    )?;
     Ok(())
 }
 
-/// Renders the FR-118 JSON status document from the daemon snapshot.
-///
-/// Milestone 1 exposes the disconnected-state subset: `state` and
-/// `network_integration` with daemon metadata. Server, tunnel, and feature
-/// sections join when the ProTUN engine lands (Milestone 4) — additive
-/// fields, minor protocol bump. M6 slice 2: the `features` block rides
-/// the same additive rule (present only while a connection lives).
-pub(crate) fn status_json(state: &DaemonState) -> String {
-    let mut document = serde_json::json!({
-        "state": state.vpn_state,
-        "network_integration": state.network_integration.as_str(),
-        "daemon_version": state.daemon_version,
-        "protocol_version": state.protocol_version,
-    });
-    if let Some(owner) = state.active_owner_uid {
-        document["active_owner_uid"] = serde_json::json!(owner);
-    }
-    if let Some(features) = &state.features {
-        document["features"] = serde_json::to_value(features).expect("features serialize");
-    }
-    // M6 3b (FR-92): the lease, additive — present only while one runs
-    // (and only for the owner and root: the daemon redacts it).
-    if let Some(lease) = &state.forwarded_port {
-        document["forwarded_port"] = serde_json::to_value(lease).expect("lease serializes");
-    }
-    // M6 S3 (FR-7M): the LocalAgent jail state, additive and owner/root
-    // only, like the lease.
-    if let Some(wait) = &state.agent_wait {
-        document["agent_wait"] = serde_json::to_value(wait).expect("agent wait serializes");
-    }
-    serde_json::to_string_pretty(&document).expect("status document serializes")
+/// PRD 9.8 exit code 0 path for `status`.
+fn status(socket: Option<&Path>, ctx: &Ctx) -> RunResult {
+    let mut client = connect(socket)?;
+    let state = client.state()?;
+    let document = StatusDocument::from(&state);
+    output::emit(
+        ctx.format,
+        &mut io::stdout().lock(),
+        &document,
+        |w, document| render_status_text(w, document, ctx.color),
+    )?;
+    // SEC-13 (the sec gate's P3): every surface that shows the port warns
+    // of the inbound exposure on stderr, in every format (FR-127Q).
+    crate::port::warn_exposure(
+        &mut io::stderr().lock(),
+        document
+            .forwarded_port
+            .as_ref()
+            .and_then(|lease| lease.port),
+    )?;
+    Ok(())
 }
 
-fn print_status_human(state: &DaemonState) {
-    println!("State:                {}", state.vpn_state);
-    println!(
-        "Network integration:  {}",
-        state.network_integration.as_str()
-    );
-    if let Some(owner) = state.active_owner_uid {
-        println!("Connection owner UID: {owner}");
+/// The state word's colour.
+fn state_style(state: VpnState) -> Style {
+    match state {
+        VpnState::Connected => Style::Green,
+        VpnState::Connecting | VpnState::Disconnecting => Style::Yellow,
+        VpnState::Disconnected => Style::Red,
     }
-    match &state.agent_wait {
-        Some(veilport_frontend_api::AgentWaitState::SoftJailed) => {
-            println!("Account hold:         soft jail (features restricted)");
+}
+
+pub(crate) fn render_status_text(
+    w: &mut dyn Write,
+    document: &StatusDocument,
+    color: bool,
+) -> io::Result<()> {
+    writeln!(
+        w,
+        "State:                {}",
+        paint(
+            &document.state.to_string(),
+            state_style(document.state),
+            color
+        )
+    )?;
+    writeln!(
+        w,
+        "Network integration:  {}",
+        document.network_integration.as_str()
+    )?;
+    if let Some(owner) = document.active_owner_uid {
+        writeln!(w, "Connection owner UID: {owner}")?;
+    }
+    match &document.agent_wait {
+        Some(AgentWaitState::SoftJailed) => {
+            writeln!(w, "Account hold:         soft jail (features restricted)")?;
         }
-        Some(veilport_frontend_api::AgentWaitState::HardJailed { jails }) => {
+        Some(AgentWaitState::HardJailed { jails }) => {
             for jail in jails {
-                println!(
+                writeln!(
+                    w,
                     "Account hold:         {} (code {}): {}",
                     jail.reason, jail.code, jail.message
-                );
+                )?;
             }
         }
         None => {}
     }
-    if let Some(features) = &state.features {
-        println!(
+    if let Some(features) = &document.features {
+        writeln!(
+            w,
             "Features (requested): {}",
             features_summary(&features.requested)
-        );
+        )?;
         match &features.applied {
             Some(applied) => {
-                println!("Features (applied):   {}", features_summary(applied));
+                writeln!(w, "Features (applied):   {}", features_summary(applied))?;
             }
-            None => println!("Features (applied):   negotiating…"),
+            None => writeln!(w, "Features (applied):   negotiating…")?,
         }
         if !features.refused.is_empty() {
             let refused: Vec<String> = features
@@ -1262,49 +1412,58 @@ fn print_status_human(state: &DaemonState) {
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect();
-            println!("Features (refused):   {}", refused.join(", "));
+            writeln!(w, "Features (refused):   {}", refused.join(", "))?;
         }
     }
-    if let Some(lease) = &state.forwarded_port {
+    if let Some(lease) = &document.forwarded_port {
         match lease.port {
-            Some(port) => {
-                println!("Forwarded port:       {port}");
-                // SEC-13 (the sec gate's P3): every human surface that
-                // shows the port warns of the inbound exposure.
-                eprintln!("{}", crate::port::SEC13_WARNING);
-            }
-            None => println!("Forwarded port:       requesting…"),
+            Some(port) => writeln!(w, "Forwarded port:       {port}")?,
+            None => writeln!(w, "Forwarded port:       requesting…")?,
         }
     }
-    println!(
+    writeln!(
+        w,
         "Daemon:               {} (protocol {})",
-        state.daemon_version, state.protocol_version
-    );
+        document.daemon_version, document.protocol_version
+    )
 }
 
-fn daemon(sub: &DaemonSub, socket: Option<&Path>) -> RunResult {
+fn daemon(sub: &DaemonSub, socket: Option<&Path>, ctx: &Ctx) -> RunResult {
     match sub {
         DaemonSub::Start => Err(ClientError::Rpc(RpcError::new(
             RpcErrorCode::NotImplemented,
-            "the daemon is started by its systemd unit (packaged in milestone 8); \
-             for development run `veilport-daemon` directly",
-        ))),
+            "the daemon is started by its systemd unit; for development run \
+             `veilport-daemon` directly",
+        ))
+        .into()),
         DaemonSub::Stop => {
             let mut client = connect(socket)?;
-            client.shutdown_daemon()
+            Ok(client.shutdown_daemon()?)
         }
         DaemonSub::Status => {
             let mut client = connect(socket)?;
-            let nonce = client.ping()?;
+            let _nonce = client.ping()?;
             let state = client.state()?;
-            println!(
-                "daemon {} is alive (protocol {}, state {})",
-                state.daemon_version, state.protocol_version, state.vpn_state
-            );
-            let _ = nonce;
+            output::emit(
+                ctx.format,
+                &mut io::stdout().lock(),
+                &DaemonStatusDocument::from(&state),
+                render_daemon_status_text,
+            )?;
             Ok(())
         }
     }
+}
+
+pub(crate) fn render_daemon_status_text(
+    w: &mut dyn Write,
+    document: &DaemonStatusDocument,
+) -> io::Result<()> {
+    writeln!(
+        w,
+        "daemon {} is alive (protocol {}, state {})",
+        document.daemon_version, document.protocol_version, document.state
+    )
 }
 
 fn connect_command_with_modifiers(
@@ -1313,15 +1472,13 @@ fn connect_command_with_modifiers(
     modifiers: veilport_frontend_api::ConnectModifiers,
 ) -> RunResult {
     let mut client = connect(socket)?;
-    client.connect_vpn_with_modifiers(target, modifiers)
+    Ok(client.connect_vpn_with_modifiers(target, modifiers)?)
 }
 
-/// The first unimplemented connect modifier, with its planned milestone
-/// in the module's refusal style (`--dry-run` no longer appears — the
-/// M3 surface resolves it; `--by` without `--dry-run` waits for the M4
-/// tunnel's connect-time composition, as does `--protocol`).
-/// The arity is the flag set — each argument names one modifier the
-/// gate must cover (the same rationale as the test fixtures' rows).
+/// The first selection modifier a real connect cannot honour yet
+/// (`--dry-run` resolves them all). The arity is the flag set — each
+/// argument names one modifier the gate must cover (the same rationale
+/// as the test fixtures' rows).
 #[allow(clippy::too_many_arguments)]
 fn connect_modifier_refusal(
     by: &Option<String>,
@@ -1334,36 +1491,33 @@ fn connect_modifier_refusal(
     exclude_entry_countries: &[String],
     exclude_exit_countries: &[String],
     require: &[String],
-) -> Option<(&'static str, &'static str)> {
+) -> Option<&'static str> {
     if by.is_some() {
-        Some((
-            "--by",
-            "milestone 4 — selection composes at connect time with the ProTUN engine",
-        ))
+        Some("--by")
     } else if protocol.is_some() {
-        Some(("--protocol", "milestone 4 — ProTUN engine"))
+        Some("--protocol")
     } else if physical_country.is_some() {
-        Some(("--physical-country", "milestone 4 — the connect path"))
+        Some("--physical-country")
     } else if !exclude_countries.is_empty() {
-        Some(("--exclude-country", "milestone 4 — the connect path"))
+        Some("--exclude-country")
     } else if !exclude_states.is_empty() {
-        Some(("--exclude-state", "milestone 4 — the connect path"))
+        Some("--exclude-state")
     } else if !exclude_cities.is_empty() {
-        Some(("--exclude-city", "milestone 4 — the connect path"))
+        Some("--exclude-city")
     } else if !exclude_servers.is_empty() {
-        Some(("--exclude-server", "milestone 4 — the connect path"))
+        Some("--exclude-server")
     } else if !exclude_entry_countries.is_empty() {
-        Some(("--exclude-entry-country", "milestone 4 — the connect path"))
+        Some("--exclude-entry-country")
     } else if !exclude_exit_countries.is_empty() {
-        Some(("--exclude-exit-country", "milestone 4 — the connect path"))
+        Some("--exclude-exit-country")
     } else if !require.is_empty() {
-        Some(("--require", "milestone 4 — the connect path"))
+        Some("--require")
     } else {
         None
     }
 }
 
-/// Commands with declared-but-unimplemented surfaces.
+/// Commands with declared surfaces that are not available yet.
 fn planned(command: &Command) -> bool {
     matches!(
         command,
@@ -1378,7 +1532,7 @@ fn planned(command: &Command) -> bool {
             | Command::Killswitch
             | Command::Lan
             | Command::Debug { .. }
-            // The writable-store operations (S5c's brokered lane).
+            // The writable-store operations.
             | Command::Credentials {
                 sub: Some(
                     CredentialsSub::Migrate { .. }
@@ -1391,57 +1545,135 @@ fn planned(command: &Command) -> bool {
 
 fn command_name(command: &Command) -> String {
     match command {
-        Command::Login => "login".into(),
-        Command::Logout => "logout".into(),
-        Command::Account { .. } => "account".into(),
-        Command::Credentials { .. } => "credentials".into(),
+        Command::Credentials { sub } => match sub {
+            Some(CredentialsSub::Migrate { .. }) => "credentials migrate".into(),
+            Some(CredentialsSub::ImportProvisionedSession { .. }) => {
+                "credentials import-provisioned-session".into()
+            }
+            Some(CredentialsSub::ForgetPassword) => "credentials forget-password".into(),
+            None | Some(CredentialsSub::Status) => "credentials".into(),
+        },
         Command::Protocols => "protocols".into(),
         Command::Integration => "integration".into(),
         Command::ChangeServer => "change-server".into(),
         Command::Reconnect => "reconnect".into(),
-        Command::Servers { sub: None } => "servers".into(),
-        Command::Servers {
-            sub: Some(ServersSub::Refresh { .. }),
-        } => "servers refresh".into(),
-        Command::Group { sub: None }
-        | Command::Group {
-            sub: Some(GroupSub::List { .. }),
-        } => "group list".into(),
-        Command::Group {
-            sub: Some(GroupSub::Show { .. }),
-        } => "group show".into(),
-        Command::Select { .. } => "select".into(),
         Command::Config => "config".into(),
         Command::Profile => "profile".into(),
         Command::Split => "split".into(),
         Command::Dns => "dns".into(),
         Command::Killswitch => "killswitch".into(),
         Command::Lan => "lan".into(),
-        Command::Debug { .. } => "debug".into(),
+        Command::Debug { sub } => match sub {
+            None => "debug".into(),
+            Some(DebugSub::Events) => "debug events".into(),
+            Some(DebugSub::Logs) => "debug logs".into(),
+            Some(DebugSub::Bundle) => "debug bundle".into(),
+            Some(DebugSub::Capture {
+                sub: CaptureSub::Start { .. },
+            }) => "debug capture start".into(),
+            Some(DebugSub::Capture {
+                sub: CaptureSub::Stop,
+            }) => "debug capture stop".into(),
+        },
         _ => unreachable!("implemented commands do not reach command_name"),
     }
 }
 
-fn planned_milestone(command: &Command) -> &'static str {
-    match command {
-        Command::Credentials { .. } | Command::Config => {
-            "the post-M2 writable-store and overlay lanes"
-        }
-        Command::Protocols | Command::Reconnect => "milestone 4 — ProTUN engine",
-        Command::Integration | Command::Killswitch | Command::Lan | Command::Dns => {
-            "milestone 5 — Linux network control"
-        }
-        Command::ChangeServer | Command::Profile | Command::Debug { .. } => {
-            "milestone 6 — official service parity"
-        }
-        Command::Split => "milestone 7 — split tunneling",
-        _ => unreachable!("implemented commands do not reach planned_milestone"),
+/// The text a not-yet-available command refuses with, for the tests.
+#[cfg(test)]
+fn planned_message(command: &Command) -> String {
+    match planned_refusal(command) {
+        Err(error) => error.to_string(),
+        Ok(()) => unreachable!("a planned refusal always fails"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use veilport_frontend_api::DaemonState;
+    use veilport_frontend_api::cli::{CliErrorCode, OutputFormat};
+
+    /// The json status document, as `status --output json` prints it.
+    fn status_json(state: &DaemonState) -> String {
+        let mut out = Vec::new();
+        output::emit(
+            OutputFormat::Json,
+            &mut out,
+            &StatusDocument::from(state),
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    fn early_refresh_requirement() -> RpcError {
+        let mut rpc = RpcError::new(RpcErrorCode::ConfirmationRequired, "confirm the refresh");
+        rpc.details = Some(serde_json::json!({
+            "catalog_age_seconds": 30,
+            "next_eligible_unix": 1_000,
+            "warning": "early refresh",
+            "confirmation_token": "tok",
+        }));
+        rpc
+    }
+
+    /// A declined early refresh is a typed CONFIRMATION_REQUIRED error
+    /// (exit 1) with the timing in its details and no token, never an
+    /// exit-0 empty document; a yes goes on to the refresh.
+    #[test]
+    fn a_declined_early_refresh_is_a_confirmation_required_error() {
+        let interactive = output::Interaction {
+            no_input: false,
+            yes: false,
+            stdin_tty: true,
+        };
+        let mut err = Vec::new();
+        let declined = confirm_early_refresh(
+            &interactive,
+            early_refresh_requirement(),
+            &mut err,
+            &mut || Ok("n".into()),
+        )
+        .unwrap_err();
+        assert!(String::from_utf8(err).unwrap().contains("Refresh now?"));
+        let document = declined.document();
+        assert_eq!(document.error.code, CliErrorCode::ConfirmationRequired);
+        assert_eq!(document.error.exit, 1);
+        assert_eq!(declined.exit_code(), 1);
+        assert_eq!(document.error.message, REFRESH_DECLINED);
+        let details = document.error.details.unwrap();
+        assert_eq!(details["catalog_age_seconds"], 30);
+        assert_eq!(details["next_eligible_unix"], 1_000);
+        assert_eq!(details["warning"], "early refresh");
+        assert!(!details.to_string().contains("\"tok\""), "{details}");
+
+        for answer in ["y", "yes"] {
+            assert!(
+                confirm_early_refresh(
+                    &interactive,
+                    early_refresh_requirement(),
+                    &mut Vec::new(),
+                    &mut || Ok(answer.into()),
+                )
+                .is_ok(),
+                "{answer}"
+            );
+        }
+        let yes = output::Interaction {
+            yes: true,
+            ..interactive
+        };
+        assert!(
+            confirm_early_refresh(
+                &yes,
+                early_refresh_requirement(),
+                &mut Vec::new(),
+                &mut || { panic!("--yes never reads") }
+            )
+            .is_ok()
+        );
+    }
 
     /// M6 slice 2 (the qa gate's P1-b): the feature flags parse into
     /// the exact ConnectModifiers the wire carries, invalid values
@@ -1764,16 +1996,13 @@ mod tests {
         assert!(matches!(
             parse(&["port", "show", "--json"]).unwrap().command,
             Command::Port {
-                sub: Some(PortSub::Show { json: true })
+                sub: Some(PortSub::Show)
             }
         ));
         assert!(matches!(
             parse(&["port", "watch", "--timeout", "5"]).unwrap().command,
             Command::Port {
-                sub: Some(PortSub::Watch {
-                    timeout: Some(5),
-                    json: false
-                })
+                sub: Some(PortSub::Watch { timeout: Some(5) })
             }
         ));
         assert!(parse(&["port", "watch", "--timeout", "0"]).is_err());
@@ -1789,7 +2018,7 @@ mod tests {
                 sub: DaemonSub::Start,
             },
             None,
-            true,
+            &Ctx::plain(),
         )
         .expect_err("daemon start must return an error, not exit");
         assert_eq!(err.exit_code(), 1);
@@ -1801,9 +2030,61 @@ mod tests {
         // Login/Logout/Account/Servers dispatch for real now (the M2
         // surface); the refusal contract is pinned on a still-planned
         // command.
-        let err = run(&Command::Protocols, None, true).expect_err("refusal");
+        let err = run(&Command::Protocols, None, &Ctx::plain()).expect_err("refusal");
         assert_eq!(err.exit_code(), 1);
-        assert!(err.to_string().contains("milestone 4"));
+        assert_eq!(
+            err.to_string(),
+            "not-implemented: `protocols` is not available yet"
+        );
+    }
+
+    /// Slice 5: every planned refusal is neutral — it says "not available
+    /// yet" and names no milestone or schedule.
+    #[test]
+    fn planned_refusals_name_no_milestone() {
+        let commands = [
+            Command::Protocols,
+            Command::Integration,
+            Command::ChangeServer,
+            Command::Reconnect,
+            Command::Config,
+            Command::Profile,
+            Command::Split,
+            Command::Dns,
+            Command::Killswitch,
+            Command::Lan,
+            Command::Debug { sub: None },
+            Command::Debug {
+                sub: Some(DebugSub::Capture {
+                    sub: CaptureSub::Start {
+                        max_size: Some("64MiB".into()),
+                        file: "c.pcap".into(),
+                    },
+                }),
+            },
+            Command::Debug {
+                sub: Some(DebugSub::Capture {
+                    sub: CaptureSub::Stop,
+                }),
+            },
+            Command::Credentials {
+                sub: Some(CredentialsSub::ForgetPassword),
+            },
+        ];
+        for command in &commands {
+            assert!(planned(command), "{command:?}");
+            let message = planned_message(command);
+            assert!(message.ends_with("is not available yet"), "{message}");
+            let lower = message.to_lowercase();
+            assert!(
+                !lower.contains("milestone") && !lower.contains("planned"),
+                "{message}"
+            );
+        }
+        assert_eq!(
+            planned_message(&commands[11]),
+            "not-implemented: `debug capture start` is not available yet"
+        );
     }
 
     /// The M2 dispatch (Codex PR#4 round 2, P1): login/logout/account/
@@ -1815,14 +2096,14 @@ mod tests {
     fn the_m2_commands_dispatch_to_the_client_not_the_refusal() {
         for command in [
             Command::Logout,
-            Command::Account { json: false },
+            Command::Account,
             Command::Servers { sub: None },
             Command::Servers {
-                sub: Some(ServersSub::Refresh { yes: true }),
+                sub: Some(ServersSub::Refresh),
             },
             Command::Credentials { sub: None },
         ] {
-            let err = run(&command, None, true).expect_err("no daemon is listening");
+            let err = run(&command, None, &Ctx::plain()).expect_err("no daemon is listening");
             assert_ne!(
                 err.exit_code(),
                 1,
@@ -1841,10 +2122,47 @@ mod tests {
     /// fail-closed with piped-credential guidance.
     #[test]
     fn login_on_a_tty_refuses_rather_than_echo_the_password() {
-        let err = login_with_inputs(None, true, &mut || unimplemented!("never read on a tty"))
-            .expect_err("the tty gate refuses before reading");
+        let err = login_with_inputs(None, &Ctx::plain(), true, &mut || {
+            unimplemented!("never read on a tty")
+        })
+        .expect_err("the tty gate refuses before reading");
         assert!(err.to_string().contains("pipe"), "guidance: {err}");
         assert!(err.to_string().contains("echo"), "names the hazard: {err}");
+        // FR-127Q: a refused prompt is INPUT_REQUIRED, exit 2.
+        assert_eq!(err.error_code(), CliErrorCode::InputRequired);
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    /// FR-127Q: EOF or an empty line on piped stdin refuses with
+    /// INPUT_REQUIRED before any connection — never a block, never an
+    /// empty credential sent to the daemon.
+    #[test]
+    fn login_with_missing_piped_input_refuses_before_connecting() {
+        let socket = std::env::temp_dir().join(format!(
+            "veilport-cli-login-eof-{}.sock",
+            std::process::id()
+        ));
+        for supplied in [0usize, 1] {
+            let mut reads = 0usize;
+            let mut reader = || {
+                reads += 1;
+                Ok::<_, std::io::Error>(if reads <= supplied {
+                    "value".to_owned()
+                } else {
+                    String::new()
+                })
+            };
+            let err = login_with_inputs(Some(&socket), &Ctx::plain(), false, &mut reader)
+                .expect_err("missing input refuses");
+            assert_eq!(err.error_code(), CliErrorCode::InputRequired, "{err}");
+            assert_eq!(err.exit_code(), 2);
+            let what = if supplied == 0 {
+                "username"
+            } else {
+                "password"
+            };
+            assert!(err.to_string().contains(what), "{err}");
+        }
     }
 
     /// Login with piped inputs drives the full SDK flow (the reader
@@ -1858,7 +2176,12 @@ mod tests {
             lines.set(lines.get() + 1);
             Ok::<_, std::io::Error>("value".to_owned())
         };
-        let err = login_with_inputs(None, false, &mut reader).expect_err("no daemon");
+        let socket = std::env::temp_dir().join(format!(
+            "veilport-cli-login-piped-{}.sock",
+            std::process::id()
+        ));
+        let err = login_with_inputs(Some(&socket), &Ctx::plain(), false, &mut reader)
+            .expect_err("no daemon");
         assert_eq!(lines.get(), 2, "username and password were read");
         assert_ne!(err.exit_code(), 1, "not the planned refusal: {err}");
     }
@@ -1909,12 +2232,12 @@ mod tests {
     }
 
     /// Review-fix V2's discipline, post-M3: `--by`/`--protocol` WITHOUT
-    /// `--dry-run` still refuse with their planned milestone (the M4
-    /// tunnel composes them at connect time) — a modifier may never be
+    /// `--dry-run` still refuse as not available yet (the tunnel does
+    /// not compose them at connect time) — a modifier may never be
     /// silently discarded. `--dry-run` no longer appears here: it IS
     /// the M3 surface (see connect_dry_run_dispatches_to_the_selection).
     #[test]
-    fn connect_modifier_flags_are_refused_with_their_milestones() {
+    fn connect_modifier_flags_are_refused_without_dry_run() {
         let fastest = || vec!["fastest".to_string()];
         let cases = [
             (
@@ -1936,10 +2259,9 @@ mod tests {
                     entry_country: None,
                     exit_country: None,
                     dry_run: false,
-                    json: false,
                 },
                 "--by",
-                "milestone 4",
+                "not available yet without --dry-run",
             ),
             (
                 Command::Connect {
@@ -1960,21 +2282,20 @@ mod tests {
                     entry_country: None,
                     exit_country: None,
                     dry_run: false,
-                    json: false,
                 },
                 "--protocol",
-                "milestone 4",
+                "not available yet without --dry-run",
             ),
         ];
-        for (command, flag, milestone) in cases {
-            let err = run(&command, None, true)
+        for (command, flag, refusal) in cases {
+            let err = run(&command, None, &Ctx::plain())
                 .expect_err("an unimplemented connect modifier must refuse");
             assert_eq!(err.exit_code(), 1, "NotImplemented exit code");
             let message = err.to_string();
             assert!(message.contains(flag), "must name the flag: {message}");
             assert!(
-                message.contains(milestone),
-                "must name the planned milestone: {message}"
+                message.contains(refusal),
+                "must say it is not available yet: {message}"
             );
         }
     }
@@ -2002,19 +2323,16 @@ mod tests {
                 require: vec!["port-forwarding".into()],
                 protocol: Some("stealth".into()),
                 dry_run: true,
-                json: true,
             },
             Command::Group { sub: None },
             Command::Group {
                 sub: Some(GroupSub::List {
                     origin: Some("proton".into()),
-                    json: false,
                 }),
             },
             Command::Group {
                 sub: Some(GroupSub::Show {
                     id: "proton:fastest-country".into(),
-                    json: true,
                 }),
             },
             Command::Connect {
@@ -2035,15 +2353,14 @@ mod tests {
                 entry_country: None,
                 exit_country: None,
                 dry_run: true,
-                json: false,
             },
         ];
         for command in cases {
-            match run(&command, Some(&socket), true) {
+            match run(&command, Some(&socket), &Ctx::plain()) {
                 // The socket cannot exist: DaemonUnavailable IS the
                 // dispatch proof — the request got past every refusal
                 // gate and attempted the daemon.
-                Err(ClientError::DaemonUnavailable(_)) => {}
+                Err(CliError::Client(ClientError::DaemonUnavailable(_))) => {}
                 other => panic!(
                     "the U7 commands must dispatch to the client, got {other:?} \
                      for {command:?}"
@@ -2082,10 +2399,9 @@ mod tests {
                 require,
                 protocol,
                 dry_run: false,
-                json: false,
             };
-            let err =
-                run(&command, Some(&socket), true).expect_err("the vocabulary gate must refuse");
+            let err = run(&command, Some(&socket), &Ctx::plain())
+                .expect_err("the vocabulary gate must refuse");
             assert_eq!(err.exit_code(), 2, "InvalidParams exit code: {err}");
             assert!(err.to_string().contains(needle), "{err}");
         }
@@ -2127,7 +2443,6 @@ mod tests {
                 entry_country: None,
                 exit_country: None,
                 dry_run: false,
-                json: false,
             },
             Command::Connect {
                 target: vec!["fastest".into()],
@@ -2147,14 +2462,13 @@ mod tests {
                 entry_country: None,
                 exit_country: None,
                 dry_run: false,
-                json: true,
             },
         ] {
-            match run(&command, Some(&socket), true) {
+            match run(&command, Some(&socket), &Ctx::plain()) {
                 // The socket cannot exist: DaemonUnavailable IS the
                 // dispatch proof — the request got past the modifier gate
                 // and attempted the daemon.
-                Err(ClientError::DaemonUnavailable(_)) => {}
+                Err(CliError::Client(ClientError::DaemonUnavailable(_))) => {}
                 other => panic!("bare connect must still dispatch, got {other:?}"),
             }
         }
@@ -2168,20 +2482,22 @@ mod tests {
     #[test]
     fn servers_commands_dispatch_to_the_client() {
         for yes in [false, true] {
+            let mut ctx = Ctx::plain();
+            ctx.interaction.yes = yes;
             let err = run(
                 &Command::Servers {
-                    sub: Some(ServersSub::Refresh { yes }),
+                    sub: Some(ServersSub::Refresh),
                 },
                 None,
-                true,
+                &ctx,
             )
             .expect_err("no daemon is listening");
             assert_ne!(err.exit_code(), 1, "not the planned refusal: {err}");
             assert!(!err.to_string().contains("planned"), "dispatched: {err}");
         }
 
-        let err =
-            run(&Command::Servers { sub: None }, None, true).expect_err("no daemon is listening");
+        let err = run(&Command::Servers { sub: None }, None, &Ctx::plain())
+            .expect_err("no daemon is listening");
         assert!(!err.to_string().contains("planned"), "dispatched: {err}");
     }
 
@@ -2207,7 +2523,7 @@ mod tests {
             match command {
                 Command::Login
                 | Command::Logout
-                | Command::Account { .. }
+                | Command::Account
                 | Command::Credentials { .. }
                 | Command::Protocols
                 | Command::Integration
@@ -2215,7 +2531,7 @@ mod tests {
                 | Command::ChangeServer
                 | Command::Disconnect
                 | Command::Reconnect
-                | Command::Status { .. }
+                | Command::Status
                 | Command::Servers { .. }
                 | Command::Group { .. }
                 | Command::Select { .. }
@@ -2228,7 +2544,8 @@ mod tests {
                 | Command::Killswitch
                 | Command::Lan
                 | Command::Daemon { .. }
-                | Command::Debug { .. } => {}
+                | Command::Debug { .. }
+                | Command::Completions { .. } => {}
             }
         }
 
@@ -2239,7 +2556,7 @@ mod tests {
         let cases: Vec<(&str, Command)> = vec![
             ("login", Command::Login),
             ("logout", Command::Logout),
-            ("account", Command::Account { json: false }),
+            ("account", Command::Account),
             ("credentials", Command::Credentials { sub: None }),
             ("protocols", Command::Protocols),
             ("integration", Command::Integration),
@@ -2263,22 +2580,18 @@ mod tests {
                     entry_country: None,
                     exit_country: None,
                     dry_run: false,
-                    json: false,
                 },
             ),
             ("change-server", Command::ChangeServer),
             ("disconnect", Command::Disconnect),
             ("reconnect", Command::Reconnect),
-            ("status", Command::Status { json: false }),
+            ("status", Command::Status),
             ("servers", Command::Servers { sub: None }),
             ("group list (bare)", Command::Group { sub: None }),
             (
                 "group list",
                 Command::Group {
-                    sub: Some(GroupSub::List {
-                        origin: None,
-                        json: false,
-                    }),
+                    sub: Some(GroupSub::List { origin: None }),
                 },
             ),
             (
@@ -2286,7 +2599,6 @@ mod tests {
                 Command::Group {
                     sub: Some(GroupSub::Show {
                         id: "proton:fastest-country".into(),
-                        json: false,
                     }),
                 },
             ),
@@ -2305,7 +2617,6 @@ mod tests {
                     require: Vec::new(),
                     protocol: None,
                     dry_run: false,
-                    json: false,
                 },
             ),
             ("config", Command::Config),
@@ -2326,16 +2637,13 @@ mod tests {
             (
                 "port show",
                 Command::Port {
-                    sub: Some(PortSub::Show { json: true }),
+                    sub: Some(PortSub::Show),
                 },
             ),
             (
                 "port watch",
                 Command::Port {
-                    sub: Some(PortSub::Watch {
-                        timeout: Some(1),
-                        json: false,
-                    }),
+                    sub: Some(PortSub::Watch { timeout: Some(1) }),
                 },
             ),
             ("killswitch", Command::Killswitch),
@@ -2347,11 +2655,22 @@ mod tests {
                 },
             ),
             ("debug", Command::Debug { sub: None }),
+            (
+                "debug capture stop",
+                Command::Debug {
+                    sub: Some(DebugSub::Capture {
+                        sub: CaptureSub::Stop,
+                    }),
+                },
+            ),
+            // `completions` is left out: it succeeds and writes a script to
+            // the real stdout; the binary tests cover it.
         ];
         assert_every_variant_listed(&cases[0].1);
         for (name, command) in cases {
-            let outcome =
-                std::panic::catch_unwind(AssertUnwindSafe(|| run(&command, Some(&socket), true)));
+            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                run(&command, Some(&socket), &Ctx::plain())
+            }));
             assert!(
                 outcome.is_ok(),
                 "command `{name}` panicked during dispatch — a refusal or \
@@ -2386,9 +2705,10 @@ mod tests {
             entry_country: Some("CH".into()),
             exit_country: None,
             dry_run: false,
-            json: false,
         };
-        let ClientError::Rpc(error) = run(&refused(), None, true).unwrap_err() else {
+        let CliError::Client(ClientError::Rpc(error)) =
+            run(&refused(), None, &Ctx::plain()).unwrap_err()
+        else {
             panic!("the mis-scoped flag must refuse");
         };
         assert_eq!(error.code, RpcErrorCode::InvalidParams);

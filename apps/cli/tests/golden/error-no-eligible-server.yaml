@@ -1,0 +1,17 @@
+error:
+  code: NO_ELIGIBLE_SERVER
+  exit: 5
+  message: No server satisfied all requested constraints.
+  details:
+    constraints:
+      country: GB
+      excluded_countries:
+      - NL
+      - CH
+      required_features:
+      - p2p
+      - port-forwarding
+    eliminated:
+      excluded_country: 4
+      missing_feature: 12
+      offline: 2

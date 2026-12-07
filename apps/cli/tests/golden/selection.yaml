@@ -1,0 +1,37 @@
+catalog:
+  server_catalog_etag: '"etag-1"'
+  server_catalog_fetched_unix: 1000
+  group_catalog_revision: reg-1
+group:
+  group_id: proton:fastest-country
+  origin: proton
+  policy_provenance: proton-default
+selector:
+  target: country
+  detail: GB
+  policy: official
+hard_filters:
+  considered: 20
+  survivors: 6
+  stages:
+  - stage: missing_feature
+    eliminated: 12
+  - stage: offline
+    eliminated: 2
+physical_country:
+  country: DE
+  source: explicit-request
+winner:
+  id: srv-42
+  name: UK#42
+  entry_country: GB
+  exit_country: GB
+  city: London
+  tier: 2
+  signals:
+    provenance: proton-score
+    proton_score: 1.25
+    load: 37
+requested_features:
+- p2p
+feature_difference: []

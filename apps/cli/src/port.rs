@@ -1,25 +1,31 @@
-//! `veilport port` (M6 slice 3b, FR-92/93): the forwarded port of the
-//! caller's connection.
+//! `veilport port` (FR-92/93): the forwarded port of the caller's
+//! connection.
 //!
 //! `port show` prints the current lease (exit 0) or refuses with the
 //! PRD 9.8 port-forwarding code (exit 12) when no port is assigned;
-//! `port watch` prints the current port, then one line per CHANGE
-//! until interrupted or `--timeout` elapses. The daemon's FR-93 event
-//! is a bare signal (`available` only — the port never broadcasts to
-//! every session), so each change is read back through `GetState`,
+//! `port watch` prints the current port, then one item per CHANGE
+//! until interrupted or `--timeout` elapses (NDJSON with `--output json`,
+//! `---`-separated documents with `--output yaml`). The daemon's FR-93
+//! event is a bare signal (`available` only — the port never broadcasts
+//! to every session), so each change is read back through `GetState`,
 //! which the daemon redacts to the connection owner and root.
 //!
 //! SEC-13: a forwarded port accepts unsolicited inbound connections
-//! from the internet; every human-mode report carries that warning on
-//! stderr (stdout stays the scriptable value).
+//! from the internet; every report of an assigned port carries that
+//! warning on stderr, in every `--output` format (stdout stays the
+//! scriptable document).
 
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use veilport_client::{ClientError, ClientEvent, VeilportClient};
+use veilport_frontend_api::cli::{ForwardedPortDocument, OutputFormat};
 use veilport_frontend_api::{
     DaemonState, Event, ForwardedPortPhase, ForwardedPortState, RpcError, RpcErrorCode,
 };
+
+use crate::output::{self, CliError, Ctx};
 
 /// The request timeout restored before each `GetState` (the IPC
 /// default): a watch's per-event wait must never shorten a request.
@@ -38,24 +44,34 @@ const MIN_EVENT_WAIT: Duration = Duration::from_secs(1);
 pub(crate) const SEC13_WARNING: &str = "warning: a forwarded port accepts inbound connections from the \
                              internet to this machine — expose only services you intend to";
 
+/// Writes the SEC-13 exposure warning to `err` when a port is assigned.
+/// It is a required warning (FR-127Q), so it is written in every
+/// `--output` format: stderr is not the machine channel.
+pub(crate) fn warn_exposure(err: &mut dyn Write, port: Option<u16>) -> io::Result<()> {
+    if port.is_some() {
+        writeln!(err, "{SEC13_WARNING}")?;
+    }
+    Ok(())
+}
+
 /// `port show`.
-pub(crate) fn show(socket: Option<&Path>, json: bool) -> Result<(), ClientError> {
+pub(crate) fn show(socket: Option<&Path>, ctx: &Ctx) -> Result<(), CliError> {
     let mut client = crate::connect(socket)?;
     let state = client.state()?;
     let lease = state.forwarded_port.as_ref();
-    if json {
-        println!("{}", lease_json(lease));
-    } else {
-        println!("{}", lease_human(lease, now_unix()));
-    }
+    let now = now_unix();
+    output::emit(
+        ctx.format,
+        &mut io::stdout().lock(),
+        &ForwardedPortDocument::from(lease),
+        |w, document| render_port_text(w, document, now),
+    )?;
     match lease.and_then(|lease| lease.port) {
-        Some(_) => {
-            if !json {
-                eprintln!("{SEC13_WARNING}");
-            }
+        Some(port) => {
+            warn_exposure(&mut io::stderr().lock(), Some(port))?;
             Ok(())
         }
-        None => Err(no_port(lease)),
+        None => Err(no_port(lease).into()),
     }
 }
 
@@ -63,13 +79,17 @@ pub(crate) fn show(socket: Option<&Path>, json: bool) -> Result<(), ClientError>
 pub(crate) fn watch(
     socket: Option<&Path>,
     timeout_secs: Option<u64>,
-    json: bool,
-) -> Result<(), ClientError> {
+    ctx: &Ctx,
+) -> Result<(), CliError> {
     let deadline = timeout_secs.map(|secs| Instant::now() + Duration::from_secs(secs));
     let mut client = crate::connect(socket)?;
     let state = client.state()?;
-    let mut reporter = Reporter::new(json);
-    reporter.report(state.forwarded_port.as_ref());
+    let mut reporter = Reporter::new(ctx.format);
+    reporter.report(
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+        state.forwarded_port.as_ref(),
+    )?;
     let mut covered = state.latest_event_seq;
     loop {
         let wait = match deadline {
@@ -101,10 +121,14 @@ pub(crate) fn watch(
             Err(_) if deadline.is_some_and(|deadline| Instant::now() >= deadline) => {
                 return Ok(());
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         covered = refreshed.latest_event_seq;
-        reporter.report(refreshed.forwarded_port.as_ref());
+        reporter.report(
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+            refreshed.forwarded_port.as_ref(),
+        )?;
     }
 }
 
@@ -112,32 +136,39 @@ fn refresh(client: &mut VeilportClient) -> Result<DaemonState, ClientError> {
     client.state()
 }
 
-/// Prints one line per port CHANGE (phase/renewal churn is not a
+/// Prints one item per port CHANGE (phase/renewal churn is not a
 /// change a watcher acts on).
 struct Reporter {
-    json: bool,
+    format: OutputFormat,
     last: Option<Option<u16>>,
 }
 
 impl Reporter {
-    fn new(json: bool) -> Self {
-        Self { json, last: None }
+    fn new(format: OutputFormat) -> Self {
+        Self { format, last: None }
     }
 
-    fn report(&mut self, lease: Option<&ForwardedPortState>) {
+    /// Emits a changed port on `out` and, when one is assigned, the
+    /// SEC-13 warning on `err`.
+    fn report(
+        &mut self,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+        lease: Option<&ForwardedPortState>,
+    ) -> io::Result<()> {
         let port = lease.and_then(|lease| lease.port);
         if self.last == Some(port) {
-            return;
+            return Ok(());
         }
         self.last = Some(port);
-        if self.json {
-            println!("{}", lease_json(lease));
-        } else {
-            println!("{}", lease_human(lease, now_unix()));
-            if port.is_some() {
-                eprintln!("{SEC13_WARNING}");
-            }
-        }
+        let now = now_unix();
+        output::emit_stream_item(
+            self.format,
+            out,
+            &ForwardedPortDocument::from(lease),
+            |w, document| render_port_text(w, document, now),
+        )?;
+        warn_exposure(err, port)
     }
 }
 
@@ -165,12 +196,17 @@ fn phase_name(phase: ForwardedPortPhase) -> &'static str {
     }
 }
 
-/// The scriptable document: the lease verbatim, or `{"port": null}`.
-fn lease_json(lease: Option<&ForwardedPortState>) -> String {
-    match lease {
-        Some(lease) => serde_json::to_string(lease).expect("lease serializes"),
-        None => serde_json::json!({ "port": null }).to_string(),
-    }
+/// The text rendering of a port document at `now` (Unix seconds).
+pub(crate) fn render_port_text(
+    w: &mut dyn Write,
+    document: &ForwardedPortDocument,
+    now: u64,
+) -> io::Result<()> {
+    let lease = match document {
+        ForwardedPortDocument::Lease(lease) => Some(lease),
+        ForwardedPortDocument::Absent { .. } => None,
+    };
+    writeln!(w, "{}", lease_human(lease, now))
 }
 
 /// One human line.
@@ -237,11 +273,11 @@ mod tests {
     #[test]
     fn the_json_document_is_the_lease_or_a_null_port() {
         let active = lease(ForwardedPortPhase::Expiring, Some(41234), 1);
-        let document: serde_json::Value = serde_json::from_str(&lease_json(Some(&active))).unwrap();
+        let document = serde_json::to_value(ForwardedPortDocument::from(Some(&active))).unwrap();
         assert_eq!(document["port"], 41234);
         assert_eq!(document["phase"], "expiring");
         assert_eq!(document["expires_at_unix"], 1_060);
-        let none: serde_json::Value = serde_json::from_str(&lease_json(None)).unwrap();
+        let none = serde_json::to_value(ForwardedPortDocument::from(None)).unwrap();
         assert_eq!(none, serde_json::json!({ "port": null }));
     }
 
@@ -257,15 +293,55 @@ mod tests {
     /// The watcher prints CHANGES only: renewal churn is silent.
     #[test]
     fn the_reporter_dedupes_by_port() {
-        let mut reporter = Reporter::new(true);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut reporter = Reporter::new(OutputFormat::Json);
         assert_eq!(reporter.last, None);
-        reporter.report(None);
+        reporter.report(&mut out, &mut err, None).unwrap();
         assert_eq!(reporter.last, Some(None));
         let active = lease(ForwardedPortPhase::Active, Some(41234), 0);
-        reporter.report(Some(&active));
+        reporter.report(&mut out, &mut err, Some(&active)).unwrap();
         assert_eq!(reporter.last, Some(Some(41234)));
         let renewed = lease(ForwardedPortPhase::Expiring, Some(41234), 1);
-        reporter.report(Some(&renewed));
+        reporter.report(&mut out, &mut err, Some(&renewed)).unwrap();
         assert_eq!(reporter.last, Some(Some(41234)));
+        assert_eq!(
+            String::from_utf8(out).unwrap().lines().count(),
+            2,
+            "one NDJSON line per change"
+        );
+    }
+
+    /// SEC-13 is a required warning: an assigned port warns on stderr in
+    /// every format, and stdout stays the pure document.
+    #[test]
+    fn an_assigned_port_warns_on_stderr_in_every_format() {
+        let active = lease(ForwardedPortPhase::Active, Some(41234), 0);
+        for format in [OutputFormat::Text, OutputFormat::Json, OutputFormat::Yaml] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut reporter = Reporter::new(format);
+            reporter.report(&mut out, &mut err, None).unwrap();
+            assert!(err.is_empty(), "{format:?}: no port, no warning");
+            reporter.report(&mut out, &mut err, Some(&active)).unwrap();
+            let err = String::from_utf8(err).unwrap();
+            assert_eq!(err, format!("{SEC13_WARNING}\n"), "{format:?}");
+            let out = String::from_utf8(out).unwrap();
+            assert!(
+                !out.contains("warning"),
+                "{format:?}: stdout stays the document"
+            );
+        }
+    }
+
+    #[test]
+    fn the_exposure_warning_needs_an_assigned_port() {
+        let mut err = Vec::new();
+        warn_exposure(&mut err, None).unwrap();
+        assert!(err.is_empty());
+        warn_exposure(&mut err, Some(1)).unwrap();
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            format!("{SEC13_WARNING}\n")
+        );
     }
 }

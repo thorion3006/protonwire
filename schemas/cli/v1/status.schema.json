@@ -1,0 +1,456 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StatusDocument",
+  "description": "`veilport status` (FR-118, FR-127O).\n\nOptional sections are absent, never `null`, when the daemon does not\nreport them (no connection, or a caller who is not the connection\nowner).",
+  "type": "object",
+  "properties": {
+    "active_owner_uid": {
+      "description": "UID of the connection owner, if any.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "agent_wait": {
+      "description": "Why the server is holding the connection (FR-7M).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentWaitState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "daemon_version": {
+      "description": "The daemon build version.",
+      "type": "string"
+    },
+    "features": {
+      "description": "Requested, applied and refused connection features.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FeaturesState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "forwarded_port": {
+      "description": "The forwarded-port lease.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ForwardedPortState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "network_integration": {
+      "description": "The network integration mode.",
+      "$ref": "#/$defs/NetworkIntegration"
+    },
+    "protocol_version": {
+      "description": "The IPC protocol version the daemon speaks.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "state": {
+      "description": "The VPN state.",
+      "$ref": "#/$defs/VpnState"
+    }
+  },
+  "required": [
+    "state",
+    "network_integration",
+    "daemon_version",
+    "protocol_version"
+  ],
+  "$defs": {
+    "AgentFeatures": {
+      "description": "The LocalAgent feature request/applied set (the wire mirror of\nthe engine's agent settings for status rendering). `None` fields\nare \"no preference\" — never reported as active (T-20's rule).",
+      "type": "object",
+      "properties": {
+        "circumvention_routing": {
+          "description": "Censorship circumvention routing.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "netshield_level": {
+          "description": "The NetShield level.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetshieldLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port_forwarding": {
+          "description": "NAT-PMP port forwarding.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "random_nat": {
+          "description": "Moderate NAT.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "soft_jail": {
+          "description": "Safe mode (soft jail).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "split_tcp": {
+          "description": "VPN Accelerator (split TCP).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "AgentJail": {
+      "description": "One hard-jail entry the server reported.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The server's numeric code.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "message": {
+          "description": "The server's message: an untrusted display string, bounded and\nstripped of control characters by the daemon.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "The jail category.",
+          "$ref": "#/$defs/AgentJailReason"
+        }
+      },
+      "required": [
+        "reason",
+        "code",
+        "message"
+      ]
+    },
+    "AgentJailReason": {
+      "description": "The jail category (FR-7M).",
+      "oneOf": [
+        {
+          "description": "Bad user behavior.",
+          "type": "string",
+          "const": "bad-user-behavior"
+        },
+        {
+          "description": "The user is disabled.",
+          "type": "string",
+          "const": "disabled-user"
+        },
+        {
+          "description": "The plan tier is too low.",
+          "type": "string",
+          "const": "low-plan"
+        },
+        {
+          "description": "VPN 2FA is required.",
+          "type": "string",
+          "const": "need2fa"
+        },
+        {
+          "description": "An invoice is pending.",
+          "type": "string",
+          "const": "pending-invoice"
+        },
+        {
+          "description": "Too many simultaneous sessions.",
+          "type": "string",
+          "const": "session-over-limit"
+        },
+        {
+          "description": "The server waits for a client-challenge reply.",
+          "type": "string",
+          "const": "waiting-client-challenge-reply"
+        },
+        {
+          "description": "An internal server-side jail.",
+          "type": "string",
+          "const": "internal"
+        },
+        {
+          "description": "Any other jail reason.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "AgentWaitState": {
+      "description": "Why the LocalAgent session is waiting (FR-7M).",
+      "oneOf": [
+        {
+          "description": "Soft-jailed: features are restricted until the cause resolves.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "soft-jailed"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Hard-jailed: one entry per reason the server gave.",
+          "type": "object",
+          "properties": {
+            "jails": {
+              "description": "The server's jail entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AgentJail"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "hard-jailed"
+            }
+          },
+          "required": [
+            "kind",
+            "jails"
+          ]
+        }
+      ]
+    },
+    "FeatureSetting": {
+      "description": "One refusable LocalAgent feature setting's identity.",
+      "oneOf": [
+        {
+          "description": "NetShield level.",
+          "type": "string",
+          "const": "netshield"
+        },
+        {
+          "description": "VPN Accelerator (split TCP).",
+          "type": "string",
+          "const": "split-tcp"
+        },
+        {
+          "description": "Moderate NAT.",
+          "type": "string",
+          "const": "random-nat"
+        },
+        {
+          "description": "NAT-PMP port forwarding.",
+          "type": "string",
+          "const": "port-forwarding"
+        },
+        {
+          "description": "Safe mode (soft jail).",
+          "type": "string",
+          "const": "safe-mode"
+        },
+        {
+          "description": "Censorship circumvention routing.",
+          "type": "string",
+          "const": "circumvention-routing"
+        },
+        {
+          "description": "Secure-Core bounce.",
+          "type": "string",
+          "const": "bouncing"
+        }
+      ]
+    },
+    "FeaturesState": {
+      "description": "T-39's status block: the requested set, what the server APPLIED\n(`None` = unconfirmed — the negotiation is still running or the\nconnection left the confirmed state), and the settings the server\nexplicitly REFUSED. Refusals and the applied set are\ncomplementary answers to the current request.",
+      "type": "object",
+      "properties": {
+        "applied": {
+          "description": "What the server applied, once confirmed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentFeatures"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refused": {
+          "description": "The settings the server explicitly refused. Omitted from the wire\nwhen empty, so a missing key deserializes as \"nothing refused\".",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FeatureSetting"
+          }
+        },
+        "requested": {
+          "description": "What the daemon requests: the connect-time set, or the latest\nmid-session change (`UpdateFeatures`).",
+          "$ref": "#/$defs/AgentFeatures"
+        }
+      },
+      "required": [
+        "requested"
+      ]
+    },
+    "ForwardedPortPhase": {
+      "description": "The lease phase of a forwarded port (FR-92).",
+      "oneOf": [
+        {
+          "description": "No port yet: the mapping request is in flight or backing off.",
+          "type": "string",
+          "const": "requesting"
+        },
+        {
+          "description": "A port is forwarded and its lease is current.",
+          "type": "string",
+          "const": "active"
+        },
+        {
+          "description": "A port is forwarded but renewals are failing; it is lost at\n`expires_at_unix` unless a renewal succeeds.",
+          "type": "string",
+          "const": "expiring"
+        }
+      ]
+    },
+    "ForwardedPortState": {
+      "description": "The forwarded-port lease as status shows it (FR-92).",
+      "type": "object",
+      "properties": {
+        "expires_at_unix": {
+          "description": "When the gateway drops the mapping unless renewed (Unix seconds).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "failures": {
+          "description": "Consecutive failures: requests while requesting, renewals while\nexpiring; 0 while active.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "phase": {
+          "description": "The lease phase.",
+          "$ref": "#/$defs/ForwardedPortPhase"
+        },
+        "port": {
+          "description": "The forwarded external port (UDP and TCP); absent while\nrequesting.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "renew_at_unix": {
+          "description": "When the next renewal is due (Unix seconds).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "phase",
+        "failures"
+      ]
+    },
+    "NetshieldLevel": {
+      "description": "A NetShield filtering level (the wire mirror of the engine's\nenum, in the config section's vocabulary).",
+      "oneOf": [
+        {
+          "description": "No filtering.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Malware only.",
+          "type": "string",
+          "const": "malware"
+        },
+        {
+          "description": "Ads, trackers, malware.",
+          "type": "string",
+          "const": "ads-trackers-malware"
+        },
+        {
+          "description": "Adult content plus ads, trackers, malware.",
+          "type": "string",
+          "const": "adult-ads-trackers-malware"
+        }
+      ]
+    },
+    "NetworkIntegration": {
+      "description": "Host network integration mode (PRD 6.6). Veilport always owns the tunnel\nand privacy policy; the mode only controls uplink observation and DNS\ncooperation.",
+      "oneOf": [
+        {
+          "description": "Pick NetworkManager or systemd-networkd when either owns the default\nuplink, otherwise native.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Observe netlink directly.",
+          "type": "string",
+          "const": "native"
+        },
+        {
+          "description": "Cooperate with NetworkManager.",
+          "type": "string",
+          "const": "network-manager"
+        },
+        {
+          "description": "Cooperate with systemd-networkd.",
+          "type": "string",
+          "const": "networkd"
+        }
+      ]
+    },
+    "VpnState": {
+      "description": "High-level VPN state machine states.",
+      "oneOf": [
+        {
+          "description": "No tunnel exists.",
+          "type": "string",
+          "const": "disconnected"
+        },
+        {
+          "description": "A connection attempt is in progress.",
+          "type": "string",
+          "const": "connecting"
+        },
+        {
+          "description": "A tunnel is up.",
+          "type": "string",
+          "const": "connected"
+        },
+        {
+          "description": "A teardown is in progress.",
+          "type": "string",
+          "const": "disconnecting"
+        }
+      ]
+    }
+  }
+}
